@@ -179,6 +179,9 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             case .high(_, let ceiling):
                 device.play(.directionDown)
                 show("HR high · keep under \(ceiling)")
+            case .rising(_, let ceiling):
+                device.play(.directionDown)
+                show("HR rising · ease off, under \(ceiling)")
             case .low:
                 device.play(.directionUp)
                 show("Push a bit harder")

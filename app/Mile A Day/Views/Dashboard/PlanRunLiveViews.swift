@@ -298,11 +298,18 @@ struct PlanRunLiveCard: View {
             let hr = bigHeartRate(segment)
             if pace != nil || hr != nil {
                 let soon = coach.countingDownTo != nil
+                // Scored on heart rate: the heart rate is the target, first;
+                // the pace is only a guide.
+                let hrFirst = segment.scoreBy == "hr" && hr != nil
                 HStack(spacing: 8) {
-                    if let pace {
-                        bigTargetCell(title: soon ? "NEXT \(pace.title)" : "TARGET \(pace.title)", value: pace.value, unit: pace.unit)
+                    if hrFirst, let hr {
+                        bigTargetCell(title: soon ? "NEXT HR" : "TARGET HR", value: hr.value, unit: hr.unit)
                     }
-                    if let hr {
+                    if let pace {
+                        bigTargetCell(title: hrFirst ? (soon ? "NEXT \(pace.title)" : "ABOUT") : (soon ? "NEXT \(pace.title)" : "TARGET \(pace.title)"),
+                                      value: pace.value, unit: pace.unit)
+                    }
+                    if !hrFirst, let hr {
                         bigTargetCell(title: soon ? "NEXT HR" : "TARGET HR", value: hr.value, unit: hr.unit)
                     }
                 }
@@ -424,10 +431,11 @@ struct PlanRunLiveCard: View {
     private func heartTile(_ status: PlanRunStatus) -> some View {
         if let bpm = coach.heartRate {
             let ceiling = status.segment.hrHigh
-            let over = ceiling.map { bpm > $0 + 3 } ?? false
+            let over = ceiling.map { bpm > $0 + 2 } ?? false
+            let near = !over && (ceiling.map { bpm >= $0 - 5 } ?? false)
             tile(title: "HEART RATE", value: "\(Int(bpm.rounded()))", unit: "bpm",
-                 note: ceiling.map { over ? "Over \(Int($0))" : "Under \(Int($0))" } ?? "Apple Watch",
-                 noteColor: over ? PlanRunPalette.orange : PlanRunPalette.green)
+                 note: ceiling.map { over ? "Over \(Int($0)) · ease off" : near ? "Near \(Int($0))" : "Under \(Int($0))" } ?? "Apple Watch",
+                 noteColor: over ? PlanRunPalette.orange : near ? PlanRunPalette.gold : PlanRunPalette.green)
         } else {
             VStack(alignment: .leading, spacing: 3) {
                 Label("HEART RATE", systemImage: "heart.slash")
@@ -619,7 +627,12 @@ struct PlanRunLiveCard: View {
         switch call {
         case .onTarget: return Note(text: "On pace · \(goal)", color: PlanRunPalette.green)
         case .fast(let drift): return Note(text: "\(short(drift)) fast vs \(goal)", color: PlanRunPalette.gold)
-        case .slow(let drift): return Note(text: "\(short(drift)) slow vs \(goal)", color: PlanRunPalette.orange)
+        case .slow(let drift):
+            // Scored on heart rate: easing off to stay in the zone is right.
+            if segment.scoreBy == "hr", coach.heartRate != nil {
+                return Note(text: "Slower is fine · HR leads", color: .white.opacity(0.6))
+            }
+            return Note(text: "\(short(drift)) slow vs \(goal)", color: PlanRunPalette.orange)
         }
     }
 

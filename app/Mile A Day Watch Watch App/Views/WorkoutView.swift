@@ -719,7 +719,10 @@ struct WatchPlanPage: View {
         switch call {
         case .onTarget: return PlanNote(text: "on pace", color: WatchTheme.success)
         case .fast(let drift): return PlanNote(text: "\(Int(drift.rounded()))s fast", color: WatchTheme.warning)
-        case .slow(let drift): return PlanNote(text: "\(Int(drift.rounded()))s slow", color: WatchTheme.madRedBright)
+        case .slow(let drift):
+            // Scored on heart rate: easing off to stay in the zone is right.
+            if segment.scoreBy == "hr" { return PlanNote(text: "HR leads", color: WatchTheme.textTertiary) }
+            return PlanNote(text: "\(Int(drift.rounded()))s slow", color: WatchTheme.madRedBright)
         }
     }
 

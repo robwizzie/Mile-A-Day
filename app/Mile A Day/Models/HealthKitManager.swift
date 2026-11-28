@@ -3090,6 +3090,9 @@ enum PlanRunPaceCall: Codable, Equatable {
 enum PlanRunHRCall: Codable, Equatable {
     /// Over the segment's ceiling.
     case high(bpm: Int, ceiling: Int)
+    /// Climbing toward the ceiling, not over it yet: ease off now so it
+    /// never crosses (an easy run's zone 2 becoming zone 3).
+    case rising(bpm: Int, ceiling: Int)
     /// Under a work segment's floor (HR-scored reps only).
     case low(bpm: Int, floor: Int)
 }
@@ -3171,11 +3174,42 @@ struct PlanRunHRWindow {
     }
 }
 
+/// The 15 s heart-rate average over the last 90 s, to tell a heart rate
+/// that is still climbing from one that has levelled off.
+struct PlanRunHRTrend {
+    private struct Point {
+        let clock: Double
+        let bpm: Double
+    }
+
+    private var points: [Point] = []
+
+    mutating func reset() { points = [] }
+
+    mutating func add(clock: Double, average: Double?) {
+        if let last = points.last, last.clock >= clock { return }
+        while let first = points.first, clock - first.clock > 90 { points.removeFirst() }
+        guard let average else { return }
+        points.append(Point(clock: clock, bpm: average))
+    }
+
+    /// Beats per minute gained over the last minute, nil with under 45 s of data.
+    var risePerMinute: Double? {
+        guard let newest = points.last,
+              let old = points.first(where: { newest.clock - $0.clock <= 60 }),
+              newest.clock - old.clock >= 45 else { return nil }
+        return (newest.bpm - old.bpm) / (newest.clock - old.clock) * 60
+    }
+}
+
 /// How one segment went, for the grade upload (`POST /run-plans/grades`).
 struct PlanRunSegmentStats: Codable, Equatable {
     var index: Int
-    /// Seconds judged on pace (the first 15 s of a segment are the
-    /// smoothing window catching up, so they don't count).
+    /// Seconds judged: on heart rate when the segment is scored on it and
+    /// there is a heart rate (`PlanRunCoachEngine.score`), else on pace. The
+    /// first 15 s of a segment (the pace window catching up) and the heart
+    /// rate's lag (`hrGrace`) don't count. `fastSeconds` on heart rate =
+    /// over the ceiling (working too hard), `slowSeconds` = under the floor.
     var scoredSeconds: Double = 0
     var inBandSeconds: Double = 0
     var fastSeconds: Double = 0
@@ -3210,9 +3244,12 @@ struct PlanRunSnapshot: Codable, Equatable {
 ///  - Pace corrections from the 20 s window, outside the band plus a dead
 ///    band, with a minimum gap and a per-segment cap ("fewer cues" doubles
 ///    the gaps and lowers the cap). Never in the last 15 s of a segment.
-///  - Heart rate only when there is some: none in the first 5 minutes of the
-///    run or the first 90 s of a segment, none on reps under 2 minutes, and
-///    on easy runs over 45 minutes it holds HR and lets the pace slow.
+///  - Heart rate only when there is some, and only once it has had time to
+///    rise (`hrGrace`: the run's first 3 minutes, a block's first 90 s):
+///    over the ceiling, or climbing to within 5 bpm of it ("ease off before
+///    zone 3"); a rep's floor waits 5 minutes; none on reps under 2 minutes.
+///    HR-scored blocks and easy runs over 45 minutes hold HR and let the
+///    pace slow; such a block is SCORED on heart rate too (`score`).
 ///  - No heart rate: how it should feel, at the start of a segment (the
 ///    platform adds it) and every 10 minutes on a long easy block.
 struct PlanRunCoachEngine {
@@ -3228,6 +3265,7 @@ struct PlanRunCoachEngine {
 
     private var paceWindow = PlanRunPaceWindow(span: 20)
     private var hrWindow = PlanRunHRWindow()
+    private var hrTrend = PlanRunHRTrend()
     private var lastClock: Double?
     private var segmentStartClock: Double = 0
     private var segmentStartMiles: Double = 0
@@ -3240,6 +3278,7 @@ struct PlanRunCoachEngine {
     private var lastFeelClock = -Double.infinity
     private var paceCuesThisSegment = 0
     private var hrCuesThisSegment = 0
+    private var risingCuesThisSegment = 0
     private var lastPaceCall: PlanRunPaceCall?
 
     init(day: PlanRunDay, fewerCues: Bool) {
@@ -3277,13 +3316,14 @@ struct PlanRunCoachEngine {
         pace = beltPace ?? paceWindow.pace
         hrWindow.add(clock: clock, bpm: bpm)
         heartRate = hrWindow.average
+        hrTrend.add(clock: clock, average: heartRate)
         let dt = lastClock.map { min(max(clock - $0, 0), 3) } ?? 0
         lastClock = clock
 
         let before = status
         let change = tracker.step(miles: miles, clock: clock)
         guard let fresh = tracker.status(miles: miles, clock: clock) else { return [] }
-        if let before, dt > 0 { score(before, dt: dt) }
+        if let before, dt > 0 { score(before, dt: dt, clock: clock) }
         status = fresh
 
         switch change {
@@ -3334,6 +3374,7 @@ struct PlanRunCoachEngine {
         goFired = false
         paceCuesThisSegment = 0
         hrCuesThisSegment = 0
+        risingCuesThisSegment = 0
         lastPaceCall = nil
         // A segment change was just announced: every correction waits a full
         // gap, and the feel reminder counts from here.
@@ -3349,14 +3390,58 @@ struct PlanRunCoachEngine {
         stats[position].actualMiles = max(0, miles - segmentStartMiles)
     }
 
-    private mutating func score(_ status: PlanRunStatus, dt: Double) {
+    /// Heart rate lags effort by 1–3 minutes, so it isn't held to a band
+    /// until it has had time to get there: the run's first 3 minutes (you
+    /// can't start in zone 2), and each block's first 90 s, or 2 minutes on
+    /// a cool-down after harder running.
+    static func hrGrace(_ segment: PlanRunSegment, clock: Double, segmentSeconds: Double) -> Bool {
+        clock < 180 || segmentSeconds < (segment.isCooldown ? 120 : 90)
+    }
+
+    private mutating func score(_ status: PlanRunStatus, dt: Double, clock: Double) {
         let position = status.index
         guard stats.indices.contains(position), !status.finished else { return }
         if let bpm = heartRate {
             stats[position].hrSum += bpm * dt
             stats[position].hrSeconds += dt
         }
-        guard let band = status.segment.paceBand, let pace, status.segmentSeconds >= 15 else { return }
+        guard status.segmentSeconds >= 15 else { return }
+        let segment = status.segment
+        switch segment.scoreBy ?? "" {
+        case "effort":
+            // Judged by how it felt, not by a number.
+            return
+        case "hr" where segment.hrHigh != nil || segment.hrLow != nil:
+            if let bpm = heartRate {
+                // An HR-scored block is on target while the heart rate is in
+                // its zone, however much the pace had to slow to keep it there.
+                guard !Self.hrGrace(segment, clock: clock, segmentSeconds: status.segmentSeconds) else { return }
+                stats[position].scoredSeconds += dt
+                // A cool-down's heart rate is still coming down from the work.
+                let slack: Double = segment.isCooldown ? 8 : 2
+                if let high = segment.hrHigh, bpm > high + slack {
+                    stats[position].fastSeconds += dt
+                } else if let low = segment.hrLow, bpm < low - 3 {
+                    stats[position].slowSeconds += dt
+                } else {
+                    stats[position].inBandSeconds += dt
+                }
+                return
+            }
+            // No heart rate: pace stands in, but slowing down is never wrong
+            // on a day scored on heart rate.
+            guard let band = segment.paceBand, let pace else { return }
+            stats[position].scoredSeconds += dt
+            if pace < band.lowerBound {
+                stats[position].fastSeconds += dt
+            } else {
+                stats[position].inBandSeconds += dt
+            }
+            return
+        default:
+            break
+        }
+        guard let band = segment.paceBand, let pace else { return }
         stats[position].scoredSeconds += dt
         if pace < band.lowerBound {
             stats[position].fastSeconds += dt
@@ -3422,16 +3507,33 @@ struct PlanRunCoachEngine {
         return nil
     }
 
-    private func heartRateCall(_ status: PlanRunStatus, clock: Double) -> PlanRunHRCall? {
+    private mutating func heartRateCall(_ status: PlanRunStatus, clock: Double) -> PlanRunHRCall? {
         let segment = status.segment
         guard let bpm = heartRate, let ceiling = segment.hrHigh, ceiling > 0 else { return nil }
-        // HR lags effort by 1–3 minutes.
-        guard clock >= 5 * 60, status.segmentSeconds >= 90, !segment.isShortRep else { return nil }
+        guard !segment.isShortRep else { return nil }
         // Reps are coached on pace unless the plan scores them on HR.
         if segment.isWork, !segment.scoresHeartRate { return nil }
-        guard hrCuesThisSegment < (fewerCues ? 2 : 3),
-              clock - lastHRCueClock >= (fewerCues ? 150 : 75) else { return nil }
-        if bpm > ceiling + 3 { return .high(bpm: Int(bpm.rounded()), ceiling: Int(ceiling.rounded())) }
+        // Over the ceiling, or about to be: said as soon as the heart rate
+        // has had time to rise (the grace the score uses), so a short easy
+        // run is still coached. Heart rate lags effort, so the warning has to
+        // come early to be any use.
+        let settled = !Self.hrGrace(segment, clock: clock, segmentSeconds: status.segmentSeconds)
+        let slack: Double = segment.isCooldown ? 8 : 2
+        guard hrCuesThisSegment < (fewerCues ? 2 : 4),
+              clock - lastHRCueClock >= (fewerCues ? 120 : 60) else { return nil }
+        if settled, bpm > ceiling + slack {
+            return .high(bpm: Int(bpm.rounded()), ceiling: Int(ceiling.rounded()))
+        }
+        // Climbing toward it: within 5 bpm of the ceiling and still rising
+        // (2+ bpm a minute). Once per block (twice without fewer cues).
+        if settled, !segment.isCooldown, bpm >= ceiling - 5, bpm <= ceiling + slack,
+           let rise = hrTrend.risePerMinute, rise >= 2,
+           risingCuesThisSegment < (fewerCues ? 1 : 2) {
+            risingCuesThisSegment += 1
+            return .rising(bpm: Int(bpm.rounded()), ceiling: Int(ceiling.rounded()))
+        }
+        // Under a rep's floor: HR rises slowly into hard work, so later.
+        guard clock >= 5 * 60, status.segmentSeconds >= 90 else { return nil }
         if segment.isWork, let floor = segment.hrLow, floor > 0, bpm < floor - 5 {
             return .low(bpm: Int(bpm.rounded()), floor: Int(floor.rounded()))
         }

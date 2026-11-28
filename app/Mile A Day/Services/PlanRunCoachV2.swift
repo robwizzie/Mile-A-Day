@@ -686,10 +686,18 @@ struct PlanRunLines {
             if day?.holdsHeartRate ?? false {
                 return "Heart rate's \(bpm). Ease off and let the pace slow. Keep it under \(ceiling)."
             }
-            return "Heart rate's \(bpm), over \(ceiling). Ease off a little."
+            return "Heart rate's \(bpm), over \(ceiling). Ease off\(beltHint)."
+        case .rising(let bpm, let ceiling):
+            return "Heart rate's \(bpm) and climbing. Ease off now\(beltHint) to stay under \(ceiling)."
         case .low(let bpm, _):
             return "Heart rate's only \(bpm). You can push a bit harder."
         }
+    }
+
+    /// On a treadmill: a belt speed to drop to (0.3 mph under the current one).
+    private var beltHint: String {
+        guard treadmill, let mph = beltMph, mph > 1 else { return " a little" }
+        return ": belt to about \(Self.speedNumber(max(1, mph - 0.3)))"
     }
 
     func feel(_ text: String) -> String {
