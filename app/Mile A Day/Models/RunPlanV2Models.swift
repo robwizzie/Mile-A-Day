@@ -1350,6 +1350,10 @@ struct RunPlanV2GradeUpload: Codable, Equatable, Sendable {
     var avg_hr: Int?
     /// The phone's effort guess for this run (= `POST /run-plans/effort`).
     var effort: RunPlanV2GradeEffort? = nil
+    /// Where the distance came from: "treadmill" | "gps" | "watch_motion" |
+    /// "phone_motion". The plan learns paces only from sure distances
+    /// (a phone-only indoor run's pace isn't trusted).
+    var distance_source: String? = nil
 }
 
 struct RunPlanV2GradeResult: Codable, Equatable, Sendable {

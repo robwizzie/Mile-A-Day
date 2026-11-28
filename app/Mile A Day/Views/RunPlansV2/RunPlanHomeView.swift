@@ -15,6 +15,13 @@ struct RunPlanHomeView: View {
     @State private var showPreRun = false
     @State private var busyId: String?
     @State private var error: String?
+    /// The day the card shows; nil = today (so it rolls over at midnight).
+    @State private var selectedDate: String?
+    /// The week the strip shows, by its Monday; nil = this week.
+    @State private var shownWeek: String?
+    /// Direction of the last page turn (the strip slides that way).
+    @State private var pageForward = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ScrollView {
@@ -73,7 +80,7 @@ struct RunPlanHomeView: View {
             Button { openFirst(pending) } label: { RPV2ProposalBanner(count: pending.count) }
                 .buttonStyle(.plain)
         }
-        RPV2WeekStrip(days: current.week, flagged: flaggedDates)
+        weekPager(current.plan)
         ForEach(store.suggestions) { s in
             RunPlanWalkSuggestionCard(proposal: s, busy: busyId == s.id) { apply in
                 Task { await decide(s, apply: apply) }
@@ -82,17 +89,16 @@ struct RunPlanHomeView: View {
         if let error {
             RPV2Notice(icon: "exclamationmark.triangle.fill", text: error, tint: RPV2Colors.orange)
         }
-        if let today = current.today {
-            RPV2TodayCard(day: today, treadmill: (analyzer.profile?.treadmill_fraction ?? 0) >= 0.5)
+        if selectedKey != todayKey {
+            otherDay(selectedKey)
+        } else if let today = current.today {
+            RPV2TodayCard(day: today, treadmill: treadmill, today: todayKey)
             if today.isWalk {
                 RunPlanWalkDayStepsCard()
             } else if !today.dayStatus.isComplete {
                 RPV2Button(title: String(localized: "Start today's run"), icon: "play.fill") { showPreRun = true }
             } else if let id = today.completed?.workout_ids.first {
-                NavigationLink { RunPlanPostRunView(workoutId: id) } label: {
-                    RPV2SecondaryButtonLabel(title: String(localized: "See how it went"))
-                }
-                .buttonStyle(.plain)
+                seeHowItWent(id)
             }
         } else if let next = current.next_run {
             nextRun(next)
@@ -104,6 +110,144 @@ struct RunPlanHomeView: View {
             RPV2Notice(icon: "info.circle", text: formulaNote)
         }
         historyLink
+    }
+
+    // MARK: Week strip + selected day
+
+    private var todayKey: String { RunPlanV2Date.todayKey() }
+    private var thisWeek: String { RunPlanV2Store.weekStart(of: todayKey) }
+    private var selectedKey: String { selectedDate ?? todayKey }
+    private var weekKey: String { shownWeek ?? thisWeek }
+    private var treadmill: Bool { (analyzer.profile?.treadmill_fraction ?? 0) >= 0.5 }
+
+    /// The strip for `weekKey`: tap a day to show it below, swipe sideways
+    /// for other weeks (VoiceOver: the cells' Previous / Next week actions).
+    private func weekPager(_ plan: RunPlanV2Plan) -> some View {
+        let week = weekKey
+        return VStack(alignment: .leading, spacing: 6) {
+            if week != thisWeek {
+                Text(String(localized: "Week of \(RPV2Format.dayHeader(week))"))
+                    .madFont(size: 11, weight: .black, design: .rounded, maxScale: 1.3)
+                    .tracking(1)
+                    .textCase(.uppercase)
+                    .foregroundStyle(.white.opacity(0.5))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+            ZStack {
+                weekPage(week, plan: plan)
+                    .id(week)
+                    .transition(.asymmetric(
+                        insertion: .move(edge: pageForward ? .trailing : .leading).combined(with: .opacity),
+                        removal: .move(edge: pageForward ? .leading : .trailing).combined(with: .opacity)))
+            }
+            .clipped()
+            .contentShape(Rectangle())
+            // Simultaneous, horizontal only: the page's vertical scroll and
+            // the cells' taps keep working.
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 24)
+                    .onEnded { value in
+                        let dx = value.translation.width
+                        guard abs(dx) > 50, abs(dx) > abs(value.translation.height) * 1.5 else { return }
+                        page(dx < 0 ? 1 : -1)
+                    }
+            )
+            RPV2DayLegend(showsFlagged: !flaggedDates.isEmpty)
+        }
+        // Reloads when the store drops its other weeks (a fresh plan landed).
+        .task(id: "\(week)|\(store.days(weekOf: week) == nil)") { await store.loadWeek(week) }
+        // The selected day's own week, when the strip paged away from it.
+        .task(id: "\(selectedKey)|\(store.days(weekOf: RunPlanV2Store.weekStart(of: selectedKey)) == nil)") {
+            await store.loadWeek(RunPlanV2Store.weekStart(of: selectedKey))
+        }
+    }
+
+    @ViewBuilder
+    private func weekPage(_ week: String, plan: RunPlanV2Plan) -> some View {
+        if let days = store.days(weekOf: week), !days.isEmpty {
+            RPV2WeekStrip(days: days, today: todayKey, flagged: flaggedDates, selected: selectedKey,
+                          onSelect: { select($0) }, onPage: { page($0) })
+        } else if store.failedWeeks.contains(week) {
+            RPV2WeekPlaceholder(monday: week, message: String(localized: "Couldn't load this week. Tap to try again."),
+                                onRetry: { Task { await store.loadWeek(week) } }, onPage: { page($0) })
+        } else if store.days(weekOf: week) != nil {
+            RPV2WeekPlaceholder(monday: week, message: emptyWeekMessage(week, plan: plan), onPage: { page($0) })
+        } else {
+            RPV2WeekPlaceholder(monday: week, onPage: { page($0) })
+        }
+    }
+
+    private func emptyWeekMessage(_ week: String, plan: RunPlanV2Plan) -> String {
+        if let start = plan.start_date, let sunday = RunPlanV2Date.addingDays(6, to: week), sunday < start {
+            return String(localized: "Your plan hadn't started yet.")
+        }
+        return week < thisWeek ? String(localized: "No plan days this week.") : String(localized: "Not planned yet.")
+    }
+
+    /// Weeks the strip may show: from the plan's first week to as far ahead
+    /// as the server plans.
+    private func canShow(_ week: String) -> Bool {
+        if let start = current?.plan.start_date, week < RunPlanV2Store.weekStart(of: start) { return false }
+        if let last = RunPlanV2Date.addingDays(7 * RunPlanV2Store.weeksAhead, to: thisWeek), week > last { return false }
+        return true
+    }
+
+    private var current: RunPlanV2Current? { store.current }
+
+    private func page(_ delta: Int) {
+        guard let target = RunPlanV2Date.addingDays(7 * delta, to: weekKey), canShow(target) else { return }
+        MADHaptics.tap()
+        // The direction lands first, so the outgoing week slides the right way.
+        pageForward = delta > 0
+        DispatchQueue.main.async {
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) {
+                shownWeek = target == thisWeek ? nil : target
+            }
+        }
+    }
+
+    private func select(_ key: String) {
+        selectedDate = key == todayKey ? nil : key
+    }
+
+    private func backToToday() {
+        selectedDate = nil
+        guard shownWeek != nil else { return }
+        pageForward = weekKey < thisWeek
+        DispatchQueue.main.async {
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) { shownWeek = nil }
+        }
+    }
+
+    /// A day other than today: its card (no Start), how it went when it
+    /// was run, and the way back to today.
+    @ViewBuilder
+    private func otherDay(_ key: String) -> some View {
+        let week = store.days(weekOf: RunPlanV2Store.weekStart(of: key))
+        if let day = week?.first(where: { $0.dateKey == key }) {
+            RPV2TodayCard(day: day, treadmill: treadmill, today: todayKey)
+            if let id = day.completed?.workout_ids.first, key < todayKey {
+                seeHowItWent(id)
+            }
+        } else if week != nil {
+            RPV2Notice(icon: "calendar", text: String(localized: "Nothing planned for \(RPV2Format.dayHeader(key))."))
+        } else {
+            RPV2Card(radius: 24, padding: 16) {
+                ProgressView().tint(.white).frame(maxWidth: .infinity, minHeight: 120)
+            }
+        }
+        Button { MADHaptics.tap(); backToToday() } label: {
+            RPV2SecondaryButtonLabel(title: String(localized: "Back to today"))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func seeHowItWent(_ workoutId: String) -> some View {
+        NavigationLink { RunPlanPostRunView(workoutId: workoutId) } label: {
+            RPV2SecondaryButtonLabel(title: String(localized: "See how it went"))
+        }
+        .buttonStyle(.plain)
     }
 
     private func header(_ plan: RunPlanV2Plan, ai: Bool) -> some View {

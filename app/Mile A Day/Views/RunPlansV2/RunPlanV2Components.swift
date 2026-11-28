@@ -545,21 +545,47 @@ struct RPV2WeekStrip: View {
     var today: String = RunPlanV2Date.todayKey()
     /// Dates with a pending proposal (gold dot).
     var flagged: Set<String> = []
+    /// The day the card below shows (white outline). Only with `onSelect`.
+    var selected: String? = nil
+    /// Set: each day is a button that selects it.
+    var onSelect: ((String) -> Void)? = nil
+    /// Set: VoiceOver gets "Previous week" / "Next week" actions (-1 / +1).
+    var onPage: ((Int) -> Void)? = nil
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 3) {
-                ForEach(days) { day in
-                    cell(day)
-                }
+        HStack(spacing: 3) {
+            ForEach(days) { day in
+                cell(day)
             }
-            legend
         }
     }
 
+    @ViewBuilder
     private func cell(_ day: RunPlanV2Day) -> some View {
         let key = day.dateKey
         let isToday = key == today
+        let isSelected = onSelect != nil && selected == key
+        let label = accessibility(day, isToday: isToday, done: day.dayStatus.isComplete, flagged: flagged.contains(key))
+        if let onSelect {
+            Button {
+                MADHaptics.tap()
+                onSelect(key)
+            } label: {
+                face(day, isToday: isToday, isSelected: isSelected)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(label)
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+            .modifier(RPV2WeekPageActions(onPage: onPage))
+        } else {
+            face(day, isToday: isToday, isSelected: false)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(label)
+        }
+    }
+
+    private func face(_ day: RunPlanV2Day, isToday: Bool, isSelected: Bool) -> some View {
+        let key = day.dateKey
         let done = day.dayStatus.isComplete
         let tint = RPV2Colors.tint(day.dayKind)
         return VStack(spacing: 3) {
@@ -594,12 +620,12 @@ struct RPV2WeekStrip: View {
         .padding(.vertical, 7)
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(isToday ? RPV2Colors.orange.opacity(0.14) : Color.white.opacity(0.04))
+                .fill(isToday ? RPV2Colors.orange.opacity(0.14) : Color.white.opacity(isSelected ? 0.12 : 0.04))
                 .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(isToday ? RPV2Colors.orange : .clear, lineWidth: 1.5))
+                    .strokeBorder(isSelected ? Color.white : (isToday ? RPV2Colors.orange : .clear),
+                                  lineWidth: isSelected ? 2 : 1.5))
         )
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibility(day, isToday: isToday, done: done, flagged: flagged.contains(key)))
+        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private func accessibility(_ day: RunPlanV2Day, isToday: Bool, done: Bool, flagged: Bool) -> String {
@@ -609,39 +635,141 @@ struct RPV2WeekStrip: View {
         if flagged { parts.append(String(localized: "suggested change")) }
         return parts.joined(separator: ", ")
     }
+}
 
-    private var legend: some View {
-        HStack(spacing: 12) {
-            Label(String(localized: "walk day"), systemImage: "figure.walk")
-            Text(DistanceUnits.current == .miles ? String(localized: "numbers = miles") : String(localized: "numbers = km"))
-            if !flagged.isEmpty {
-                HStack(spacing: 4) {
-                    Circle().fill(RPV2Colors.gold).frame(width: 5, height: 5)
-                    Text(String(localized: "suggested change"))
-                }
-            }
+/// VoiceOver's way to page the week strip (sighted users swipe it).
+struct RPV2WeekPageActions: ViewModifier {
+    let onPage: ((Int) -> Void)?
+
+    func body(content: Content) -> some View {
+        if let onPage {
+            content
+                .accessibilityAction(named: Text(String(localized: "Previous week"))) { onPage(-1) }
+                .accessibilityAction(named: Text(String(localized: "Next week"))) { onPage(1) }
+        } else {
+            content
         }
-        .madFont(size: 11, weight: .bold, design: .rounded)
-        .foregroundStyle(.white.opacity(0.5))
-        .lineLimit(1)
-        .minimumScaleFactor(0.7)
-        .accessibilityHidden(true)
     }
 }
 
-// MARK: - Today card
+/// A week the strip has no days for (yet): seven faint cells, so paging
+/// doesn't jump, and one line under them (loading = none).
+struct RPV2WeekPlaceholder: View {
+    /// The week's Monday.
+    let monday: String
+    var message: String? = nil
+    var onRetry: (() -> Void)? = nil
+    var onPage: ((Int) -> Void)? = nil
 
-/// Today's run: title, pace/speed line, shoe + treadmill chips, Flamey's note.
+    private var keys: [String] {
+        (0..<7).compactMap { RunPlanV2Date.addingDays($0, to: monday) }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 3) {
+                ForEach(keys, id: \.self) { key in
+                    VStack(spacing: 3) {
+                        Text(RPV2Format.weekdayLetter(key))
+                            .madFont(size: 9, weight: .black, design: .rounded, maxScale: 1.3)
+                            .foregroundStyle(.white.opacity(0.35))
+                        Text(RPV2Format.dayOfMonth(key))
+                            .madFont(size: 12, weight: .black, design: .rounded, maxScale: 1.3)
+                            .foregroundStyle(.white.opacity(0.5))
+                        Circle()
+                            .strokeBorder(Color.white.opacity(0.12), lineWidth: 1.5)
+                            .frame(width: 22, height: 22)
+                        Color.clear.frame(width: 4, height: 4)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 7)
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.03)))
+                }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(String(localized: "Week of \(RPV2Format.dayHeader(monday))"))
+            .modifier(RPV2WeekPageActions(onPage: onPage))
+            if let message {
+                Group {
+                    if let onRetry {
+                        Button(action: onRetry) {
+                            Text(message).foregroundStyle(RPV2Colors.orange)
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        Text(message).foregroundStyle(.white.opacity(0.55))
+                    }
+                }
+                .madFont(size: 12, weight: .bold, design: .rounded)
+                .madBodyLines(2)
+                .modifier(RPV2WeekPageActions(onPage: onPage))
+            }
+        }
+    }
+}
+
+/// What the week strip's colours and marks mean. Wraps to two lines on
+/// narrow phones.
+struct RPV2DayLegend: View {
+    /// Some day has a pending change: explain the gold dot too.
+    var showsFlagged = false
+
+    private static let kinds: [RunPlanV2DayKind] = [.easy, .long, .tempo, .intervals, .race]
+
+    var body: some View {
+        RunPlanFlowLayout(spacing: 8) {
+            ForEach(Self.kinds, id: \.self) { kind in
+                item(kind == .race ? String(localized: "Race or test") : RPV2Format.kindLabel(kind)) {
+                    Circle().strokeBorder(RPV2Colors.tint(kind), lineWidth: 2).frame(width: 9, height: 9)
+                }
+            }
+            item(String(localized: "Walk day")) {
+                Image(systemName: "figure.walk").font(.system(size: 9, weight: .bold))
+            }
+            item(String(localized: "Done")) {
+                Circle().fill(RPV2Colors.green).frame(width: 9, height: 9)
+                    .overlay(Image(systemName: "checkmark").font(.system(size: 5, weight: .black)).foregroundStyle(.black))
+            }
+            if showsFlagged {
+                item(String(localized: "Suggested change")) {
+                    Circle().fill(RPV2Colors.gold).frame(width: 5, height: 5)
+                }
+            }
+            Text(DistanceUnits.current == .miles ? String(localized: "Numbers = miles") : String(localized: "Numbers = km"))
+        }
+        .madFont(size: 11, weight: .bold, design: .rounded)
+        .foregroundStyle(.white.opacity(0.55))
+        .accessibilityHidden(true)
+    }
+
+    private func item<Mark: View>(_ label: String, @ViewBuilder mark: () -> Mark) -> some View {
+        HStack(spacing: 4) {
+            mark()
+            Text(label).lineLimit(1)
+        }
+    }
+}
+
+// MARK: - Day card
+
+/// One plan day (today by default, or the day tapped in the week strip):
+/// title, the numbered steps, shoe + treadmill chips, Flamey's note, and on
+/// a past day what was actually run.
 struct RPV2TodayCard: View {
     let day: RunPlanV2Day
-    /// Most runs were indoors: show the belt speed chip.
+    /// Most runs were indoors: belt speeds in the steps, and the treadmill chip.
     var treadmill: Bool = false
     var compactTitle = false
+    var today: String = RunPlanV2Date.todayKey()
+
+    private var isToday: Bool { day.dateKey == today }
+    private var isPast: Bool { !day.dateKey.isEmpty && day.dateKey < today }
+    private var steps: [PlanRunSegment] { day.isWalk ? [] : day.livePlanSegments }
 
     var body: some View {
         RPV2Card(radius: 24, padding: 16) {
             HStack(alignment: .center, spacing: 8) {
-                RPV2Eyebrow(text: String(localized: "Today · \(RPV2Format.dayHeader(day.dateKey))"))
+                RPV2Eyebrow(text: eyebrow)
                 Spacer(minLength: 4)
                 RPV2KindPill(kind: day.dayKind)
             }
@@ -658,6 +786,14 @@ struct RPV2TodayCard: View {
                     .madBodyLines(2)
                     .padding(.top, i == 0 ? 6 : 0)
             }
+            if let result {
+                resultRow(result)
+                    .padding(.top, 12)
+            }
+            if !steps.isEmpty {
+                RunPlanStepList(segments: steps, dayKind: day.dayKind.rawValue, treadmill: treadmill)
+                    .padding(.top, 14)
+            }
             chips
                 .padding(.top, 12)
             if let note = day.note, !note.isEmpty {
@@ -667,14 +803,23 @@ struct RPV2TodayCard: View {
         }
     }
 
+    /// "Today · Thu Nov 26" / "Fri Nov 27".
+    private var eyebrow: String {
+        let header = RPV2Format.dayHeader(day.dateKey)
+        return isToday ? String(localized: "Today · \(header)") : header
+    }
+
     private var detailLines: [String] {
         var lines: [String] = []
         if let sub = day.subtitle, !sub.isEmpty {
             lines.append(sub)
-        } else if let w = day.workSegments.first, let lo = w.pace_low_s, let hi = w.pace_high_s {
-            lines.append(RPV2Format.paceRange(lo, hi))
-        } else if let seg = day.segments.first(where: { $0.hasPaceBand }), let lo = seg.pace_low_s, let hi = seg.pace_high_s {
-            lines.append(RPV2Format.paceRange(lo, hi))
+        } else if steps.isEmpty {
+            // No step list to carry the targets: keep the pace line.
+            if let w = day.workSegments.first, let lo = w.pace_low_s, let hi = w.pace_high_s {
+                lines.append(RPV2Format.paceRange(lo, hi))
+            } else if let seg = day.segments.first(where: { $0.hasPaceBand }), let lo = seg.pace_low_s, let hi = seg.pace_high_s {
+                lines.append(RPV2Format.paceRange(lo, hi))
+            }
         }
         if day.isWalk {
             lines.append(String(localized: "Walk days still keep your streak: 1 mile or 10k steps."))
@@ -684,10 +829,70 @@ struct RPV2TodayCard: View {
         return lines
     }
 
+    // MARK: What happened (past days, and today once run)
+
+    private struct Result {
+        let icon: String
+        let text: String
+        let tint: Color
+    }
+
+    private var result: Result? {
+        let status = day.dayStatus
+        if let done = day.completed, let mi = done.distance_mi, mi > 0 {
+            var parts = [String(localized: "Ran \(RPV2Format.distance(mi))")]
+            if let s = done.duration_s, s > 0 { parts.append(RPV2Format.clock(s)) }
+            if let score = day.grade?.score { parts.append(String(localized: "plan grade \(score) of 100")) }
+            let full = status == .done || status == .walkDone
+            return Result(icon: full ? "checkmark.circle.fill" : "circle.lefthalf.filled",
+                          text: parts.joined(separator: " · "),
+                          tint: full ? RPV2Colors.green : RPV2Colors.gold)
+        }
+        switch status {
+        case .walkDone:
+            return Result(icon: "checkmark.circle.fill", text: String(localized: "Walk day done"), tint: RPV2Colors.green)
+        case .done:
+            return Result(icon: "checkmark.circle.fill", text: String(localized: "Done"), tint: RPV2Colors.green)
+        case .partial:
+            return Result(icon: "circle.lefthalf.filled", text: String(localized: "Partly done"), tint: RPV2Colors.gold)
+        case .missed:
+            return Result(icon: "xmark.circle", text: day.isWalk ? String(localized: "No walk logged") : String(localized: "Not run"),
+                          tint: .white.opacity(0.55))
+        case .planned, .today:
+            guard isPast else { return nil }
+            return Result(icon: "xmark.circle", text: day.isWalk ? String(localized: "No walk logged") : String(localized: "Not run"),
+                          tint: .white.opacity(0.55))
+        }
+    }
+
+    private func resultRow(_ r: Result) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: r.icon)
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(r.tint)
+                .accessibilityHidden(true)
+            Text(r.text)
+                .madFont(size: 14, weight: .heavy, design: .rounded)
+                .foregroundStyle(.white.opacity(0.85))
+                .madBodyLines(2)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(r.tint.opacity(0.12)))
+        .accessibilityElement(children: .combine)
+    }
+
+    // MARK: Chips
+
     @ViewBuilder
     private var chips: some View {
         let shoe = day.runShoe?.name
-        let mph = day.workSegments.first?.speed_mph ?? day.segments.first(where: { $0.speed_mph != nil })?.speed_mph
+        // The steps carry each block's belt speed; the chip only names it
+        // when there is no step list.
+        let mph = steps.isEmpty
+            ? (day.workSegments.first?.speed_mph ?? day.segments.first(where: { $0.speed_mph != nil })?.speed_mph)
+            : nil
         if shoe != nil || (treadmill && !day.isWalk) {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 6) { chipViews(shoe: shoe, mph: mph) }

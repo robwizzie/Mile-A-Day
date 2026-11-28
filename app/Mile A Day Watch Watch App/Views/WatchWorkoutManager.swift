@@ -1,5 +1,6 @@
 import CoreLocation
 import Combine
+import CoreMotion
 import Foundation
 import HealthKit
 import WatchKit
@@ -71,6 +72,16 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
     /// No word from the phone for this long: stop recording heart rate
     /// nobody is reading (the phone app died, or the run ended unseen).
     private let phoneSilenceLimit: TimeInterval = 15 * 60
+
+    /// Indoor companion runs: the Watch's own step distance, sent to the
+    /// phone (`WorkoutMirrorMessage.motion`), which blends it with its own
+    /// pedometer (`IndoorMotionFusion`). Read with `queryPedometerData`,
+    /// never written to Health: the builder's distance collection stays off,
+    /// so the phone's workout is the only copy.
+    private let motionPedometer = CMPedometer()
+    private var motionStart: Date?
+    private var lastMotionQueryAt = Date.distantPast
+    private let motionInterval: TimeInterval = 5
 
     /// The manager whose session is live on this Watch (one at a time).
     private(set) static weak var live: WatchWorkoutManager?
@@ -326,6 +337,14 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         startTimer()
         // A companion run's route is the phone's.
         if locationType == .outdoor, !isCompanion { startRoute() }
+        // Indoors with the phone recording: the wrist's steps help measure.
+        // Needs the Watch app's Motion usage string (reading motion without
+        // one is a crash) and a permission that isn't refused.
+        if locationType == .indoor, isCompanion, CMPedometer.isDistanceAvailable(),
+           Bundle.main.object(forInfoDictionaryKey: "NSMotionUsageDescription") != nil,
+           CMPedometer.authorizationStatus() != .denied, CMPedometer.authorizationStatus() != .restricted {
+            motionStart = start
+        }
     }
 
     private func startTimer() {
@@ -366,10 +385,30 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             standDownCompanion()
             return
         }
+        sendMotionIfDue()
         let bpm = currentHeartRate
         guard bpm > 0, let measured = latestHRDate, measured != lastHRSentDate else { return }
         lastHRSentDate = measured
         sendToPhone(.heartRate(bpm: bpm, at: measured))
+    }
+
+    /// Every 5 s on an indoor companion run: the Watch's step distance since
+    /// the run began, as of now. Sent even when it hasn't moved (an arm
+    /// resting on a desk): "no motion here" is what lets the phone credit its
+    /// own pedometer instead. Paused or not, the phone does the pause maths.
+    private func sendMotionIfDue() {
+        guard let start = motionStart, session?.state == .running || session?.state == .paused else { return }
+        let now = Date()
+        guard now.timeIntervalSince(lastMotionQueryAt) >= motionInterval, now > start else { return }
+        lastMotionQueryAt = now
+        motionPedometer.queryPedometerData(from: start, to: now) { [weak self] data, error in
+            guard error == nil, let metres = data?.distance?.doubleValue else { return }
+            let miles = metres / 1609.344
+            DispatchQueue.main.async {
+                guard let self, !self.isEnding else { return }
+                self.sendToPhone(.motion(miles: miles, at: now))
+            }
+        }
     }
 
     /// The relaunched iPhone app asked again: mirror the running session to it.
@@ -415,7 +454,7 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         case .ended:
             phoneEnded = true
             if !isEnding { endWorkout { _ in } }
-        case .heartRate:
+        case .heartRate, .motion:
             break
         }
     }

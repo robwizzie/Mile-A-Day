@@ -2544,7 +2544,8 @@ struct WorkoutTrackingView: View {
             // when it was coaching THIS workout: same segment, same stats.
             PlanRunCoachV2.shared.resume(workoutKey: saved.workoutUUID)
             // The Watch's heart rate again (it may already be reconnecting).
-            if PlanRunCoachV2.shared.day != nil, effectiveBuddySessionId == nil {
+            if WatchWorkoutLink.wantsWatch(planRun: PlanRunCoachV2.shared.day != nil, locationType: selectedLocationType),
+               effectiveBuddySessionId == nil {
                 WatchWorkoutLink.shared.runStarted(
                     activityType: selectedActivityType ?? .running, locationType: selectedLocationType)
             }
@@ -3033,9 +3034,11 @@ struct WorkoutTrackingView: View {
         // Keyed to this workout so a relaunch resumes into it, not another.
         PlanRunCoachV2.shared.begin(allowed: raceGhost == nil, workoutKey: initialState.workoutUUID)
         // A plan run asks the paired Watch for live heart rate and puts the
-        // plan on the wrist (`WatchWorkoutLink`). Not on a buddy walk (the
+        // plan on the wrist (`WatchWorkoutLink`); any indoor workout asks it
+        // for its steps too (`IndoorMotionFusion`). Not on a buddy walk (the
         // Watch may be recording that one itself). No Watch = no change.
-        if PlanRunCoachV2.shared.isActive, effectiveBuddySessionId == nil {
+        if WatchWorkoutLink.wantsWatch(planRun: PlanRunCoachV2.shared.isActive, locationType: selectedLocationType),
+           effectiveBuddySessionId == nil {
             WatchWorkoutLink.shared.runStarted(
                 activityType: selectedActivityType ?? .running, locationType: selectedLocationType)
         }
@@ -3321,7 +3324,8 @@ struct WorkoutTrackingView: View {
 
         // Run Plans v2: freeze the plan's segment stats for the grade upload
         // (before `stopTracking()` resets the distance it was measured on).
-        PlanRunCoachV2.shared.end(distance: finalDistance, clock: elapsedTime, sessionKey: pendingSessionId)
+        PlanRunCoachV2.shared.end(distance: finalDistance, clock: elapsedTime, sessionKey: pendingSessionId,
+                                  distanceSource: locationManager.distanceSource)
         // The Watch ends and DISCARDS its heart-rate session: this phone's
         // workout is the one saved.
         WatchWorkoutLink.shared.runEnded()
@@ -3547,6 +3551,9 @@ struct WorkoutTrackingView: View {
         metadata[HKMetadataKeyIndoorWorkout] = (self.selectedLocationType == .indoor)
         if locationManager.usedTreadmill {
             metadata[WorkoutLocationManager.distanceSourceMetadataKey] = "treadmill"
+        } else if locationManager.distanceSource == "watch_motion" {
+            // Indoors, the Watch's steps measured most of it (`IndoorMotionFusion`).
+            metadata[WorkoutLocationManager.distanceSourceMetadataKey] = "watch_motion"
         }
         let movingSeconds = locationManager.movingSeconds
         if movingSeconds > 0 {

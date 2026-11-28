@@ -449,6 +449,65 @@ final class RunPlanV2Store: ObservableObject {
         }
     }
 
+    // MARK: Other weeks (the plan home's swipeable week strip)
+
+    /// Plan days of weeks other than the current one, keyed by the week's
+    /// Monday. Dropped whenever a fresh plan lands (a change may move them).
+    @Published private(set) var otherWeeks: [String: [RunPlanV2Day]] = [:]
+    /// Weeks whose last read failed (the strip offers a retry).
+    @Published private(set) var failedWeeks: Set<String> = []
+    private var loadingWeeks: Set<String> = []
+    /// Bumped when `otherWeeks` is dropped, so a read started before lands nowhere.
+    private var weekEpoch = 0
+
+    /// Furthest ahead the strip pages: the server serves up to 120 days out.
+    nonisolated static let weeksAhead = 16
+
+    /// Monday of `key`'s week (the server's `weekStart`: Monday … Sunday).
+    nonisolated static func weekStart(of key: String) -> String {
+        guard let d = RunPlanV2Date.date(from: key) else { return key }
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = .current
+        let weekday = cal.component(.weekday, from: d) // 1 = Sunday … 7 = Saturday
+        return RunPlanV2Date.addingDays(-((weekday + 5) % 7), to: key) ?? key
+    }
+
+    /// The days of the week starting `monday`: this week from `current`,
+    /// others from the cache. nil = not loaded yet.
+    func days(weekOf monday: String) -> [RunPlanV2Day]? {
+        if monday == Self.weekStart(of: RunPlanV2Date.todayKey()) { return week }
+        return otherWeeks[monday]
+    }
+
+    /// Reads one other week (`GET /days`) into `otherWeeks`. No-op when it's
+    /// this week, cached, or already loading.
+    func loadWeek(_ monday: String) async {
+        guard monday != Self.weekStart(of: RunPlanV2Date.todayKey()),
+              otherWeeks[monday] == nil, !loadingWeeks.contains(monday),
+              let sunday = RunPlanV2Date.addingDays(6, to: monday) else { return }
+        let started = session
+        let epoch = weekEpoch
+        loadingWeeks.insert(monday)
+        failedWeeks.remove(monday)
+        defer { loadingWeeks.remove(monday) }
+        do {
+            let days = try await RunPlanV2Service.days(from: monday, to: sunday)
+            guard isCurrent(started), epoch == weekEpoch else { return }
+            otherWeeks[monday] = days
+                .filter { $0.dateKey >= monday && $0.dateKey <= sunday }
+                .sorted { $0.dateKey < $1.dateKey }
+        } catch {
+            guard isCurrent(started), epoch == weekEpoch else { return }
+            failedWeeks.insert(monday)
+        }
+    }
+
+    private func dropOtherWeeks() {
+        weekEpoch += 1
+        if !otherWeeks.isEmpty { otherWeeks = [:] }
+        if !failedWeeks.isEmpty { failedWeeks = [] }
+    }
+
     /// The proposal for `localDate` that the user still has to decide.
     func pendingProposal(touching localDate: String) -> RunPlanV2Proposal? {
         (pendingProposals + suggestions).first { $0.touches(localDate) }
@@ -759,6 +818,7 @@ final class RunPlanV2Store: ObservableObject {
     }
 
     private func adoptCurrent(_ fresh: RunPlanV2Current, persist: Bool = true) {
+        if fresh != current { dropOtherWeeks() }
         current = fresh
         pendingProposals = fresh.pending_proposals.filter { $0.isPending && !$0.isWalkSuggestion }
         suggestions = fresh.suggestions.filter(\.isPending)
@@ -773,6 +833,7 @@ final class RunPlanV2Store: ObservableObject {
         suggestions = []
         scheduledProposals = []
         lastApplied = nil
+        dropOtherWeeks()
         if clearCache { self.clearCache() }
     }
 

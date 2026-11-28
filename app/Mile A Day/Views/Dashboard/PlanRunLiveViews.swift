@@ -136,6 +136,9 @@ struct PlanRunLiveCard: View {
                 topRow
                 segmentPanel(status)
                 tiles(status)
+                if let day = coach.day, day.segments.count > 1 {
+                    PlanRunLiveStepList(day: day, status: status, treadmill: coach.onTreadmill)
+                }
                 if coach.heartRate == nil, !status.finished, !status.segment.isWork {
                     feelCard(status.segment)
                 }
@@ -219,9 +222,10 @@ struct PlanRunLiveCard: View {
             } else {
                 progressBar(status.progress, tint: tint)
             }
+            bigTargets(status)
             if let target = targetLine(status) {
                 Text(target)
-                    .madFont(size: 12, weight: .heavy, design: .rounded, maxScale: 1.4)
+                    .madFont(size: 13, weight: .heavy, design: .rounded, maxScale: 1.4)
                     .foregroundColor(.white.opacity(0.8))
                     .lineLimit(2)
                     .minimumScaleFactor(0.8)
@@ -234,7 +238,7 @@ struct PlanRunLiveCard: View {
             RoundedRectangle(cornerRadius: 2).fill(tint).frame(width: 4).padding(.vertical, 18)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(header(status).capitalized), \(big.value) \(big.caption)")
+        .accessibilityLabel("\(header(status).capitalized), \(big.value) \(big.caption)\(spokenTargets(status))")
     }
 
     private func countdownChips(_ status: PlanRunStatus, next: PlanRunSegment) -> some View {
@@ -279,6 +283,103 @@ struct PlanRunLiveCard: View {
                     .frame(height: 5)
             }
         }
+    }
+
+    // MARK: Big targets
+
+    /// What to hold, readable at a glance while bouncing: belt speed on a
+    /// treadmill (else pace or the pace band), and the heart-rate band. While
+    /// counting down they are the NEXT block's.
+    @ViewBuilder
+    private func bigTargets(_ status: PlanRunStatus) -> some View {
+        if !status.finished {
+            let segment = coach.countingDownTo ?? status.segment
+            let pace = bigTarget(segment)
+            let hr = bigHeartRate(segment)
+            if pace != nil || hr != nil {
+                let soon = coach.countingDownTo != nil
+                HStack(spacing: 8) {
+                    if let pace {
+                        bigTargetCell(title: soon ? "NEXT \(pace.title)" : "TARGET \(pace.title)", value: pace.value, unit: pace.unit)
+                    }
+                    if let hr {
+                        bigTargetCell(title: soon ? "NEXT HR" : "TARGET HR", value: hr.value, unit: hr.unit)
+                    }
+                }
+                .padding(.top, 2)
+            }
+        }
+    }
+
+    /// The big targets for VoiceOver (the panel reads as one element).
+    private func spokenTargets(_ status: PlanRunStatus) -> String {
+        guard !status.finished else { return "" }
+        let segment = coach.countingDownTo ?? status.segment
+        var parts: [String] = []
+        if let pace = bigTarget(segment) { parts.append("target \(pace.title.lowercased()) \(pace.value) \(pace.unit)") }
+        if let hr = bigHeartRate(segment) { parts.append("target heart rate \(hr.value) \(hr.unit)") }
+        return parts.isEmpty ? "" : ", " + parts.joined(separator: ", ")
+    }
+
+    private struct BigTarget {
+        let title: String
+        let value: String
+        let unit: String
+    }
+
+    private func bigTarget(_ segment: PlanRunSegment) -> BigTarget? {
+        if coach.onTreadmill, let mph = PlanRunLines.speed(of: segment) {
+            return BigTarget(title: "SPEED", value: PlanRunLines.speedNumber(mph), unit: PlanRunLines.speedUnit)
+        }
+        let unit = DistanceUnits.current.paceSuffix
+        if let low = segment.paceLow, let high = segment.paceHigh, high > low {
+            return BigTarget(title: "PACE", value: "\(PlanRunLines.paceClock(low))–\(PlanRunLines.paceClock(high))", unit: unit)
+        }
+        if let pace = segment.quotedPace {
+            return BigTarget(title: "PACE", value: PlanRunLines.paceClock(pace), unit: unit)
+        }
+        return nil
+    }
+
+    private func bigHeartRate(_ segment: PlanRunSegment) -> BigTarget? {
+        if let low = segment.hrLow, let high = segment.hrHigh, high > low {
+            return BigTarget(title: "HR", value: "\(Int(low))–\(Int(high))", unit: "")
+        }
+        if let high = segment.hrHigh {
+            return BigTarget(title: "HR", value: "\(Int(high))", unit: "max")
+        }
+        return nil
+    }
+
+    private func bigTargetCell(title: String, value: String, unit: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .madFont(size: 11, weight: .black, design: .rounded, maxScale: 1.3)
+                .tracking(1)
+                .foregroundColor(.white.opacity(0.65))
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                // Live number: fixed size, like the tracker's own figures.
+                Text(value)
+                    .font(.system(size: 40, weight: .black, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.45)
+                if !unit.isEmpty {
+                    Text(unit)
+                        .madFont(size: 14, weight: .heavy, design: .rounded, maxScale: 1.3)
+                        .foregroundColor(.white.opacity(0.7))
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.black.opacity(0.25)))
+        .accessibilityElement(children: .combine)
     }
 
     // MARK: Tiles
@@ -368,7 +469,7 @@ struct PlanRunLiveCard: View {
                 .minimumScaleFactor(0.7)
             HStack(alignment: .firstTextBaseline, spacing: 3) {
                 Text(value)
-                    .font(.system(size: 26, weight: .black, design: .rounded))
+                    .font(.system(size: 34, weight: .black, design: .rounded))
                     .monospacedDigit()
                     .foregroundColor(.white)
                     .lineLimit(1)
@@ -382,7 +483,7 @@ struct PlanRunLiveCard: View {
                 }
             }
             Text(note)
-                .madFont(size: 11, weight: .heavy, design: .rounded, maxScale: 1.4)
+                .madFont(size: 12, weight: .heavy, design: .rounded, maxScale: 1.4)
                 .foregroundColor(noteColor)
                 .lineLimit(2)
                 .minimumScaleFactor(0.8)
@@ -487,18 +588,14 @@ struct PlanRunLiveCard: View {
     private func targetLine(_ status: PlanRunStatus) -> String? {
         guard !status.finished else { return nil }
         let segment = coach.countingDownTo ?? status.segment
+        // The target speed/pace and heart rate are the big numbers above
+        // (`bigTargets`); this line only adds the rep's time, or the effort
+        // when there's no number to show.
         var parts: [String] = []
-        if coach.onTreadmill, let mph = PlanRunLines.speed(of: segment) {
-            parts.append("Target \(PlanRunLines.speedText(mph))")
-        } else if let low = segment.paceLow, let high = segment.paceHigh, high > low {
-            parts.append("Range \(PlanRunLines.paceClock(low))–\(PlanRunLines.paceClock(high))")
-        } else if let pace = segment.quotedPace {
-            parts.append("Target \(PlanRunLines.paceClock(pace))\(DistanceUnits.current.paceSuffix)")
-        }
         if segment.isWork, let mi = segment.distanceMiles, mi < 0.95, let pace = segment.quotedPace {
             parts.append("\(PlanRunFormat.clock(mi * pace)) for the rep")
         }
-        if parts.isEmpty, coach.heartRate == nil, !segment.isWork {
+        if parts.isEmpty, bigTarget(segment) == nil, coach.heartRate == nil, !segment.isWork {
             return "Conversational effort"
         }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
@@ -554,6 +651,180 @@ struct PlanRunLiveCard: View {
         default: note = next.quotedPace == nil ? "Easy running" : "Steady"
         }
         return (length.isEmpty ? "--" : length, "", note)
+    }
+}
+
+// MARK: - Live: the step list
+
+/// Under the plan card: the day's steps. Finished steps are folded and
+/// ticked; the current block and the two after it are spelled out one by one
+/// ("NOW 400 m at 7.5 mph", "NEXT 200 m at 5.0 mph") so the runner knows
+/// whether the fast or the slow part is coming, even inside a "Repeat 4×";
+/// everything later stays grouped, as on the plan screen (`PlanRunSteps`).
+struct PlanRunLiveStepList: View {
+    let day: PlanRunDay
+    let status: PlanRunStatus
+    let treadmill: Bool
+
+    @AppStorage("planRunLiveStepsHidden") private var hidden = false
+
+    private enum Mark: Equatable {
+        case done, now, next, then, later
+    }
+
+    private struct Row: Identifiable {
+        let id: String
+        let number: Int
+        let mark: Mark
+        let text: String
+        let detail: String?
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text("STEPS")
+                    .madFont(size: 10, weight: .black, design: .rounded, maxScale: 1.3)
+                    .tracking(1)
+                    .foregroundColor(.white.opacity(0.5))
+                Spacer(minLength: 6)
+                Button {
+                    MADHaptics.tap()
+                    hidden.toggle()
+                } label: {
+                    Text(hidden ? "Show" : "Hide")
+                        .madFont(size: 12, weight: .heavy, design: .rounded, maxScale: 1.3)
+                        .foregroundColor(.white.opacity(0.75))
+                        .frame(minWidth: 44, minHeight: 28, alignment: .trailing)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(hidden ? "Show steps" : "Hide steps")
+            }
+            if !hidden {
+                ForEach(rows) { row in rowView(row) }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(PlanRunPalette.panel))
+    }
+
+    private var rows: [Row] {
+        let segments = day.segments
+        let current = status.finished ? segments.count : status.index
+        let window = current..<min(current + 3, segments.count)
+        var out: [Row] = []
+        for (n, step) in PlanRunSteps.group(segments).enumerated() {
+            let number = n + 1
+            let span = step.positions
+            if span.upperBound <= current {
+                out.append(Row(id: "d\(n)", number: number, mark: .done, text: grouped(step), detail: nil))
+                continue
+            }
+            if span.lowerBound >= window.upperBound {
+                out.append(Row(id: "l\(n)", number: number, mark: .later, text: grouped(step), detail: nil))
+                continue
+            }
+            let period = max(1, step.pattern.count)
+            for position in span where window.contains(position) {
+                let segment = segments[position]
+                let mark: Mark = position == current ? .now : (position == current + 1 ? .next : .then)
+                var detail = PlanRunSteps.name(segment, dayKind: day.kind)
+                if step.isRepeat {
+                    detail += " · rep \((position - span.lowerBound) / period + 1) of \(step.count)"
+                }
+                out.append(Row(id: "p\(position)", number: number, mark: mark,
+                               text: PlanRunSteps.line(segment, treadmill: treadmill), detail: detail))
+            }
+            // The rest of a repeat past the spelled-out window, still grouped.
+            if step.isRepeat, span.upperBound > window.upperBound {
+                let left = (window.upperBound..<span.upperBound).filter { ($0 - span.lowerBound) % period == 0 }.count
+                if left > 0 {
+                    let parts = step.pattern.map { PlanRunSteps.line($0, treadmill: treadmill) }.joined(separator: " + ")
+                    out.append(Row(id: "r\(n)", number: number, mark: .later,
+                                   text: left == 1 ? "1 more: \(parts)" : "\(left) more: \(parts)", detail: nil))
+                }
+            }
+        }
+        return out
+    }
+
+    /// "Repeat 4×: 400 m at 7.5 mph + 200 m at 5.0 mph" / "1 mi at 6.3 mph".
+    private func grouped(_ step: PlanRunStep) -> String {
+        let parts = step.pattern.map { PlanRunSteps.line($0, treadmill: treadmill) }.joined(separator: " + ")
+        return step.isRepeat ? "Repeat \(step.count)×: \(parts)" : parts
+    }
+
+    private func rowView(_ row: Row) -> some View {
+        let live = row.mark == .now || row.mark == .next || row.mark == .then
+        return HStack(alignment: .center, spacing: 8) {
+            badge(row)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(row.text)
+                    .madFont(size: live ? 16 : 14, weight: row.mark == .now ? .black : .heavy, design: .rounded, maxScale: 1.4)
+                    .foregroundColor(row.mark == .done ? .white.opacity(0.5) : .white)
+                    .strikethrough(row.mark == .done, color: .white.opacity(0.5))
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.8)
+                if let detail = row.detail {
+                    Text(detail)
+                        .madFont(size: 11, weight: .heavy, design: .rounded, maxScale: 1.3)
+                        .foregroundColor(.white.opacity(0.6))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+            }
+            Spacer(minLength: 4)
+            if let tag = tag(row.mark) {
+                Text(tag)
+                    .madFont(size: 11, weight: .black, design: .rounded, maxScale: 1.3)
+                    .foregroundColor(row.mark == .now ? PlanRunPalette.gold : .white.opacity(0.6))
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(spoken(row))
+    }
+
+    private func badge(_ row: Row) -> some View {
+        ZStack {
+            Circle().fill(row.mark == .done ? PlanRunPalette.green
+                          : row.mark == .now ? PlanRunPalette.gold : Color.white.opacity(0.15))
+            if row.mark == .done {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 10, weight: .black))
+                    .foregroundColor(.black)
+            } else {
+                Text("\(row.number)")
+                    .font(.system(size: 11, weight: .black, design: .rounded))
+                    .foregroundColor(row.mark == .now ? .black : .white)
+            }
+        }
+        .frame(width: 22, height: 22)
+        .accessibilityHidden(true)
+    }
+
+    private func tag(_ mark: Mark) -> String? {
+        switch mark {
+        case .now: return "NOW"
+        case .next: return "NEXT"
+        case .then: return "THEN"
+        case .done, .later: return nil
+        }
+    }
+
+    private func spoken(_ row: Row) -> String {
+        let lead: String
+        switch row.mark {
+        case .done: lead = "Done, step \(row.number)"
+        case .now: lead = "Now, step \(row.number)"
+        case .next: lead = "Next"
+        case .then: lead = "Then"
+        case .later: lead = "Step \(row.number)"
+        }
+        return [lead, row.text, row.detail].compactMap { $0 }.joined(separator: ", ")
     }
 }
 

@@ -104,6 +104,10 @@ final class PlanRunCoachV2 {
             let segments: [PlanRunSegmentStats]
             let repPaces: [Double]
             let avgHR: Double?
+            /// "treadmill" | "gps" | "watch_motion" | "phone_motion"
+            /// (`WorkoutLocationManager.distanceSource`). Optional: uploads
+            /// persisted by an older build have none.
+            var distanceSource: String?
         }
     }
 
@@ -190,14 +194,15 @@ final class PlanRunCoachV2 {
     /// the card goes away with the tracker.
     /// `sessionKey`: the tracker's save session id (`PendingWorkoutSave.sessionId`),
     /// passed again to `workoutSaved` with the saved workout.
-    func end(distance: Double, clock: TimeInterval, sessionKey: String) {
+    func end(distance: Double, clock: TimeInterval, sessionKey: String, distanceSource: String? = nil) {
         guard var engine, let day else { return }
         engine.close(clock: clock, miles: distance)
         let stats = PendingGrade.Stats(
             actualMiles: distance,
             segments: engine.stats,
             repPaces: engine.repPaces,
-            avgHR: engine.averageHeartRate)
+            avgHR: engine.averageHeartRate,
+            distanceSource: distanceSource)
         pendingGrade = PendingGrade(date: day.date, sessionKey: sessionKey, workoutId: nil, upload: stats,
                                     attempts: 0, endedAt: Date())
         savePendingGrade()
@@ -400,7 +405,8 @@ final class PlanRunCoachV2 {
             segments: pending.upload.segments.filter { $0.index >= 0 }.map(Self.wire),
             rep_paces_s: pending.upload.repPaces.map { Int($0.rounded()) },
             easy_hr_drift_pct: nil,
-            avg_hr: pending.upload.avgHR.map { Int($0.rounded()) })
+            avg_hr: pending.upload.avgHR.map { Int($0.rounded()) },
+            distance_source: pending.upload.distanceSource)
         let attempts = pending.attempts
         let date = pending.date
         Task { @MainActor [weak self] in

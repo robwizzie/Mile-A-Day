@@ -29,7 +29,10 @@ import WatchConnectivity
 ///
 /// Nothing here is required: no Watch, no Watch app, a Watch that never
 /// answers — the run goes on with pace and feel, and the plan card says
-/// "Watch not connected". Only plan runs start the Watch (not every walk).
+/// "Watch not connected". Plan runs and indoor workouts start the Watch
+/// (`wantsWatch`), never an ordinary outdoor walk. Indoors the Watch also
+/// sends its step distance (`.motion`), which `WorkoutLocationManager`
+/// blends with the phone's own (`IndoorMotionFusion`), never added to it.
 ///
 /// HealthKit calls the delegate and the start handler on background queues;
 /// every one hops to the main actor before touching state.
@@ -101,6 +104,13 @@ final class WatchWorkoutLink: NSObject {
     }
 
     // MARK: Tracker hooks
+
+    /// Whether a phone workout asks the Watch to join: every plan run (heart
+    /// rate and the plan on the wrist) and every indoor workout (the Watch's
+    /// steps measure when the phone can't feel them, `IndoorMotionFusion`).
+    static func wantsWatch(planRun: Bool, locationType: HKWorkoutSessionLocationType) -> Bool {
+        planRun || locationType == .indoor
+    }
 
     /// A plan run started on the phone (or a relaunched tracker restored
     /// one). Asks the paired Watch to start its heart-rate session.
@@ -277,6 +287,8 @@ final class WatchWorkoutLink: NSObject {
                     lastHeartRate = bpm
                     lastHeartRateAt = when
                 }
+            case .motion(let miles, let at)?:
+                if runActive { WorkoutLocationManager.shared.ingestWatchMotion(miles: miles, at: at) }
             case .ended?:
                 if runActive, !endRequested { pendingCommand = .end }
             default:

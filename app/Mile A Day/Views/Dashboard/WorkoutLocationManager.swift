@@ -36,7 +36,8 @@ class WorkoutLocationManager: NSObject, ObservableObject, CLLocationManagerDeleg
     /// recorded but anonymous.
     static let ghostFriendMetadataKey = "MAD_ghost_friend_id"
     /// "treadmill" when a connected treadmill's belt distance counted toward
-    /// this workout (`TreadmillLink`). Absent otherwise.
+    /// this workout (`TreadmillLink`), "watch_motion" when, indoors, the
+    /// Watch's steps measured most of it (`IndoorMotionFusion`). Absent otherwise.
     static let distanceSourceMetadataKey = "MAD_distance_source"
 
     private let locationManager = CLLocationManager()
@@ -311,6 +312,23 @@ class WorkoutLocationManager: NSObject, ObservableObject, CLLocationManagerDeleg
     /// `distanceSourceMetadataKey`); reset only by the next `startTracking`.
     private(set) var usedTreadmill = false
 
+    /// Indoors: this phone's pedometer blended with the Watch's steps when a
+    /// Watch is on the run (`IndoorMotionFusion`; phone only without one).
+    /// Its total is what `rawPedometerMiles` reads, so pauses, the treadmill
+    /// max and the rejoin all work on it unchanged. Survives `stopTracking()`
+    /// (the save reads `distanceSource`); reset by the next `startTracking`.
+    private var motionFusion = IndoorMotionFusion(start: Date())
+
+    /// Where this session's distance came from, for the plan's grade (a
+    /// phone-only indoor run is the least sure) and the saved workout's
+    /// `distanceSourceMetadataKey`: "treadmill", "watch_motion",
+    /// "phone_motion" or "gps". Readable after `stopTracking()`.
+    var distanceSource: String {
+        guard isUsingPedometer else { return "gps" }
+        if usedTreadmill { return "treadmill" }
+        return motionFusion.mainSource == .watch ? "watch_motion" : "phone_motion"
+    }
+
     private var countableTreadmillMiles: Double {
         let open = max(0, rawTreadmillMiles - (pauseAnchorTreadmillMiles ?? rawTreadmillMiles))
         return max(0, rawTreadmillMiles - committedPausedTreadmillMiles - open)
@@ -574,15 +592,22 @@ class WorkoutLocationManager: NSObject, ObservableObject, CLLocationManagerDeleg
 
         armTrackingWatchdog(force: !isPaused)
 
+        let pedometerStart = Date()
+        motionFusion = IndoorMotionFusion(start: pedometerStart)
+
         if locationType == .indoor {
             if CMPedometer.isDistanceAvailable() {
-                pedometer.startUpdates(from: Date()) { [weak self] pedometerData, error in
+                pedometer.startUpdates(from: pedometerStart) { [weak self] pedometerData, error in
                     guard let self = self, let data = pedometerData, error == nil else { return }
 
                     if let distance = data.distance {
                         let distanceInMiles = distance.doubleValue * 0.000621371
+                        // Stamped with the time it's true for: a batch the
+                        // locked phone delivers late must land in its own
+                        // window of the Watch blend, not now.
+                        let at = data.endDate
                         DispatchQueue.main.async {
-                            self.ingestIndoorPedometerDistance(distanceInMiles)
+                            self.ingestIndoorPedometerDistance(distanceInMiles, at: at)
                         }
                     }
                 }
@@ -769,7 +794,7 @@ class WorkoutLocationManager: NSObject, ObservableObject, CLLocationManagerDeleg
                 let miles = distance.doubleValue * 0.000621371
                 DispatchQueue.main.async {
                     if indoor {
-                        self.ingestIndoorPedometerDistance(miles)
+                        self.ingestIndoorPedometerDistance(miles, at: now)
                     } else {
                         self.ingestPedometerDistance(miles)
                     }
@@ -853,13 +878,28 @@ class WorkoutLocationManager: NSObject, ObservableObject, CLLocationManagerDeleg
     /// Clamped monotonic — the live stream and the poll can land out of order,
     /// and the class invariant is that the tracking system never overwrites
     /// `currentDistance` with a smaller value.
-    private func ingestIndoorPedometerDistance(_ miles: Double) {
+    private func ingestIndoorPedometerDistance(_ miles: Double, at: Date) {
         lastPedometerSampleAt = Date()
+        motionFusion.addPhone(miles: miles, at: at)
+        applyMotionFusion()
+    }
+
+    /// The Watch's step distance on an indoor run this phone records
+    /// (`WatchWorkoutLink`, `WorkoutMirrorMessage.motion`). Main thread.
+    func ingestWatchMotion(miles: Double, at: Date) {
+        guard isTracking, isUsingPedometer else { return }
+        motionFusion.addWatch(miles: miles, at: min(at, Date()))
+        applyMotionFusion()
+    }
+
+    /// The blended indoor odometer into the pedometer bookkeeping.
+    private func applyMotionFusion() {
+        motionFusion.settle(now: Date())
         // Keep ingesting through a pause rather than dropping readings: the
         // odometer counts regardless, so the only way to keep paused ground
         // out is to keep MEASURING it and subtract it. `countablePedometerMiles`
         // is frozen for the whole pause and steps forward again on resume.
-        rawPedometerMiles = max(rawPedometerMiles, miles)
+        rawPedometerMiles = max(rawPedometerMiles, motionFusion.total())
         applyIndoorDistance()
     }
 

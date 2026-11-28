@@ -3486,6 +3486,11 @@ enum PlanRunFormat {
 enum WorkoutMirrorMessage: Codable, Equatable {
     /// Watch → phone: the latest heart rate and when the Watch measured it.
     case heartRate(bpm: Double, at: Date)
+    /// Watch → phone, indoor runs: the Watch's step distance (miles) since
+    /// its session began, as of `at`. Never saved on the Watch; the phone
+    /// blends it with its own pedometer (`IndoorMotionFusion`). An older
+    /// phone can't decode it and drops it.
+    case motion(miles: Double, at: Date)
     /// Phone → Watch: the run as the phone measures it (every 2 s, and at
     /// once when the plan coach fires an event).
     case run(WorkoutMirrorRun)
