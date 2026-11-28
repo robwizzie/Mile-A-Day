@@ -236,6 +236,7 @@ console.log("\n— pace updates (rule 20)");
 const g = (d, delta, hrd = -2) => ({ local_date: d, kind: "intervals", score: 90, on_target: 80, pace_delta: delta, hr_delta: hrd });
 const up = E.paceUpdateProposal(actx({ grades: [g("2026-11-10", -0.04), g("2026-11-14", -0.035), g("2026-11-18", -0.045)] }));
 check("3 sessions 3–5% fast at ≤ HR → faster paces (step 4%)", [up?.kind, up?.plan_patch?.pace_factor], ["pace_update", 0.96]);
+check("distance confidence: treadmill high, GPS/Watch medium, phone-only low, unknown medium", ["treadmill", "gps", "watch_motion", "phone_motion", undefined].map(E.distanceConfidence), ["high", "medium", "medium", "low", "medium"]);
 check("…only 2 fast sessions → nothing", E.paceUpdateProposal(actx({ grades: [g("2026-11-14", -0.04), g("2026-11-18", -0.04)] })), null);
 check("…fast but HR higher → nothing", E.paceUpdateProposal(actx({ grades: [g("2026-11-10", -0.04, 5), g("2026-11-14", -0.04, 5), g("2026-11-18", -0.04, 5)] })), null);
 const down = E.paceUpdateProposal(actx({ grades: [g("2026-11-14", 0.07), g("2026-11-18", 0.06)] }));
@@ -516,14 +517,14 @@ async function main() {
 
   const futureRun = (await S.getDays(PLUS, E.addDays(today, 1), E.addDays(today, 13), today)).find((d) => d.kind === "easy" || d.kind === "long");
   const shorter = { kind: futureRun.kind, distance_mi: Math.max(1, futureRun.distance_mi - 0.5) };
-  const userP = await S.createProposal(PLUS, { source: "user", kind: "adjust", title: "Shorter", reason: "Busy day.", changes: [{ local_date: futureRun.local_date, spec: shorter }] }, today);
+  const userP = await S.createProposal(PLUS, { source: "user", kind: "adjust", title: "Shorter", deviation_reason: "Test change.", reason: "Busy day.", changes: [{ local_date: futureRun.local_date, spec: shorter }] }, today);
   check("user proposal is pending; plan unchanged", [userP.status, (await S.getDays(PLUS, futureRun.local_date, futureRun.local_date, today))[0].version], ["pending", futureRun.version]);
-  const userP2 = await S.createProposal(PLUS, { source: "user", kind: "adjust", title: "Even shorter", reason: "Busier.", changes: [{ local_date: futureRun.local_date, spec: { ...shorter, distance_mi: 1 } }] }, today);
+  const userP2 = await S.createProposal(PLUS, { source: "user", kind: "adjust", title: "Even shorter", reason: "Busier.", deviation_reason: "Busier day.", changes: [{ local_date: futureRun.local_date, spec: { ...shorter, distance_mi: 1 } }] }, today);
   check("a newer proposal for the same day supersedes the older", (await S.getProposal(PLUS, userP.id, today)).status, "superseded");
   const dec2 = await S.declineProposal(PLUS, userP2.id, today);
   check("decline → declined, plan unchanged", [dec2.proposal.status, (await S.getDays(PLUS, futureRun.local_date, futureRun.local_date, today))[0].version], ["declined", futureRun.version]);
 
-  const userP3 = await S.createProposal(PLUS, { source: "user", kind: "adjust", title: "Shorter", reason: "Busy.", changes: [{ local_date: futureRun.local_date, spec: shorter }] }, today);
+  const userP3 = await S.createProposal(PLUS, { source: "user", kind: "adjust", title: "Shorter", deviation_reason: "Test change.", reason: "Busy.", changes: [{ local_date: futureRun.local_date, spec: shorter }] }, today);
   await db.query(`UPDATE run_plan_days d SET version = version + 1 FROM run_plans p WHERE p.plan_id = d.plan_id AND p.user_id = $1 AND d.local_date = $2::date`, [PLUS, futureRun.local_date]);
   await rejects("apply after the day changed → stale_proposal", () => S.applyProposal(PLUS, userP3.id, today), "stale_proposal");
   check("…stale proposal is marked superseded", (await S.getProposal(PLUS, userP3.id, today)).status, "superseded");
@@ -633,7 +634,7 @@ async function main() {
   await rejects("apple: same", () => S.createProposal(PLUS, { source: "apple", kind: "adjust", title: "Huge", reason: "x", changes: [{ local_date: farDate.local_date, spec: { kind: "long", distance_mi: 20 } }], deviation_reason: "x" }, today), "hard_rule_violation");
   await rejects("overseer propose: same", () => S.proposeOverseerChange(ADMIN, PLUS, { title: "Huge", reason: "x", changes: [{ local_date: farDate.local_date, day: { kind: "long", distance_mi: 20 } }], deviation_reason: "x" }, today), "hard_rule_violation");
   await rejects("past dates refused", () => S.createProposal(PLUS, { source: "user", kind: "adjust", title: "x", reason: "y", changes: [{ local_date: E.addDays(today, -1), spec: { kind: "walk" } }] }, today), "past_date");
-  const ovp = await S.proposeOverseerChange(ADMIN, PLUS, { title: "Easier", reason: "Review.", changes: [{ local_date: farDate.local_date, day: { kind: "walk" } }] }, today);
+  const ovp = await S.proposeOverseerChange(ADMIN, PLUS, { title: "Easier", reason: "Review.", deviation_reason: "Review.", changes: [{ local_date: farDate.local_date, day: { kind: "walk" } }] }, today);
   check("overseer propose_plan_change on another user's plan → pending, source overseer", [ovp.status, ovp.source], ["pending", "overseer"]);
   await rejects("non-admin can't use the overseer", () => S.proposeOverseerChange(PLUS, PLUS, { changes: [{ local_date: farDate.local_date, day: { kind: "walk" } }] }, today), "admin_required");
 
@@ -810,6 +811,10 @@ async function main() {
   check("re-sending a rated run's effort keeps the first guess (raw, offset, guess, type) and the rating", [resent.effort.raw_guess, resent.effort.guess, resent.effort.offset, resent.effort.run_type, resent.effort.user_rating, resent.effort.delta], [6.4, 6, 0, "easy", 8, 2]);
   await rejects("rating must be 1–10", () => S.rateEffort(GOAL, "rp2-g-y", { rating: 0 }, today), "invalid_effort");
   const g = await S.submitGrade(GOAL, { local_date: yday, workout_id: "rp2-g-y2", actual_distance_mi: 3, effort: { raw_guess: 5, features: { has_hr: false, duration_s: 1800 } } }, today);
+  const gLow = await S.submitGrade(GOAL, { local_date: yday, workout_id: "rp2-g-y2", actual_distance_mi: 3, distance_source: "phone_motion" }, today);
+  check("a phone-only indoor grade is served low confidence", gLow.grade.distance_confidence, "low");
+  const gOdd = await S.submitGrade(GOAL, { local_date: yday, workout_id: "rp2-g-y2", actual_distance_mi: 3, distance_source: "teleport" }, today);
+  check("…an unknown source is dropped (medium)", gOdd.grade.distance_confidence, "medium");
   check("POST /grades with effort → grade + effort for that workout", [typeof g.grade.score, g.effort?.workout_id, g.effort?.guess, g.effort?.reason], ["number", "rp2-g-y2", 5, "No heart rate, so this is from pace and time."]);
   // Easy runs repeatedly rated 2+ easier than guessed → progression proposal.
   const progs = [];
@@ -846,7 +851,7 @@ async function main() {
   check("the pass doesn't propose it twice", (await S.runFormulaPass(GOAL, today, "first_open")).filter((p) => p.kind === "goal_promotion").length, 0);
   // A customized session beyond the promotion's 14-day window, accepted before the promotion.
   const farDay = (await S.getDays(GOAL, E.addDays(today, 16), E.addDays(today, 27), today)).find((d) => d.kind === "easy" || d.kind === "long");
-  const custom = await S.createProposal(GOAL, { source: "user", kind: "adjust", title: "Custom far day", reason: "Mine.", changes: [{ local_date: farDay.local_date, spec: { kind: farDay.kind, distance_mi: 1.5 } }] }, today);
+  const custom = await S.createProposal(GOAL, { source: "user", kind: "adjust", title: "Custom far day", deviation_reason: "Test change.", reason: "Mine.", changes: [{ local_date: farDay.local_date, spec: { kind: farDay.kind, distance_mi: 1.5 } }] }, today);
   await S.applyProposal(GOAL, custom.id, today);
   const farBefore = (await S.getDays(GOAL, farDay.local_date, farDay.local_date, today))[0];
   check("fixture: the far day is customized (1.5 mi, version 2)", [farBefore.distance_mi >= 1.5 && farBefore.distance_mi < 2, farBefore.version], [true, 2]);
@@ -869,7 +874,7 @@ async function main() {
   const promo2 = (await S.runFormulaPass(GOAL, today, "first_open")).find((p) => p.kind === "goal_promotion");
   await S.applyProposal(GOAL, promo2.id, today);
   const far2 = (await S.getDays(GOAL, E.addDays(today, 16), E.addDays(today, 27), today)).find((d) => d.kind === "easy" || d.kind === "long");
-  const later = await S.createProposal(GOAL, { source: "user", kind: "adjust", title: "Later change", reason: "Mine.", changes: [{ local_date: far2.local_date, spec: { kind: far2.kind, distance_mi: 1.25 } }] }, today);
+  const later = await S.createProposal(GOAL, { source: "user", kind: "adjust", title: "Later change", deviation_reason: "Test change.", reason: "Mine.", changes: [{ local_date: far2.local_date, spec: { kind: far2.kind, distance_mi: 1.25 } }] }, today);
   await S.applyProposal(GOAL, later.id, today);
   const beforeConflict = await daysSnapshot(GOAL);
   await rejects("undo after a later accepted change beyond the window → undo_conflict", () => S.undoProposal(GOAL, promo2.id, today), "undo_conflict");

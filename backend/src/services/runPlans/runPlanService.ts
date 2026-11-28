@@ -17,6 +17,10 @@ import {
   Goal,
   GradeInputs,
   GradeRecord,
+  DISTANCE_SOURCES,
+  distanceConfidence,
+  type DistanceConfidence,
+  type DistanceSource,
   OptionIntent,
   PROPOSAL_KINDS,
   PlanSettings,
@@ -459,6 +463,8 @@ async function shoesFor(userId: string, ids: string[]): Promise<Map<string, Shoe
 export interface ServedGrade {
   score: number; completion: number; on_target: number; consistency: number; source: string;
   summary: string | null; summary_source: string; workout_id: string | null; graded_at: string;
+  /** Additive (Nov 28 2026): how sure the run's distance is ("low" = phone-only indoors; its pace isn't learned from). */
+  distance_confidence: DistanceConfidence;
 }
 export interface ServedDay extends Omit<Day, "spec"> {
   local_date: string;
@@ -497,7 +503,7 @@ async function serveDays(st: PlanState, from: string, to: string): Promise<Serve
       shoe: shoeId ? shoes.get(shoeId) ?? null : null,
       status,
       completed: runs.length ? { workout_ids: runs.map((r) => r.workout_id), distance_mi: Math.round(miles * 100) / 100, duration_s: Math.round(secs), avg_pace_s: miles > 0 ? Math.round(secs / miles) : null } : null,
-      grade: g ? { score: g.score, completion: g.completion, on_target: g.on_target, consistency: g.consistency, source: g.source, summary: g.summary, summary_source: g.summary_source, workout_id: g.workout_id, graded_at: g.graded_at } : null,
+      grade: g ? { score: g.score, completion: g.completion, on_target: g.on_target, consistency: g.consistency, source: g.source, summary: g.summary, summary_source: g.summary_source, workout_id: g.workout_id, graded_at: g.graded_at, distance_confidence: distanceConfidence(g.inputs?.distance_source) } : null,
       pending_proposal_ids: st.pending.filter((p) => p.changes.some((c) => c.local_date === d)).map((p) => p.id),
       version: row.version,
     });
@@ -1363,7 +1369,11 @@ async function loadGrades(planId: string, from: string, to: string): Promise<Map
   return new Map(rows.map((r) => [r.local_date, r]));
 }
 function gradeRecord(g: GradeRow): GradeRecord {
-  return { local_date: g.local_date, kind: (g.kind ?? "easy") as GradeRecord["kind"], score: g.score, on_target: g.on_target, pace_delta: g.inputs?.pace_delta ?? null, hr_delta: g.inputs?.hr_delta ?? null };
+  const confidence = distanceConfidence(g.inputs?.distance_source);
+  // A pace measured by a guessing pedometer would read as a much better or
+  // worse run than it was: the plan doesn't learn paces from it.
+  const paceDelta = confidence === "low" ? null : g.inputs?.pace_delta ?? null;
+  return { local_date: g.local_date, kind: (g.kind ?? "easy") as GradeRecord["kind"], score: g.score, on_target: g.on_target, pace_delta: paceDelta, hr_delta: g.inputs?.hr_delta ?? null, distance_confidence: confidence };
 }
 
 async function storeGrade(st: PlanState, date: string, workoutId: string | null, inputs: GradeInputs, source: "phone" | "server"): Promise<ServedGrade> {
@@ -1383,7 +1393,7 @@ async function storeGrade(st: PlanState, date: string, workoutId: string | null,
   );
   const r = rows[0] ?? st.grades.get(date)!;
   if (rows[0]) st.grades.set(date, { ...rows[0], kind: day.kind });
-  return { score: r.score, completion: r.completion, on_target: r.on_target, consistency: r.consistency, source: r.source, summary: r.summary, summary_source: r.summary_source, workout_id: r.workout_id, graded_at: r.graded_at };
+  return { score: r.score, completion: r.completion, on_target: r.on_target, consistency: r.consistency, source: r.source, summary: r.summary, summary_source: r.summary_source, workout_id: r.workout_id, graded_at: r.graded_at, distance_confidence: distanceConfidence(r.inputs?.distance_source) };
 }
 
 export async function submitGrade(userId: string, body: any, today: string) {
@@ -1400,6 +1410,7 @@ export async function submitGrade(userId: string, body: any, today: string) {
     rep_paces_s: Array.isArray(body.rep_paces_s) ? body.rep_paces_s.slice(0, 40).map((x: unknown) => n(x, 60, 2400)!) : undefined,
     easy_hr_drift_pct: n(body.easy_hr_drift_pct, -50, 100),
     avg_hr: n(body.avg_hr, 40, 230),
+    distance_source: (DISTANCE_SOURCES as readonly string[]).includes(body.distance_source) ? (body.distance_source as DistanceSource) : null,
   };
   const grade = await storeGrade(st, date, typeof body.workout_id === "string" ? body.workout_id.slice(0, 255) : null, inputs, "phone");
   // Optional effort guess riding along (same as POST /effort for this workout).

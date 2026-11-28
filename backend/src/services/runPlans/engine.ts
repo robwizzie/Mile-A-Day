@@ -1447,6 +1447,8 @@ export interface GradeRecord {
   pace_delta: number | null;
   /** Avg HR minus the band's high end (≤ 0 = at or under). */
   hr_delta: number | null;
+  /** How sure the run's distance (so its pace) is. `pace_delta` is null when low. */
+  distance_confidence: DistanceConfidence;
 }
 
 const runsOn = (runs: ActualRun[], d: string) => runs.filter((r) => r.local_date === d);
@@ -1552,7 +1554,10 @@ export function returnFromBreakProposal(ctx: AdaptContext): ProposalDraft | null
   };
 }
 
-/** Rule 20: pace up after 3+ sessions 3–5% fast at the same or lower HR; down after 2+ sessions > 5% slow. */
+/**
+ * Rule 20: pace up after 3+ sessions 3–5% fast at the same or lower HR; down after 2+ sessions > 5% slow.
+ * Low-confidence runs (phone-only indoors) carry no `pace_delta`, so they never move paces.
+ */
 export function paceUpdateProposal(ctx: AdaptContext, horizonDays = 14): ProposalDraft | null {
   const hard = ctx.grades.filter((g) => isHard(g.kind) && g.pace_delta != null && g.local_date < ctx.today).sort((a, b) => a.local_date.localeCompare(b.local_date));
   const last3 = hard.slice(-3);
@@ -1744,6 +1749,25 @@ export interface GradeInputs {
   /** Server fallback: average pace of the run(s). */
   avg_pace_s?: number | null;
   split_paces_s?: number[];
+  /** Phone grades: where the run's distance came from (see `distanceConfidence`). */
+  distance_source?: DistanceSource | null;
+}
+
+/** How the phone measured a run's distance. */
+export const DISTANCE_SOURCES = ["treadmill", "gps", "watch_motion", "phone_motion"] as const;
+export type DistanceSource = (typeof DISTANCE_SOURCES)[number];
+export type DistanceConfidence = "high" | "medium" | "low";
+
+/**
+ * How far a run's pace can be trusted: a treadmill's belt is exact, GPS and
+ * the Watch's calibrated steps are close, a phone-only indoor run (its
+ * pedometer guessing stride) is the least sure. Unknown (server grades,
+ * older apps) = medium, as before this existed.
+ */
+export function distanceConfidence(source: string | null | undefined): DistanceConfidence {
+  if (source === "treadmill") return "high";
+  if (source === "phone_motion") return "low";
+  return "medium";
 }
 export interface Grade {
   score: number;
