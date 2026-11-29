@@ -78,8 +78,18 @@ enum RunPlanCoach {
                     if #available(iOS 26.0, *) { await AppleCoachEngine.flushSetupNotes() }
                     #endif
                     return
-                } catch RunPlanV2Error.hardRuleViolation, RunPlanV2Error.deviationReasonRequired, RunPlanV2Error.invalid {
-                    // The server refused the AI build: fall through to the formula draft.
+                } catch let refused as RunPlanV2Error {
+                    switch refused {
+                    case .hardRuleViolation, .deviationReasonRequired, .invalid:
+                        // The server refused the AI build: say so, log why,
+                        // and fall through to the formula draft.
+                        AppleCoach.shared.noteBuildFallback()
+                        await AppleCoachCallRecorder().upload(
+                            kind: .planBuild, trigger: .setup, model: "apple", input: "", output: "",
+                            error: "fallback: server_refused \(refused.message)", dailyLimitHit: false, proposalIds: [])
+                    default:
+                        throw refused
+                    }
                 }
             }
             #if canImport(FoundationModels)

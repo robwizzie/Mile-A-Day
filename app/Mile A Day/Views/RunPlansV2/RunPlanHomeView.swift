@@ -111,6 +111,7 @@ struct RunPlanHomeView: View {
             RPV2Notice(icon: "info.circle", text: formulaNote)
         }
         historyLink
+        RunPlanWeeklyReviewCard()
     }
 
     // MARK: Week strip + selected day
