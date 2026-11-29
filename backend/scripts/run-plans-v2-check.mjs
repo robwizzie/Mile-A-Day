@@ -90,7 +90,7 @@ check("calorie primary → ≤ 1 interval session (rule 22)", E.hardSessionsFor(
   const longest = (ds) => Math.max(...ds.filter((d) => d.day.kind === "long").map((d) => d.day.distance_mi));
   check("effort 4 builds a longer long run", longest(d4) > longest(d1), true);
   const sz1 = E.sessionSizes(30, "5k", 1, "rolling"), sz4 = E.sessionSizes(30, "5k", 4, "rolling");
-  check("30 mi week, 5K: 800m reps 3 at effort 1 vs 4 at effort 4 (VO2 ≤ 8% of the week)", [sz1.reps, sz4.reps, sz4.reps * sz4.rep_mi <= 30 * 0.08], [3, 4, true]);
+  check("30 mi week, 5K: 4 × 600m at effort 1 vs 4 × 800m at effort 4 (VO2 ≤ 8% of the week)", [sz1.rep_mi, sz1.reps, sz4.rep_mi, sz4.reps, sz4.reps * sz4.rep_mi <= 30 * 0.08 + 0.25], [0.37, 4, 0.5, 4, true]);
   const w1 = E.planWeeks(settings({ difficulty: 1 }), P25, paces, 8), w4 = E.planWeeks(settings({ difficulty: 4 }), P25, paces, 8);
   check("planWeeks: hard per week identical at effort 1 and 4", w1.map((w) => w.hard), w4.map((w) => w.hard));
   const vi = E.volumeInfo({ settings: settings({ difficulty: 3 }), profile: P25, paces, hr }, 0);
@@ -150,7 +150,7 @@ check("hard next to hard ⇒ violation", b2b.violations.some((v) => v.rule === "
 const four = new Map(baseDays);
 for (const d of [0, 2, 4].map((i) => E.addDays(D0, i))) four.set(d, tempoDay);
 const b2b4 = E.validateChanges({ ...vctx, days: four }, [{ local_date: E.addDays(D0, 5), after: tempoDay }]);
-check("with 4 hard sessions back-to-back is a deviation, not a violation", [b2b4.violations.filter((v) => v.rule === "no_back_to_back_hard").length, b2b4.deviations.some((d) => d.rule === "hard_cap")], [0, true]);
+check("with 4 hard sessions back-to-back is STILL a violation (adjacency always HARD, audit #13)", b2b4.violations.some((v) => v.rule === "no_back_to_back_hard"), true);
 
 console.log("\n— ramp (rule 5, convention)");
 const prevWeek = new Map();
@@ -165,7 +165,7 @@ check("+2.5 mi (25%): ramp deviation", r2.deviations.map((d) => d.rule), ["ramp"
 const r3 = E.validateChanges(rctx, [{ local_date: E.addDays(D0, 4), after: E.buildDay({ kind: "easy", distance_mi: 5 }, bctx) }, { local_date: E.addDays(D0, 6), after: E.buildDay({ kind: "easy", distance_mi: 1 }, bctx) }]);
 check("+6 mi (60%): over-30% deviation", r3.deviations.map((d) => d.rule), ["ramp_30"]);
 check("rampStep: 10 mi Push → +1", E.rampStep(10, 3), 1);
-check("rampStep: 30 mi → +2 (cap)", E.rampStep(30, 3), 2);
+check("rampStep: 30 mi → +2.5 at Push (cap by difficulty: 1.5/2/2.5/3)", [1, 2, 3, 4].map((d) => E.rampStep(30, d)), [1.5, 2, 2.5, 3]);
 check("rampStep: 5 mi → ≥ +1 under 10 mi/week", E.rampStep(5, 2), 1);
 
 console.log("\n— phases, cutback and taper (rules 1, 2, 9)");
@@ -390,7 +390,7 @@ console.log("\n— the secondary gets ≤ 1 speed session a week, inside the har
   const five = byWeek(gen(5));
   const fullWeeks = five.filter((wk) => wk.filter((d) => d.day.is_hard).length >= 2);
   check("5 runs: every 2-hard week has exactly one secondary session", fullWeeks.length > 0 && fullWeeks.every((wk) => wk.filter((d) => d.day.spec.for_goal === "secondary").length === 1), true);
-  check("…it's 800m intervals (5K speed) and still only 2 hard days", fullWeeks.every((wk) => { const s2 = wk.find((d) => d.day.spec.for_goal === "secondary"); return s2.day.kind === "intervals" && s2.day.spec.rep_mi === 0.5 && wk.filter((d) => d.day.is_hard).length === 2; }), true);
+  check("…it's 5K-length intervals (400m–1K, sized to the week) and still only 2 hard days", fullWeeks.every((wk) => { const s2 = wk.find((d) => d.day.spec.for_goal === "secondary"); return s2.day.kind === "intervals" && E.REP_CHOICES.includes(s2.day.spec.rep_mi) && s2.day.spec.rep_mi <= 0.62 && wk.filter((d) => d.day.is_hard).length === 2; }), true);
   const three = byWeek(gen(3));
   check("3 runs (1 hard): the secondary gets strides on an easy day, the hard day stays the primary's", three.every((wk) => wk.filter((d) => d.day.is_hard && d.day.spec.for_goal === "secondary").length === 0 && wk.filter((d) => d.day.spec.for_goal === "secondary" && d.day.kind === "easy" && d.day.spec.strides).length <= 1) && three.some((wk) => wk.some((d) => d.day.spec.for_goal === "secondary")), true);
   const v = E.validateChanges({ today: D0, days: new Map(gen(5).map((d) => [d.local_date, d.day])), actual: [{ local_date: "2026-11-20", distance_mi: 8 }] }, gen(5).map((d) => ({ local_date: d.local_date, after: d.day })));
@@ -424,6 +424,130 @@ console.log("\n— effort guess (RPE) calibration and signals (spec §9)");
   check("progression → paces 3% faster for the coming days (rule 20 step)", [prog?.kind, prog?.plan_patch?.pace_factor, prog?.changes.every((c) => c.after.spec.pace_factor === 0.97)], ["effort_progression", 0.97, true]);
 }
 
+// ─── E2. Plan-build audit fixes (Nov 29 2026, /p/mad-run-plans-audit) ────
+
+console.log("\n— audit: chronic load, training level from history, hysteresis");
+const DAVE_ZONES = [{ zone: 1, low: 128, high: 140 }, { zone: 2, low: 141, high: 153 }, { zone: 3, low: 154, high: 165 }, { zone: 4, low: 166, high: 178 }, { zone: 5, low: 179, high: 190 }];
+const DAVE_RAW = {
+  weekly_miles_4w: 9.31, weekly_miles_by_week: [1.01, 13.54, 12.27, 10.43], longest_run_30d_mi: 6.2, longest_run_mi: 8,
+  lifetime_miles: 562.6, lifetime_runs: 334, first_run_date: "2023-04-30", total_miles: 245.87, runs_analyzed: 98, experience: "novice",
+  has_hr: true, max_hr: 190, resting_hr: 65, zone2_pace_s: 834, zone2_hr: 147, zones: DAVE_ZONES, vdot: 31.6,
+  best_efforts: [{ distance: "mile", seconds: 409, date: "2026-11-04", indoor: true, all_out: true }, { distance: "5k", seconds: 1766, date: "2026-04-24", indoor: true }, { distance: "10k", seconds: 4105, date: "2026-08-02", indoor: true }],
+};
+const DAVE = E.normalizeProfile(DAVE_RAW);
+const DT = "2026-11-29";
+const dExp = E.experienceFor(DAVE, DT);
+check("chronic load = best 3 of the recent weeks (12.1), not the 4-week mean dragged down by a 1-mile week (9.3)", E.chronicLoad(DAVE), 12.1);
+check("3.6 years running, 563 lifetime mi, an 8 mi run, 12 mi/week → intermediate (the phone said novice)", [dExp.level, dExp.reason.startsWith("intermediate: 3.6 years running")], ["intermediate", true]);
+check("the phone may send 'intermediate'", E.normalizeProfile({ experience: "intermediate" }).experience, "intermediate");
+check("a bad value in a new profile field is dropped, never a 400", [E.normalizeProfile({ lifetime_miles: -5 }).lifetime_miles, E.normalizeProfile({ chronic_weekly_mi: 1e9 }).chronic_weekly_mi], [null, null]);
+check("levels: < 8 weeks new; < 26 weeks novice; 1 yr + 20 mi/wk + a 10 mi run experienced", [
+  E.experienceFor({ first_run_date: "2026-11-01" }, DT).level,
+  E.experienceFor({ first_run_date: "2026-08-01", lifetime_miles: 200, weekly_miles_4w: 12, longest_run_mi: 6 }, DT).level,
+  E.experienceFor({ first_run_date: "2024-01-01", weekly_miles_4w: 25, longest_run_mi: 12, lifetime_miles: 1500 }, DT).level,
+], ["new", "novice", "experienced"]);
+{
+  const a = E.nextExperience("novice", "intermediate", null);
+  const b = E.nextExperience("novice", "intermediate", a.pending);
+  const down = E.nextExperience("intermediate", "novice", null);
+  check("an upgrade needs 2 checks in a row; never an automatic downgrade", [a.level, a.changed, b.level, b.changed, down.level, down.changed], ["novice", false, "intermediate", true, "intermediate", false]);
+}
+
+console.log("\n— audit: per-distance VDOT (a fast all-out mile moves speed paces, never endurance)");
+{
+  const end = E.resolveVdot(DAVE);
+  const sp = E.speedVdots(DAVE, end.vdot);
+  check("endurance VDOT from the 5K (31.5), not the 6:49 mile (42)", [Math.round(end.vdot * 10) / 10, end.source], [31.5, "best_effort"]);
+  check("interval VDOT +30% of the gap (≤ +4), rep VDOT +60% (≤ +8)", [sp.i > end.vdot, sp.i <= end.vdot + 4, sp.r > sp.i, sp.r <= end.vdot + 8], [true, true, true, true]);
+  const pz = E.pacesFor(end.vdot, end.source, 1, sp), p0 = E.pacesFor(end.vdot, end.source);
+  check("only I and R paces get faster; easy, threshold unchanged", [pz.interval_s < p0.interval_s, pz.rep_s < p0.rep_s, pz.easy_s[0] === p0.easy_s[0], pz.threshold_s === p0.threshold_s], [true, true, true, true]);
+  check("a mile-only profile: endurance = mile VDOT − 3, the phone's VDOT capped by it", [Math.round(E.resolveVdot({ best_efforts: [{ distance: "mile", seconds: 409 }] }).vdot), Math.round(E.resolveVdot({ vdot: 45, best_efforts: [{ distance: "mile", seconds: 409 }] }).vdot)], [39, 39]);
+  check("no short effort faster than endurance → I = R = endurance", E.speedVdots({ best_efforts: [{ distance: "5k", seconds: 1766 }] }, 31.5), { i: 31.5, r: 31.5 });
+}
+
+console.log("\n— audit: hard sessions from runs/week, level AND volume; levers");
+check("intermediate, 6 runs → 2; at 7 mi/week → 1", [E.hardSessionsFor(6, "intermediate", G5), E.hardSessionsFor(6, "intermediate", G5, { weekly_mi: 7 })], [2, 1]);
+check("experienced, 6 runs: 25 mi/week → 3, 10 mi/week → 2", [E.hardSessionsFor(6, "experienced", G5, { weekly_mi: 25 }), E.hardSessionsFor(6, "experienced", G5, { weekly_mi: 10 })], [3, 2]);
+check("plan lever hard_sessions overrides within runs/week (≤ 3)", [E.hardSessionsFor(6, "novice", G5, { override: 3 }), E.hardSessionsFor(3, "experienced", G5, { override: 3 })], [3, 1]);
+check("one hard day: rolling weeks alternate tempo / intervals", [E.hardKindsFor([{ type: "distance_time", distance: "half", distance_mi: 13.11 }], 1, "rolling", 0), E.hardKindsFor([{ type: "distance_time", distance: "half", distance_mi: 13.11 }], 1, "rolling", 1)], [["tempo"], ["intervals"]]);
+const DG = [{ type: "distance_time", distance: "half", distance_mi: 13.11, target_s: 9000, role: "primary", target_date: null }, { type: "distance_time", distance: "5k", distance_mi: 3.11, target_s: 1200, role: "secondary", target_date: null }];
+check("≥ 2 hard days with a shorter secondary goal → one is intervals, even in base", E.hardKindsFor(DG, 2, "base", 0).includes("intervals"), true);
+
+console.log("\n— audit: David's first 4 weeks at difficulty 4 (approved shape 14.6 / 16.3 / 17.5 / 13 mi)");
+{
+  const prof = { ...DAVE, experience: dExp.level };
+  const v = E.resolveVdot(DAVE), sp = E.speedVdots(DAVE, v.vdot), dhr = E.hrBandsFor(DAVE);
+  const dp = E.zone2Paces(E.pacesFor(v.vdot, v.source, 1, sp), DAVE, dhr);
+  const ds = { goals: DG, target_date: null, runs_per_week: 6, difficulty: 4, walk_mode: "flexible", fixed_walk_days: [], start_date: "2026-11-30" };
+  const hist = [{ local_date: "2026-11-13", distance_mi: 6.2 }, { local_date: "2026-11-21", distance_mi: 5.77 }, { local_date: "2026-11-28", distance_mi: 2.57 }];
+  const days = E.generateDays({ settings: ds, profile: prof, paces: dp, hr: dhr }, "2026-11-30", "2026-12-27", hist);
+  const weeks = [0, 1, 2, 3].map((w) => days.filter((d) => d.day.week_index === w));
+  const total = (wk) => Math.round(wk.reduce((a, d) => a + (d.day.kind === "walk" || d.day.flex ? 0 : d.day.distance_mi), 0) * 100) / 100;
+  const w1 = weeks[0];
+  check("week 1 is 13.5–15.5 mi (chronic 12.1 × 1.2), not 9.7", total(w1) >= 13.5 && total(w1) <= 15.5, true);
+  check("week 1 long run ≥ 4.0 mi (≥ 70% of the 6.2 mi run 16 days ago), under the spike limit", [w1.find((d) => d.day.kind === "long").day.distance_mi >= 4, w1.find((d) => d.day.kind === "long").day.distance_mi <= 6.82], [true, true]);
+  check("no core easy run under 1.5 mi (the optional flex day aside)", w1.filter((d) => d.day.kind === "easy" && !d.day.flex).every((d) => d.day.distance_mi >= 1.5), true);
+  check("2 hard days, one of them intervals (the 5K goal's), one tempo", [w1.filter((d) => d.day.is_hard).length, w1.some((d) => d.day.kind === "intervals"), w1.some((d) => d.day.kind === "tempo")], [2, true, true]);
+  check("the day after a hard day is a recovery run: no zone-2 floor, under Z2's middle + 1 (148)", w1.filter((d, i) => i > 0 && w1[i - 1].day.is_hard && d.day.kind === "easy" && !d.day.flex).every((d) => d.day.spec.recovery && d.day.segments[0].hr_low == null && d.day.segments[0].hr_high === 148 && d.day.segments[0].zone === 1), true);
+  check("strides on 2 easy days at difficulty 4 (6 reps at R pace)", w1.filter((d) => d.day.spec.strides).map((d) => d.day.spec.stride_reps), [6, 6]);
+  check("weeks 1→3 build, week 4 is the cutback", [total(weeks[1]) > total(weeks[0]), total(weeks[2]) > total(weeks[1]), total(weeks[3]) < total(weeks[2])], [true, true, true]);
+  const vctx = { today: "2026-11-30", days: new Map(), actual: hist, settings: ds, profile: prof };
+  const v1 = E.validateChanges(vctx, days.map((d) => ({ local_date: d.local_date, after: d.day })));
+  check("all 4 weeks pass the HARD rules", v1.violations, []);
+  check("interval work ≤ 8% of the week + 0.25 mi, every week", weeks.every((wk) => E.qualityMiles(wk.map((d) => d.day)).vo2 <= total(wk) * 0.08 + 0.25 + 1e-6), true);
+  check("intervals at the blended speed (faster than the 5K VDOT's 8:46/mi, slower than the mile)", (() => { const t = w1.find((d) => d.day.kind === "intervals").day.segments.find((s2) => s2.kind === "work").target_pace_s; return t < 526 && t > 409; })(), true);
+}
+
+console.log("\n— audit: difficulty really changes the plan; persisted start; shrink keeps reps");
+{
+  const P12 = { ...DAVE, experience: "intermediate" };
+  const tot = (diff) => E.planWeeks({ goals: DG, target_date: null, runs_per_week: 6, difficulty: diff, walk_mode: "built_in", fixed_walk_days: [], start_date: "2026-11-30" }, P12, paces, 8).map((w) => w.volume_mi);
+  const t = [1, 2, 3, 4].map(tot);
+  check("weeks 1–8: volume strictly increases from difficulty 1 to 4", t[0].every((_, w) => t[0][w] < t[1][w] && t[1][w] < t[2][w] && t[2][w] < t[3][w]), true);
+  const fixed = { goals: DG, target_date: null, runs_per_week: 6, difficulty: 4, walk_mode: "built_in", fixed_walk_days: [], start_date: "2026-11-30", start_weekly_mi: 14.5 };
+  check("a persisted start_weekly_mi ignores later profile changes (audit #19)", [E.planWeeks(fixed, P12, paces, 8)[7].volume_mi === E.planWeeks(fixed, { ...P12, weekly_miles_4w: 30, weekly_miles_by_week: [30, 30, 30, 30] }, paces, 8)[7].volume_mi, E.startWeekly(fixed, P12)], [true, 14.5]);
+  const iv = E.buildDay({ kind: "intervals", reps: 5, rep_mi: 0.25, distance_mi: 4 }, bctx);
+  const sh = E.shrinkTo(iv, 2.6, bctx);
+  check("a capped interval day trims warm-up/cool-down first and keeps ≥ 2 reps", [sh.distance_mi <= 2.6, sh.segments.filter((x) => x.kind === "work").length >= 2], [true, true]);
+}
+
+console.log("\n— audit: tests paced from fitness, 30-min test by time, one long-run cap");
+{
+  const rt = E.buildDay({ kind: "race", test: true, distance_mi: 3.11 }, { ...bctx, race_pace_s: 300 });
+  check("a retest is paced from VDOT, not the goal's race pace", [rt.title.startsWith("Retest"), rt.segments[1].target_pace_s !== 300], [true, true]);
+  const big = E.buildDay({ kind: "race", test: true, distance_mi: 6.2 }, bctx);
+  const vt = E.validateChanges({ today: D0, days: new Map(), actual: [{ local_date: E.addDays(D0, -3), distance_mi: 3 }] }, [{ local_date: D0, after: big }]);
+  check("a retest is NOT exempt from the spike guard (a race is)", vt.violations.some((x) => x.rule === "spike_guard"), true);
+  const lt = E.buildDay({ kind: "calibration", rep_s: 1800 }, bctx);
+  check("30-minute LTHR test built by time at threshold pace", [lt.segments[1].duration_s, lt.segments[1].target_pace_s, lt.title], [1800, paces.threshold_s, "30-minute test"]);
+  check("long-run cap: 150 min, 165 for a half at difficulty 4, 180 for a marathon", [E.longRunCapS("5k", 4), E.longRunCapS("half", 3), E.longRunCapS("half", 4), E.longRunCapS("marathon", 3)], [9000, 9000, 9900, 10800]);
+}
+
+console.log("\n— audit: one rule table drives the validator and the coach's rules text");
+{
+  check("every rule's checks are implemented validator codes", E.PLAN_RULES.every((r) => r.checks.every((c) => E.IMPLEMENTED_CHECKS.has(c))), true);
+  check("every validator code belongs to a listed rule", [...E.IMPLEMENTED_CHECKS].every((c) => E.PLAN_RULES.some((r) => r.checks.includes(c))), true);
+  check("the coach is no longer told difficulty never changes hard days; rules 7/14/15/17/18 are back", [/never the number of hard days/i.test(E.COACH_RULES_TEXT), ["[7]", "[14]", "[15]", "[17]", "[18]"].every((x) => E.COACH_RULES_TEXT.includes(x))], [false, true]);
+  const ds = { goals: DG, target_date: null, runs_per_week: 6, difficulty: 4, walk_mode: "built_in", fixed_walk_days: [], start_date: D0 };
+  const prof = { ...DAVE, experience: "intermediate" };
+  const wk = E.generateDays({ settings: ds, profile: prof, paces, hr }, D0, E.addDays(D0, 6), [{ local_date: E.addDays(D0, -10), distance_mi: 6.2 }]);
+  const map = new Map(wk.map((d) => [d.local_date, d.day]));
+  const easyDays = wk.filter((d) => d.day.kind === "easy" && !d.day.flex && !map.get(E.addDays(d.local_date, -1))?.is_hard && !map.get(E.addDays(d.local_date, 1))?.is_hard);
+  const vc = { today: D0, days: map, actual: [{ local_date: E.addDays(D0, -10), distance_mi: 6.2 }], settings: ds, profile: prof };
+  const third = easyDays[0] ? E.validateChanges(vc, [{ local_date: easyDays[0].local_date, after: E.buildDay({ kind: "tempo", work_mi: 1, distance_mi: 2 }, bctx) }]) : null;
+  check("a 3rd hard day for an intermediate at ~15 mi/week → hard_count deviation", third ? third.deviations.some((d) => d.rule === "hard_count") : "no easy slot", true);
+  const huge = E.validateChanges(vc, [{ local_date: wk.find((d) => d.day.kind === "intervals").local_date, after: E.buildDay({ kind: "intervals", reps: 8, rep_mi: 1 }, bctx) }]);
+  check("8 × 1 mi in a 15 mi week → quality_cap deviation", huge.deviations.some((d) => d.rule === "quality_cap"), true);
+}
+
+console.log("\n— audit: a goal is only achieved by a continuous run");
+{
+  const g = { type: "distance_time", distance: "5k", distance_mi: 3.11, target_s: 1500, role: "primary" };
+  const paused = E.goalAchievement(g, [{ workout_id: "w1", local_date: D0, workout_type: "running", distance_mi: 3.12, duration_s: 1700, moving_s: 1400 }], null, "2026-01-01");
+  const real = E.goalAchievement(g, [{ workout_id: "w2", local_date: D0, workout_type: "running", distance_mi: 3.12, duration_s: 1480, moving_s: 1470 }], null, "2026-01-01");
+  check("a paused run's moving time doesn't achieve a goal; a continuous one does", [paused, real?.workout_id], [null, "w2"]);
+}
+
 // ─── S. Service (DB) ──────────────────────────────────────────────────────
 
 const PLUS = "rp2-plus";
@@ -432,7 +556,9 @@ const ADMIN = "rp2-admin";
 const AI = "rp2-ai";
 const SEQ = "rp2-seq";
 const GOAL = "rp2-goal";
-const ALL = [PLUS, FREE, ADMIN, AI, SEQ, GOAL];
+const DAVEU = "rp2-dave";
+const DRAFTU = "rp2-draft";
+const ALL = [PLUS, FREE, ADMIN, AI, SEQ, GOAL, DAVEU, DRAFTU];
 const today = new Date().toISOString().slice(0, 10);
 const savedEnv = { key: process.env.ANTHROPIC_API_KEY };
 const month = C.currentMonth();
@@ -477,7 +603,7 @@ async function main() {
     await db.query(`INSERT INTO users (user_id, apple_sub, email, username, first_name, created_at) VALUES ($1::text, $1::text, $1::text || '@example.com', $1::text, 'RP', GREATEST(now(), $2::timestamptz))`, [id, afterCutoff]);
   }
   await db.query(`UPDATE users SET role = 'admin' WHERE user_id = $1`, [ADMIN]);
-  for (const id of [PLUS, ADMIN, AI, SEQ, GOAL]) {
+  for (const id of [PLUS, ADMIN, AI, SEQ, GOAL, DAVEU, DRAFTU]) {
     await db.query(
       `INSERT INTO plus_purchases (original_transaction_id, user_id, product_id, transaction_id, kind, ownership, environment, purchased_at)
        VALUES ($1, $2, 'mad_plus_lifetime', $1, 'lifetime', 'PURCHASED', 'Sandbox', now())`,
@@ -919,6 +1045,52 @@ async function main() {
   await rejects("undo after a later accepted change beyond the window → undo_conflict", () => S.undoProposal(GOAL, promo2.id, today), "undo_conflict");
   const curD = await S.getCurrent(GOAL, today);
   check("…nothing written: days and goals unchanged, the later change kept", [(await daysSnapshot(GOAL)) === beforeConflict, curD.plan.goals.map((x) => x.distance), (await S.getProposal(GOAL, promo2.id, today)).status], [true, ["5k"], "applied"]);
+  console.log("\n— audit (service): level, persisted start, levers, rule ids + evidence, drafts, weekly report");
+  {
+    await S.putProfile(DAVEU, DAVE_RAW, today);
+    const dp = await S.createPlan(DAVEU, { goals: DG.map((g) => ({ ...g, target_date: null })), runs_per_week: 6, difficulty: 4, walk_mode: "flexible" }, today);
+    check("served plan: intermediate with its reason, 2 hard sessions", [dp.plan.experience, String(dp.plan.experience_reason).startsWith("intermediate"), dp.plan.hard_sessions_per_week], ["intermediate", true, 2]);
+    const base = (await db.query(`SELECT baseline FROM run_plans WHERE user_id = $1 AND status = 'active'`, [DAVEU]))[0].baseline;
+    check("baseline stores start (chronic × 1.2), chronic, speed VDOTs", [base.start_weekly_mi, base.chronic_weekly_mi, base.vdot_i > base.vdot, base.vdot_r > base.vdot_i], [14.5, 12.1, true, true]);
+    const before = (await S.getCurrent(DAVEU, today)).plan.weekly_target_mi;
+    await S.putProfile(DAVEU, { ...DAVE_RAW, weekly_miles_4w: 30, weekly_miles_by_week: [30, 30, 30, 30] }, today);
+    check("a new profile doesn't re-anchor the plan's weeks (audit #19)", (await S.getCurrent(DAVEU, today)).plan.weekly_target_mi, before);
+    await S.putProfile(DAVEU, DAVE_RAW, today);
+    const b2 = (await db.query(`SELECT baseline FROM run_plans WHERE user_id = $1 AND status = 'active'`, [DAVEU]))[0].baseline;
+    check("the weekly level check is stamped (once per week)", b2.experience_checked_week, E.weekStart(today));
+
+    const lev = await S.createProposal(DAVEU, { source: "user", kind: "adjust", title: "Gentler start", reason: "Test levers.", deviation_reason: "Test.", changes: [], plan_patch: { levers: { start_weekly_mi: 12, growth_mi: 1 } }, rule_ids: ["5", "nope"], evidence: [{ metric: "chronic_weekly_mi", value: 12.1, from: "profile" }, { metric: "resting_hr", value: 50, from: "a guess" }] }, today);
+    check("a lever proposal with no days: the server finds the changed days; pending", [lev.status, lev.changes.length > 0, lev.plan_patch.levers.start_weekly_mi], ["pending", true, 12]);
+    check("rule ids kept (unknown dropped + reported); evidence checked against the plan", [lev.rule_ids, lev.checks.unknown_rule_ids, lev.evidence.map((e) => e.verified), lev.checks.evidence_flags.length], [["5"], ["nope"], [true, false], 1]);
+    await S.applyProposal(DAVEU, lev.id, today);
+    const b3 = (await db.query(`SELECT baseline FROM run_plans WHERE user_id = $1 AND status = 'active'`, [DAVEU]))[0].baseline;
+    check("applied: the levers persist in the plan", [b3.levers?.start_weekly_mi, b3.levers?.growth_mi], [12, 1]);
+    await S.undoProposal(DAVEU, lev.id, today);
+    const b4 = (await db.query(`SELECT baseline FROM run_plans WHERE user_id = $1 AND status = 'active'`, [DAVEU]))[0].baseline;
+    check("undo restores the previous levers (none)", b4.levers ?? null, null);
+    await rejects("a lever out of range → invalid_plan_patch", () => S.createProposal(DAVEU, { source: "user", kind: "adjust", title: "x", reason: "y", changes: [], plan_patch: { levers: { growth_mi: 9 } } }, today), "invalid_plan_patch");
+    const pm = await S.createProposal(DAVEU, { source: "user", kind: "pace_update", title: "x", reason: "y", deviation_reason: "Test.", changes: [{ local_date: (await S.getDays(DAVEU, E.addDays(today, 2), E.addDays(today, 9), today)).find((d) => d.kind === "easy").local_date, spec: { kind: "easy", distance_mi: 2 } }] }, today);
+    check("a proposal citing no rules gets its kind's defaults (pace_update → rule 20)", pm.rule_ids, ["20"]);
+    await S.declineProposal(DAVEU, pm.id, today);
+    const ctx = await S.getCoachContext(DAVEU, today);
+    check("coach context names the level, its reason, zones and why the hard count is what it is", [ctx.athlete.experience, ctx.athlete.zones.length, ctx.athlete.hard_cap_reason.includes("level (intermediate)"), ctx.athlete.best_efforts.some((e) => e.all_out)], ["intermediate", 5, true, true]);
+    const wr = await S.weeklyReport(DAVEU, null, today);
+    check("weekly report: week, planned miles, readiness, decisions", [wr.week === E.weekStart(E.addDays(today, -7)), typeof wr.metrics.planned_mi, typeof wr.metrics.readiness.fatigue_flag, Array.isArray(wr.decisions)], [true, "number", "boolean", true]);
+    const ctlR = await callCtl(Ctl.weeklyReport, DAVEU, { method: "GET", query: { today } });
+    check("GET /weekly-report answers 200", ctlR.status, 200);
+
+    await S.putProfile(DRAFTU, DAVE_RAW, today);
+    const req = { goals: DG.map((g) => ({ ...g, target_date: null })), runs_per_week: 6, difficulty: 4, walk_mode: "built_in" };
+    const prev = await S.previewPlan(DRAFTU, req, today);
+    const hardDay = prev.days.find((d) => d.is_hard);
+    const bd = await S.draftBuildDay(DRAFTU, req, hardDay.local_date, { kind: "easy", distance_mi: 2 }, today);
+    check("draft build-day works with NO plan (audit #28)", [bd.day.kind, bd.day.local_date], ["easy", hardDay.local_date]);
+    const nb = prev.days.find((d) => d.local_date === E.addDays(hardDay.local_date, 1));
+    const dv = await S.draftValidate(DRAFTU, req, [{ local_date: nb.local_date, after: { kind: "tempo", work_mi: 1, distance_mi: 2.5 } }], today);
+    check("draft validate catches back-to-back hard days against the preview", [dv.ok, dv.violations.some((v) => v.rule === "no_back_to_back_hard")], [false, true]);
+    await rejects("draft tools need a request", () => S.draftBuildDay(DRAFTU, null, today, { kind: "easy" }, today), "invalid_day_spec");
+  }
+
 }
 
 main()

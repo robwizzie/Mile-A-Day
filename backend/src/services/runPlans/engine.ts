@@ -173,7 +173,12 @@ export interface BestEffort {
   date?: string | null;
   indoor?: boolean | null;
   distance_mi?: number;
+  /** A near-maximal test (RPE ≥ 9). Short ones set speed paces (`speedVdots`). */
+  all_out?: boolean | null;
 }
+/** Training level (spec §2.3, audit #2): server-derived by `experienceFor`. */
+export const EXPERIENCES = ["new", "novice", "intermediate", "experienced"] as const;
+export type Experience = (typeof EXPERIENCES)[number];
 export interface FitnessProfile {
   computed_at?: string | null;
   runs_analyzed?: number | null;
@@ -203,7 +208,17 @@ export interface FitnessProfile {
   run_walk?: Record<string, unknown> | null;
   typical_run_hour?: number | null;
   age?: number | null;
-  experience?: "new" | "novice" | "experienced" | null;
+  experience?: Experience | null;
+  /** All running workouts ever (phone's all-history totals pass). */
+  lifetime_miles?: number | null;
+  lifetime_runs?: number | null;
+  /** Sum over the analysed window (what `total_miles` really was). */
+  runs_window_miles?: number | null;
+  /** max(4-week mean, 4-week median, mean of the best 3 of the last 6 weeks). */
+  chronic_weekly_mi?: number | null;
+  /** Last 6 full weeks, oldest first. */
+  weekly_miles_6w?: number[] | null;
+  first_run_date?: string | null;
   calibration_needed?: boolean | null;
   calibration_kind?: "mile_tt_talk_test" | "3k" | "5k" | "lthr_30min" | null;
   [k: string]: unknown;
@@ -234,7 +249,7 @@ export function normalizeProfile(raw: unknown): FitnessProfile {
             throw new EngineError("invalid_profile", { field: "zones" });
           })();
   const exp = r.experience;
-  if (exp != null && exp !== "new" && exp !== "novice" && exp !== "experienced") throw new EngineError("invalid_profile", { field: "experience" });
+  if (exp != null && !EXPERIENCES.includes(exp as Experience)) throw new EngineError("invalid_profile", { field: "experience" });
   const ck = r.calibration_kind;
   if (ck != null && !["mile_tt_talk_test", "3k", "5k", "lthr_30min"].includes(ck as string)) throw new EngineError("invalid_profile", { field: "calibration_kind" });
   const efforts = r.best_efforts == null
@@ -273,8 +288,20 @@ export function normalizeProfile(raw: unknown): FitnessProfile {
     experience: (exp as FitnessProfile["experience"]) ?? null,
     calibration_needed: r.calibration_needed == null ? null : Boolean(r.calibration_needed),
     calibration_kind: (ck as FitnessProfile["calibration_kind"]) ?? null,
+    // Additive fields (Nov 29 2026, contract v3): a bad value is dropped, never a 400.
+    lifetime_miles: soft(r.lifetime_miles, 0, 200_000),
+    lifetime_runs: soft(r.lifetime_runs, 0, 100_000),
+    runs_window_miles: soft(r.runs_window_miles, 0, 100_000),
+    chronic_weekly_mi: soft(r.chronic_weekly_mi, 0, 250),
+    weekly_miles_6w: Array.isArray(r.weekly_miles_6w) && r.weekly_miles_6w.length <= 12 && r.weekly_miles_6w.every((x) => soft(x, 0, 250) != null) ? (r.weekly_miles_6w as number[]).map(Number) : null,
+    first_run_date: typeof r.first_run_date === "string" && isIsoDate(r.first_run_date.slice(0, 10)) ? r.first_run_date.slice(0, 10) : null,
   };
 }
+const soft = (v: unknown, lo: number, hi: number): number | null => {
+  if (v === null || v === undefined) return null;
+  const n = Number(v);
+  return Number.isFinite(n) && n >= lo && n <= hi ? n : null;
+};
 
 // ─── Paces (Daniels VDOT) ─────────────────────────────────────────────────
 
@@ -332,16 +359,33 @@ export function goalDistanceMi(g: Pick<Goal, "distance" | "distance_mi">): numbe
   return DISTANCE_MI[g.distance];
 }
 
-/** The VDOT the plan is built on: profile → best effort → critical speed → easy pace → default. */
+const effortMi = (e: BestEffort): number | null => (e.distance === "custom" ? e.distance_mi ?? null : DISTANCE_MI[e.distance]);
+const effortVdot = (e: BestEffort): number | null => {
+  const d = effortMi(e);
+  if (!d) return null;
+  const v = vdotFromRace(d, e.seconds);
+  return v > 15 && v < 90 ? v : null;
+};
+/** Efforts this short (a mile, a 2-mile) say more about speed than endurance. */
+const SPEED_EFFORT_MAX_MI = 2.5;
+
+/**
+ * The ENDURANCE VDOT the plan is built on (audit #25): the best effort of 5K
+ * or longer → the phone's VDOT → critical speed → easy pace → default. A
+ * short all-out effort (a mile) never sets it: one fast mile from a runner
+ * whose 5K is 29 minutes would make every easy run, long run and the half
+ * estimate too fast (Daniels: use the race closest to the event; Vickers &
+ * Vertosick 2016). Short efforts set the speed paces instead (`speedVdots`).
+ */
 export function resolveVdot(p: FitnessProfile | null): { vdot: number; source: Paces["source"] } {
-  if (p?.vdot) return { vdot: p.vdot, source: "vdot" };
-  const efforts = (p?.best_efforts ?? [])
-    .map((e) => {
-      const d = e.distance === "custom" ? e.distance_mi ?? null : DISTANCE_MI[e.distance];
-      return d ? vdotFromRace(d, e.seconds) : null;
-    })
-    .filter((x): x is number => x != null && x > 15 && x < 90);
-  if (efforts.length) return { vdot: Math.max(...efforts), source: "best_effort" };
+  const efforts = p?.best_efforts ?? [];
+  const long = efforts.filter((e) => (effortMi(e) ?? 0) > SPEED_EFFORT_MAX_MI).map(effortVdot).filter((x): x is number => x != null);
+  if (long.length) return { vdot: Math.max(...long), source: "best_effort" };
+  const short = efforts.filter((e) => (effortMi(e) ?? 99) <= SPEED_EFFORT_MAX_MI).map(effortVdot).filter((x): x is number => x != null);
+  // Only short efforts: the phone's VDOT, but never above what a short effort
+  // implies for 5K+ (about 3 points lower, Daniels' tables for a speed-type runner).
+  if (p?.vdot) return { vdot: short.length ? Math.min(p.vdot, Math.max(...short) - 3) : p.vdot, source: "vdot" };
+  if (short.length) return { vdot: Math.max(...short) - 3, source: "best_effort" };
   if (p?.critical_speed_mps) {
     // Critical speed ≈ the pace held for ~30–40 min: score it as a 10K.
     const d = 6.21371;
@@ -361,8 +405,25 @@ export function resolveVdot(p: FitnessProfile | null): { vdot: number; source: P
   return { vdot: DEFAULT_VDOT, source: "default" };
 }
 
-export function pacesFor(vdot: number, source: Paces["source"] = "vdot", factor = 1): Paces {
-  const p = (f: number) => Math.round(paceAt(vdot, f) * factor);
+/**
+ * Speed paces from short all-out efforts (audit #25; David's 6:49/6:51 indoor
+ * miles, Nov 2026). A runner whose mile is far faster than his 5K implies has
+ * speed his endurance can't yet use over 5K, so the gap is BLENDED, not
+ * copied: interval (I) pace moves 30% of the way to the mile's VDOT (at most
+ * +4), repetition/stride (R) pace 60% (at most +8). Easy, long, threshold and
+ * every estimate stay on the endurance VDOT. With no short effort faster than
+ * the endurance VDOT, both equal it (unchanged behaviour).
+ */
+export function speedVdots(p: FitnessProfile | null, endurance: number): { i: number; r: number } {
+  const short = (p?.best_efforts ?? []).filter((e) => (effortMi(e) ?? 99) <= SPEED_EFFORT_MAX_MI).map(effortVdot).filter((x): x is number => x != null);
+  const gap = short.length ? Math.max(0, Math.max(...short) - endurance) : 0;
+  return { i: round1(endurance + Math.min(gap * 0.3, 4)), r: round1(endurance + Math.min(gap * 0.6, 8)) };
+}
+
+export function pacesFor(vdot: number, source: Paces["source"] = "vdot", factor = 1, speed?: { i?: number | null; r?: number | null } | null): Paces {
+  const p = (f: number, v = vdot) => Math.round(paceAt(v, f) * factor);
+  const vi = speed?.i && speed.i > vdot ? speed.i : vdot;
+  const vr = speed?.r && speed.r > vdot ? speed.r : vdot;
   return {
     vdot: round1(vdot),
     source,
@@ -370,8 +431,8 @@ export function pacesFor(vdot: number, source: Paces["source"] = "vdot", factor 
     long_s: [p(0.74), p(0.63)],
     marathon_s: p(0.853),
     threshold_s: p(0.926),
-    interval_s: p(1.027),
-    rep_s: p(1.109),
+    interval_s: p(1.027, vi),
+    rep_s: p(1.109, vr),
   };
 }
 
@@ -475,6 +536,12 @@ export interface DaySpec {
   /** "secondary" = the week's one session for the secondary goal (informational). */
   for_goal?: GoalRole | null;
   note?: string | null;
+  /** Easy day right after a hard one: no zone-2 floor, ceiling at Z2's middle + 1 (audit #18). */
+  recovery?: boolean | null;
+  /** A race-type day that is a fitness TEST: paced from VDOT, not the goal (audit #27). */
+  test?: boolean | null;
+  /** Number of strides on an easy day (default 4 when `strides`). */
+  stride_reps?: number | null;
 }
 
 export interface Day {
@@ -517,6 +584,16 @@ const FEEL = {
 
 const MIN_RUN_MI = 1;
 const LONG_MAX_S = 150 * 60;
+/**
+ * The long run's time cap, ONE function for generation, the validator and
+ * the estimates (audit #32): 150 min, 165 for a half at difficulty 4, 180
+ * for a marathon at difficulty 3+ (Pfitzinger; research rule 6).
+ */
+export function longRunCapS(focus: GoalDistance | "calories", difficulty: Difficulty): number {
+  if (focus === "marathon" && difficulty >= 3) return 180 * 60;
+  if (focus === "half" && difficulty >= 4) return 165 * 60;
+  return LONG_MAX_S;
+}
 const easyMid = (p: Paces) => Math.round((p.easy_s[0] + p.easy_s[1]) / 2);
 
 function seg(
@@ -547,6 +624,24 @@ function seg(
   };
 }
 
+/** A recovery jog's ceiling: the middle of zone 2 + 1 bpm, no floor (audit #18). */
+function recoveryCeiling(hr: HrBands): number | null {
+  if (hr.easy_ceiling == null) return null;
+  return hr.easy_floor != null ? Math.round((hr.easy_floor + hr.easy_ceiling) / 2) + 1 : hr.easy_ceiling - 5;
+}
+function recoverySeg(mi: number, ctx: BuildContext, f: number): Segment {
+  const band = ctx.paces.easy_s;
+  // Zone 1 on the segment: a recovery jog is held under Z2's middle with no
+  // floor (served-day floors only ever touch zone-2 blocks).
+  return seg(
+    "steady",
+    { distance_mi: mi },
+    { target: band[1] * f, low: band[0] * f, high: band[1] * 1.08 * f },
+    { low: null, high: recoveryCeiling(ctx.hr), zone: ctx.hr.has_hr ? 1 : null },
+    ctx.hr.has_hr ? "hr" : "pace",
+    "Recovery: gentler than easy. Let yesterday's work soak in.",
+  );
+}
 function easySeg(kind: SegmentKind, mi: number, ctx: BuildContext, f: number, longRun = false): Segment {
   const band = longRun ? ctx.paces.long_s : ctx.paces.easy_s;
   return seg(
@@ -561,7 +656,7 @@ function easySeg(kind: SegmentKind, mi: number, ctx: BuildContext, f: number, lo
   );
 }
 
-const REP_LABEL: Record<string, string> = { "0.25": "400m", "0.5": "800m", "0.62": "1K", "0.75": "1200m", "1": "1 mi" };
+const REP_LABEL: Record<string, string> = { "0.25": "400m", "0.37": "600m", "0.5": "800m", "0.62": "1K", "0.75": "1200m", "1": "1 mi" };
 const repLabel = (mi: number) => REP_LABEL[String(round2(mi))] ?? `${fmtMi(mi)} mi`;
 
 function segDistance(segs: Segment[], ctx: BuildContext): number {
@@ -604,6 +699,9 @@ function validSpec(spec: DaySpec): DaySpec {
     strides: spec.strides == null ? null : Boolean(spec.strides),
     for_goal: spec.for_goal === "primary" || spec.for_goal === "secondary" ? spec.for_goal : null,
     note: typeof spec.note === "string" ? spec.note.slice(0, 600) : null,
+    ...(spec.recovery ? { recovery: true } : {}),
+    ...(spec.test ? { test: true } : {}),
+    ...(spec.stride_reps != null ? { stride_reps: clamp(Math.round(Number(spec.stride_reps) || 4), 2, 10) } : {}),
   };
 }
 
@@ -633,16 +731,25 @@ export function buildDay(
     case "long": {
       const long = spec.kind === "long";
       const d = Math.max(MIN_RUN_MI, round2(total ?? (long ? 4 : 3)));
-      segs.push(easySeg("steady", d, ctx, f, long));
+      const recovery = !long && Boolean(spec.recovery);
+      segs.push(recovery ? recoverySeg(d, ctx, f) : easySeg("steady", d, ctx, f, long));
       if (spec.strides) {
-        for (let r = 1; r <= 4; r++) {
-          segs.push(seg("work", { duration_s: 20 }, { target: p.rep_s * f }, {}, "pace", "Quick and relaxed, not a sprint.", { rep: r, reps: 4 }));
-          if (r < 4) segs.push(seg("recover", { duration_s: 60 }, { target: null }, {}, null, FEEL.recover, { rep: r, reps: 4 }));
+        // Strides at R pace: 20 s outdoors. Treadmill belts take several
+        // seconds to reach speed, so the phone scores from 95% of target
+        // (audit #11); 6 reps at difficulty 3+.
+        const n = spec.stride_reps ?? 4;
+        for (let r = 1; r <= n; r++) {
+          segs.push(seg("work", { duration_s: 20 }, { target: p.rep_s * f, low: p.rep_s * f * 0.96, high: p.rep_s * f * 1.04 }, {}, "pace", "Quick and relaxed, not a sprint.", { rep: r, reps: n }));
+          if (r < n) segs.push(seg("recover", { duration_s: 60 }, { target: null }, {}, null, FEEL.recover, { rep: r, reps: n }));
         }
       }
       const band = long ? p.long_s : p.easy_s;
-      title = `${long ? "Long" : "Easy"} ${fmtMi(d)} mi${spec.strides ? " + strides" : ""}`;
-      subtitle = `At ${formatPace(band[0] * f)}–${formatPace(band[1] * f)}/mi${ctx.hr.easy_ceiling ? (ctx.hr.easy_floor ? `, ${ctx.hr.easy_floor}–${ctx.hr.easy_ceiling} bpm` : `, under ${ctx.hr.easy_ceiling} bpm`) : ""}`;
+      const rc = recoveryCeiling(ctx.hr);
+      title = `${long ? "Long" : recovery ? "Recovery" : "Easy"} ${fmtMi(d)} mi${spec.strides ? " + strides" : ""}`;
+      subtitle = recovery
+        ? `Gentle${rc ? `, under ${rc} bpm` : `, slower than ${formatPace(band[1] * f)}/mi`}`
+        : `At ${formatPace(band[0] * f)}–${formatPace(band[1] * f)}/mi${ctx.hr.easy_ceiling ? (ctx.hr.easy_floor ? `, ${ctx.hr.easy_floor}–${ctx.hr.easy_ceiling} bpm` : `, under ${ctx.hr.easy_ceiling} bpm`) : ""}`;
+      if (recovery) note ??= `Recovery run after yesterday's hard session: gentler than easy${rc ? `, under ${rc} bpm` : ""}. No minimum pace.`;
       note ??= long
         ? "Long and easy. Time on your feet builds the engine; keep it conversational."
         : ctx.hr.easy_ceiling
@@ -691,7 +798,7 @@ export function buildDay(
         if (r < reps) segs.push(seg("recover", { duration_s: recover }, { target: null }, {}, null, FEEL.recover, { rep: r, reps }));
       }
       const sofar = segDistance(segs, ctx);
-      const cd = total != null ? Math.max(0.25, round2(total - sofar)) : wu;
+      const cd = total != null ? Math.max(0.25, round2(total - sofar)) : wu >= 1 ? 1 : 0.5;
       segs.push(easySeg("cooldown", cd, ctx, f));
       title = repMi != null ? `${reps} × ${repLabel(repMi)}` : `${reps} × ${formatDuration(spec.rep_s!)}`;
       subtitle = `At ${formatPace(t)}/mi (${round1(3600 / t)} mph), ${formatDuration(recover)} jog between`;
@@ -700,21 +807,27 @@ export function buildDay(
     }
     case "race": {
       const d = total ?? 3.10686;
-      const t = (ctx.race_pace_s ?? paceAt(p.vdot, pctMaxFor((d * paceAt(p.vdot, 0.9)) / 60))) * 1;
+      // A retest is paced from current fitness (its own VDOT race pace), not
+      // the goal's pace: a 5K at half-marathon goal pace measures nothing.
+      const vdotPace = raceTimeFor(p.vdot, d) / d;
+      const t = spec.test ? vdotPace : ctx.race_pace_s ?? vdotPace;
       segs.push(easySeg("warmup", 0.5, ctx, 1));
-      segs.push(seg("work", { distance_mi: d }, { target: t, low: t - 10, high: t + 10 }, {}, "pace", FEEL.race));
-      title = `Race: ${fmtMi(d)} mi`;
-      subtitle = `Goal pace ${formatPace(t)}/mi`;
-      note ??= "Race day. Go see what the training built.";
+      segs.push(seg("work", { distance_mi: d }, { target: t, low: t - 10, high: t + 10 }, {}, spec.test ? "effort" : "pace", FEEL.race));
+      title = spec.test ? `Retest: ${fmtMi(d)} mi` : `Race: ${fmtMi(d)} mi`;
+      subtitle = spec.test ? `Hard and even, about ${formatPace(t)}/mi` : `Goal pace ${formatPace(t)}/mi`;
+      note ??= spec.test ? "Retest: a hard, even effort. It updates your paces." : "Race day. Go see what the training built.";
       break;
     }
     case "calibration": {
+      // A 30-minute LTHR test is built BY TIME at threshold pace (audit #27);
+      // distance tests at interval pace (a mile) or 3K/5K race pace.
+      const byTime = spec.rep_s != null && spec.rep_s >= 600;
       const d = total ?? 1;
-      const t = p.interval_s * f;
+      const t = (byTime ? p.threshold_s : d > 1.5 ? raceTimeFor(p.vdot, d) / d : p.interval_s) * f;
       segs.push(easySeg("warmup", 0.75, ctx, f));
-      segs.push(seg("work", { distance_mi: d }, { target: t, low: t - 30, high: t + 30 }, {}, "effort", FEEL.calibration));
+      segs.push(seg("work", byTime ? { duration_s: spec.rep_s! } : { distance_mi: d }, { target: t, low: t - 30, high: t + 30 }, {}, "effort", FEEL.calibration));
       segs.push(easySeg("cooldown", 0.5, ctx, f));
-      title = d <= 1.01 ? "1-mile time trial" : `${fmtMi(d)} mi time trial`;
+      title = byTime ? `${Math.round(spec.rep_s! / 60)}-minute test` : d <= 1.01 ? "1-mile time trial" : `${fmtMi(d)} mi time trial`;
       subtitle = "Hard, even effort. This sets your paces.";
       note ??= "Calibration run: run it hard and even. Your plan's paces come from it.";
       break;
@@ -755,6 +868,12 @@ export interface PlanSettings {
   start_date: string;
   /** Plan-wide pace multiplier from applied pace updates (>1 slower). */
   pace_factor?: number;
+  /** Week-1 volume fixed at plan creation (`baseline.start_weekly_mi`, audit #19); else from the profile. */
+  start_weekly_mi?: number | null;
+  /** Plan-level levers (proposal `plan_patch.levers`, audit W-24). */
+  growth_mi?: number | null;
+  hard_sessions?: number | null;
+  long_target_mi?: number | null;
 }
 
 /**
@@ -837,31 +956,109 @@ const focusDistanceMi = (goals: Goal[]) => {
 };
 
 /**
- * Rule 3: hard sessions per week from RUNS PER WEEK + experience only
- * (spec §2.3): 1–3 runs → 1, 4–5 → 2, 6–7 → 2 (3 when experienced).
- * New runners 0 (strides), novices ≤ 1, calorie primary ≤ 1 (rule 22).
- * Difficulty never changes it (it scales volume: `VOLUME_KNOBS`).
+ * Rule 3: hard sessions per week (audit #3): the smallest of
+ *  - runs/week: 1–3 → 1, 4–5 → 2, 6–7 → 2 (3 when experienced);
+ *  - training level: new 0 (strides), novice 1, intermediate 2, experienced 3;
+ *  - weekly volume, when known: under 8 mi → 1, under 20 mi → 2, else 3
+ *    (quality work scales with volume: Daniels; Seiler 2010 / Esteve-Lanao
+ *    2007 ~80/20 by time — 2 short sessions are ~10–15% of a 14 mi week).
+ * Calorie primary ≤ 1 (rule 22). A plan lever (`hard_sessions`) may move it
+ * within the runs/week limit and ≤ 3.
  */
-export function hardSessionsFor(runsPerWeek: number, experience: FitnessProfile["experience"], goals: Goal[]): number {
-  let h = runsPerWeek <= 3 ? 1 : runsPerWeek <= 5 ? 2 : experience === "experienced" ? 3 : 2;
-  if (experience === "new") h = 0; // strides only for a new runner's first 8 weeks
-  else if (experience === "novice") h = Math.min(h, 1);
+export function hardSessionsFor(
+  runsPerWeek: number,
+  experience: FitnessProfile["experience"],
+  goals: Goal[],
+  opts: { weekly_mi?: number | null; override?: number | null } = {},
+): number {
+  const byRuns = runsPerWeek <= 3 ? 1 : runsPerWeek <= 5 ? 2 : experience === "experienced" ? 3 : 2;
+  const byLevel = experience === "new" ? 0 : experience === "novice" ? 1 : experience === "intermediate" ? 2 : experience === "experienced" ? 3 : byRuns;
+  const V = opts.weekly_mi;
+  const byVol = V == null ? 3 : V < 8 ? 1 : V < 20 ? 2 : 3;
+  let h = Math.min(byRuns, byLevel, byVol);
+  if (opts.override != null) h = clamp(Math.round(opts.override), 0, Math.min(3, runsPerWeek <= 3 ? 1 : runsPerWeek <= 5 ? 2 : 3));
   if (focusOf(goals) === "calories") h = Math.min(h, 1);
+  if (experience === "new") h = 0; // strides only for a new runner's first 8 weeks
   return h;
 }
 
 /**
- * What the effort slider (difficulty 1–4) scales — volume only:
- * `start` first-week volume vs current, `peak` peak weekly volume,
- * `growth` weekly ramp (rule 5, ≤ 10%), `long` long-run share of its cap
- * (rule 6 ≤ 30%, rule 23 ≤ 25% for mile/5K), `vo2` / `tempo` work per
- * session as a share of the week (rule 4 caps: VO2 ≤ 8%, threshold ≤ 10%).
+ * Chronic weekly load (audit #1): the mileage a runner has TOLERATED, not a
+ * 4-week mean dragged down by one off week (Gabbett 2016: chronic load
+ * protects; Impellizzeri 2020 / Lolli 2019 on rolling-average artefacts).
+ * max(4-week mean, 4-week median, mean of the best 3 of the last 6 weeks).
+ * The phone's `chronic_weekly_mi` wins when sent.
  */
-export const VOLUME_KNOBS: Record<Difficulty, { start: number; peak: number; growth: number; long: number; vo2: number; tempo: number }> = {
-  1: { start: 0.9, peak: 0.75, growth: 0.05, long: 0.8, vo2: 0.05, tempo: 0.07 },
-  2: { start: 1, peak: 0.9, growth: 0.075, long: 0.9, vo2: 0.06, tempo: 0.08 },
-  3: { start: 1, peak: 1, growth: 0.1, long: 1, vo2: 0.07, tempo: 0.09 },
-  4: { start: 1, peak: 1.15, growth: 0.1, long: 1, vo2: 0.08, tempo: 0.1 },
+export function chronicLoad(p: FitnessProfile | null): number {
+  if (!p) return 0;
+  if (p.chronic_weekly_mi != null) return round1(p.chronic_weekly_mi);
+  const weeks = (p.weekly_miles_6w?.length ? p.weekly_miles_6w : p.weekly_miles_by_week ?? []).filter((x): x is number => Number.isFinite(x));
+  const last4 = weeks.slice(-4);
+  const mean4 = p.weekly_miles_4w ?? (last4.length ? last4.reduce((a, b) => a + b, 0) / last4.length : 0);
+  const sorted = [...last4].sort((a, b) => a - b);
+  const median4 = sorted.length ? (sorted.length % 2 ? sorted[(sorted.length - 1) / 2] : (sorted[sorted.length / 2 - 1] + sorted[sorted.length / 2]) / 2) : 0;
+  const best3 = [...weeks.slice(-6)].sort((a, b) => b - a).slice(0, 3);
+  const best3mean = best3.length >= 3 ? best3.reduce((a, b) => a + b, 0) / 3 : 0;
+  return round1(Math.max(mean4, median4, best3mean));
+}
+
+const EXP_RANK: Record<Experience, number> = { new: 0, novice: 1, intermediate: 2, experienced: 3 };
+
+/**
+ * Training level from history, not one rolling average (audit #2; Videbæk
+ * 2015: the novice injury rate is defined by training history). Uses the
+ * contract fields when the phone sends them, else the older ones.
+ *  - new: under 8 weeks running, or fewer than 4 runs;
+ *  - experienced: 1 year+ running and ≥ 20 mi/week chronic and a 10 mi run;
+ *  - intermediate: 26 weeks+ running AND (≥ 150 lifetime mi OR a 5 mi run) AND ≥ 8 mi/week chronic;
+ *  - novice otherwise.
+ */
+export function experienceFor(p: FitnessProfile | null, today: string): { level: Experience; reason: string } {
+  if (!p) return { level: "novice", reason: "novice: no running history yet" };
+  const first = p.first_run_date;
+  const weeks = first && isIsoDate(first) ? Math.max(0, dayDiff(first, today) / 7) : null;
+  const lifetime = p.lifetime_miles ?? (typeof p.total_miles === "number" ? (p.total_miles as number) : null);
+  const runs = p.lifetime_runs ?? p.runs_analyzed ?? null;
+  const longest = p.longest_run_mi ?? p.longest_run_30d_mi ?? 0;
+  const chronic = chronicLoad(p);
+  const yrs = weeks != null ? `${round1(weeks / 52)} years running` : "running history unknown";
+  const facts = `${yrs}, ${lifetime != null ? `${Math.round(lifetime)} lifetime mi` : "lifetime miles unknown"}, longest run ${fmtMi(longest)} mi, ${fmtMi(chronic)} mi/week`;
+  if ((weeks != null && weeks < 8) || (runs != null && runs < 4)) return { level: "new", reason: `new: ${facts}` };
+  // Without a first-run date, the phone's own label is the best evidence of time running.
+  const time26 = weeks != null ? weeks >= 26 : p.experience === "experienced" || p.experience === "intermediate" || (p.experience === "novice" && (lifetime ?? 0) >= 150);
+  const time52 = weeks != null ? weeks >= 52 : p.experience === "experienced";
+  if (time52 && chronic >= 20 && longest >= 10) return { level: "experienced", reason: `experienced: ${facts}` };
+  if (time26 && ((lifetime ?? 0) >= 150 || longest >= 5) && chronic >= 8) return { level: "intermediate", reason: `intermediate: ${facts}` };
+  return { level: p.experience === "new" ? "new" : "novice", reason: `novice: ${facts}` };
+}
+
+/**
+ * Weekly re-derivation with hysteresis (audit #2): an upgrade needs 2
+ * qualifying checks in a row; a downgrade never happens here (only a return
+ * from a break resets volume, rule 13).
+ */
+export function nextExperience(current: Experience | null | undefined, derived: Experience, pending: { level: Experience; count: number } | null | undefined): { level: Experience; pending: { level: Experience; count: number } | null; changed: boolean } {
+  if (!current) return { level: derived, pending: null, changed: true };
+  if (EXP_RANK[derived] <= EXP_RANK[current]) return { level: current, pending: null, changed: false };
+  const count = pending && pending.level === derived ? pending.count + 1 : 1;
+  if (count >= 2) return { level: derived, pending: null, changed: true };
+  return { level: current, pending: { level: derived, count }, changed: false };
+}
+
+/**
+ * What the effort slider (difficulty 1–4) scales (audit #5): `start`
+ * first-week volume vs CHRONIC load, `peak` peak weekly volume, `growth`
+ * weekly ramp with `cap_mi` its absolute limit, `long` long-run share, `vo2`
+ * / `tempo` work per session as a share of the week (rule 4 caps: VO2 ≤ 8%,
+ * threshold ≤ 10%), `strides` stride days a week. Every knob rises strictly
+ * from 1 to 4, so "max" is never "push". 10% steps aren't protective
+ * (Buist 2008); risk rose above ~30% (Nielsen 2014), so growth stays ≤ 12%.
+ */
+export const VOLUME_KNOBS: Record<Difficulty, { start: number; peak: number; growth: number; cap_mi: number; long: number; vo2: number; tempo: number; strides: number }> = {
+  1: { start: 0.9, peak: 0.75, growth: 0.05, cap_mi: 1.5, long: 0.8, vo2: 0.05, tempo: 0.07, strides: 0 },
+  2: { start: 1, peak: 0.9, growth: 0.075, cap_mi: 2, long: 0.9, vo2: 0.06, tempo: 0.08, strides: 1 },
+  3: { start: 1.05, peak: 1.1, growth: 0.1, cap_mi: 2.5, long: 1, vo2: 0.07, tempo: 0.09, strides: 2 },
+  4: { start: 1.2, peak: 1.3, growth: 0.12, cap_mi: 3, long: 1.05, vo2: 0.08, tempo: 0.1, strides: 2 },
 };
 
 /** Rule 9 taper length by race distance. */
@@ -884,11 +1081,15 @@ export interface WeekInfo {
   retest: boolean;
 }
 
-/** Rule 5: the next week's increase — smaller of +10% or +2 mi, ≥ +1 under 10 mi/wk, never > 30%. */
-export function rampStep(current: number, difficulty: Difficulty): number {
-  const pct = VOLUME_KNOBS[difficulty].growth;
-  let inc = Math.min(current * pct, 2);
-  if (current < 10) inc = Math.max(inc, difficulty === 1 ? 0.5 : 1);
+/**
+ * Rule 5: the next week's increase — the difficulty's % or its mile cap
+ * (whichever is smaller), ≥ +1 under 10 mi/wk, never > 30%. A plan lever
+ * (`growth_mi`) replaces the % step, within the same 30% and 3 mi limits.
+ */
+export function rampStep(current: number, difficulty: Difficulty, leverMi?: number | null): number {
+  const k = VOLUME_KNOBS[difficulty];
+  let inc = leverMi != null ? clamp(leverMi, 0, 3) : Math.min(current * k.growth, k.cap_mi);
+  if (leverMi == null && current < 10) inc = Math.max(inc, difficulty === 1 ? 0.5 : 1);
   return Math.min(inc, Math.max(0.5, current * 0.3));
 }
 
@@ -910,8 +1111,15 @@ function peakWeekly(s: PlanSettings, start: number, paces: Paces): number {
   return Math.max(start, Math.min(peak, byRuns));
 }
 
+/**
+ * Week-1 volume (audit #1): chronic load × the difficulty's start factor,
+ * never below one mile per run day. A plan stores it at creation
+ * (`baseline.start_weekly_mi`, audit #19) so later profile changes don't
+ * re-anchor every future week; levers replace it.
+ */
 export function startWeekly(s: PlanSettings, profile: FitnessProfile | null): number {
-  return Math.max(s.runs_per_week * MIN_RUN_MI, round1((profile?.weekly_miles_4w ?? 0) * VOLUME_KNOBS[s.difficulty].start));
+  if (s.start_weekly_mi != null && s.start_weekly_mi > 0) return round1(Math.max(s.runs_per_week * MIN_RUN_MI, s.start_weekly_mi));
+  return Math.max(s.runs_per_week * MIN_RUN_MI, round1(chronicLoad(profile) * VOLUME_KNOBS[s.difficulty].start));
 }
 
 const cutbackEvery = (p: FitnessProfile | null) => ((p?.age ?? 0) >= 50 || p?.experience === "new" ? 3 : 4);
@@ -920,7 +1128,6 @@ const cutbackEvery = (p: FitnessProfile | null) => ((p?.age ?? 0) >= 50 || p?.ex
 export function planWeeks(s: PlanSettings, profile: FitnessProfile | null, paces: Paces, through: number): WeekInfo[] {
   const start = startWeekly(s, profile);
   const peak = peakWeekly(s, start, paces);
-  const H = hardSessionsFor(s.runs_per_week, profile?.experience ?? null, s.goals);
   const every = cutbackEvery(profile);
   const longOk = s.runs_per_week >= 3 || (s.runs_per_week === 2 && focusDistanceMi(s.goals) >= 6);
   const monday0 = weekStart(s.start_date);
@@ -944,7 +1151,7 @@ export function planWeeks(s: PlanSettings, profile: FitnessProfile | null, paces
     let phase: Phase = "rolling";
     let cutback = false;
     let vol = level;
-    let hard = H;
+    let hard = hardSessionsFor(s.runs_per_week, profile?.experience ?? null, s.goals, { weekly_mi: level, override: s.hard_sessions ?? null });
     let retest = false;
     if (Number.isFinite(total)) {
       const fromEnd = total - 1 - w; // 0 = race week
@@ -976,7 +1183,7 @@ export function planWeeks(s: PlanSettings, profile: FitnessProfile | null, paces
     if (!cutback) lastVol = vol;
     if (!cutback && phase !== "taper" && phase !== "race") {
       peakReached = Math.max(peakReached, level);
-      if (phase !== "peak") level = Math.min(peak, level + rampStep(level, s.difficulty));
+      if (phase !== "peak") level = Math.min(Math.max(peak, level), level + rampStep(level, s.difficulty, s.growth_mi ?? null));
     }
   }
   return out;
@@ -1001,7 +1208,7 @@ export interface WeekLayout {
 /** Which weekdays are runs, walks, hard and long (rules 3, 11: never two hard days in a row). */
 export function layoutWeek(
   s: Pick<PlanSettings, "runs_per_week" | "walk_mode" | "fixed_walk_days" | "goals">,
-  week: Pick<WeekInfo, "hard" | "long" | "phase">,
+  week: Pick<WeekInfo, "hard" | "long" | "phase"> & { index?: number },
 ): WeekLayout {
   let runDays: number[];
   let flexDays: number[] = [];
@@ -1043,7 +1250,7 @@ export function layoutWeek(
         best = c;
       }
     }
-    const kinds = hardKindsFor(s.goals, best?.length ?? 0, week.phase);
+    const kinds = hardKindsFor(s.goals, best?.length ?? 0, week.phase, week.index ?? 0);
     (best ?? []).forEach((d, i) => (slots[d] = { kind: kinds[i], flex: false }));
   }
   return { slots };
@@ -1061,8 +1268,14 @@ function combinations<T>(xs: T[], k: number): T[][] {
   return out;
 }
 
-/** Rule 1/23: pyramidal (threshold) in base/build, polarized (intervals) near the race. */
-export function hardKindsFor(goals: Goal[], n: number, phase: Phase): DayKind[] {
+/**
+ * Rule 1/23: pyramidal (threshold) in base/build, polarized (intervals) near
+ * the race. Audit #4: with ONE hard session a week, rolling/build weeks
+ * alternate tempo and intervals (so a runner never goes months without VO2
+ * work: Muñoz 2014, Filipas 2022); with two or more and a SHORTER secondary
+ * goal, one of them is always intervals (that goal's session).
+ */
+export function hardKindsFor(goals: Goal[], n: number, phase: Phase, weekIndex = 0): DayKind[] {
   const focus = focusOf(goals);
   const shortFocus = focus === "mile" || focus === "5k" || focus === "calories";
   let order: DayKind[];
@@ -1070,7 +1283,12 @@ export function hardKindsFor(goals: Goal[], n: number, phase: Phase): DayKind[] 
   else if (phase === "peak" || phase === "taper" || phase === "race") order = ["intervals", "tempo", "intervals"];
   else order = shortFocus ? ["intervals", "tempo", "intervals"] : ["tempo", "intervals", "tempo"];
   if (phase === "build" && shortFocus) order = ["intervals", "tempo", "tempo"];
-  return order.slice(0, n);
+  let kinds = order.slice(0, n);
+  if (n === 1 && (phase === "rolling" || phase === "build" || phase === "cutback") && weekIndex % 2 === 1) kinds = [kinds[0] === "tempo" ? "intervals" : "tempo"];
+  const sec = secondaryGoal(goals);
+  const secMi = sec && sec.type === "distance_time" ? goalDistanceMi(sec) : null;
+  if (n >= 2 && secMi != null && secMi < (focusDistanceMi(goals) || 0) && !kinds.includes("intervals")) kinds[n - 1] = "intervals";
+  return kinds;
 }
 
 // ─── Spike guard (rule 6, HARD) ───────────────────────────────────────────
@@ -1119,12 +1337,28 @@ const TEMPO_MAX: Record<string, number> = { mile: 2, "5k": 3, "10k": 4, half: 6,
 export function sessionSizes(V: number, focus: GoalDistance | "calories", difficulty: Difficulty, phase: Phase): { tempo_work_mi: number; rep_mi: number; reps: number } {
   const k = VOLUME_KNOBS[difficulty];
   const taper = phase === "taper" || phase === "race";
-  const shortFocus = focus === "mile" || focus === "5k" || focus === "calories";
-  const tempoWork = round025(clamp(round025(V * k.tempo), 0.5, TEMPO_MAX[focus] ?? 3) * (taper ? 0.75 : 1));
-  const repMi = focus === "mile" ? 0.25 : shortFocus ? 0.5 : 1;
-  const vo2Work = Math.max(repMi * 3, V * k.vo2);
-  const reps = Math.max(2, clamp(Math.floor(vo2Work / repMi + 1e-9), 3, focus === "mile" ? 12 : shortFocus ? 8 : 6) - (taper ? 1 : 0));
-  return { tempo_work_mi: tempoWork, rep_mi: repMi, reps };
+  const tempoWork = round025(clamp(Math.floor(V * k.tempo * 4 + 1e-9) / 4, 0.5, TEMPO_MAX[focus] ?? 3) * (taper ? 0.75 : 1));
+  const iv = intervalSize(V, focus, difficulty);
+  return { tempo_work_mi: tempoWork, rep_mi: iv.rep_mi, reps: Math.max(2, iv.reps - (taper ? 1 : 0)) };
+}
+
+/** Rep lengths offered, shortest first (400m, 600m, 800m, 1K, 1 mi). */
+export const REP_CHOICES = [0.25, 0.37, 0.5, 0.62, 1] as const;
+/**
+ * VO2 intervals sized to the week (audit #12): total I work ≤ the
+ * difficulty's VO2 share of V (≤ 8%, Daniels; at least 1 mi), as 4–6 reps of the
+ * LONGEST rep that fits (reps of ~2–5 min: Daniels; Buchheit & Laursen
+ * 2013), never longer than the goal allows (mile 600m, 5K 1K, longer 1 mi).
+ * A week too small for 4 × 400m gets 2–3 of them.
+ */
+export function intervalSize(V: number, focus: GoalDistance | "calories", difficulty: Difficulty): { rep_mi: number; reps: number } {
+  // Sized to the share itself; the validator allows +0.25 mi of slack on top.
+  const cap = Math.max(1, V * Math.min(0.08, VOLUME_KNOBS[difficulty].vo2));
+  const maxRep = focus === "mile" ? 0.37 : focus === "5k" || focus === "calories" ? 0.62 : 1;
+  const fits = REP_CHOICES.filter((r) => r <= maxRep && 4 * r <= cap + 1e-9);
+  if (!fits.length) return { rep_mi: 0.25, reps: clamp(Math.floor(cap / 0.25 + 1e-9), 2, 3) };
+  const rep = fits[fits.length - 1];
+  return { rep_mi: rep, reps: clamp(Math.floor(cap / rep + 1e-9), 4, 6) };
 }
 
 /** The secondary goal's one speed session (spec §2.1): shorter race → its intervals; longer race → a tempo. */
@@ -1181,10 +1415,8 @@ function generateWeek(
   const meta = (i: number) => ({ phase: wk.phase, week_index: wk.index, flex: lay.slots[i].flex });
   const specs: (DaySpec | null)[] = Array(7).fill(null);
   const wuMi = V >= 15 ? 1 : 0.75;
-  // Hard sessions (rule 4 caps; difficulty scales their size, never their count).
+  // Hard sessions (rule 4 caps; difficulty scales their size).
   const sz = sessionSizes(V, focus, s.difficulty, wk.phase);
-  const longCapMin = (LONG_MAX_S / easyMid(g.paces)) | 0;
-  const longShare = (focus === "mile" || focus === "5k" ? 0.25 : 0.3) * VOLUME_KNOBS[s.difficulty].long;
   for (let i = 0; i < 7; i++) {
     const k = lay.slots[i].kind;
     if (k === "tempo") {
@@ -1212,19 +1444,57 @@ function generateWeek(
   const easyIdx = runSlots.filter((i) => lay.slots[i].kind === "easy");
   const flexIdx = easyIdx.filter((i) => lay.slots[i].flex);
   const coreEasy = easyIdx.filter((i) => !lay.slots[i].flex);
-  let remaining = V - hardTotal - flexIdx.length * MIN_RUN_MI;
+  // Recovery: a core easy day right after a hard one (audit #18).
+  const recoveryIdx = new Set(coreEasy.filter((i) => i > 0 && specs[i - 1] && isHard(specs[i - 1]!.kind)));
+  // Long run FIRST (audit #1): its share of V, never below 70% of the
+  // longest run of the last 30 days (keeps the long run the runner already
+  // does; Frandsen 2025: risk tracks single-run spikes vs the 30-day
+  // longest), capped by time (`longRunCapS`) and by 40% of the week.
+  // The flex day counts 0: it's optional.
+  const longCapMi = longRunCapS(focus, s.difficulty) / easyMid(g.paces);
+  const longShare = (focus === "mile" || focus === "5k" ? 0.25 : 0.3) * VOLUME_KNOBS[s.difficulty].long;
+  const recentLongest = g.profile?.longest_run_30d_mi ?? 0;
   let long = 0;
   if (longIdx >= 0) {
-    long = Math.max(2, round05(Math.min(V * longShare, longCapMin)));
-    long = Math.min(long, Math.max(MIN_RUN_MI, remaining - coreEasy.length * MIN_RUN_MI));
-    remaining -= long;
+    const target = s.long_target_mi != null ? s.long_target_mi : Math.max(V * longShare, recentLongest * 0.7);
+    long = Math.max(2, round025(Math.min(target, longCapMi, Math.max(2, V * 0.4))));
+    if (wk.cutback) long = Math.max(2, round025(Math.min(long, V * 0.33)));
   }
-  const perEasy = coreEasy.length ? Math.max(MIN_RUN_MI, round05(remaining / coreEasy.length)) : 0;
-  const strides = (wk.hard === 0 && s.difficulty >= 2) || secStrides;
+  // Easy days: at least max(1.5 mi, 20 min) when the week can afford it
+  // (a 1-mile day is a streak mile, not training); recovery days get the
+  // minimum, the rest share what's left.
+  const minEasy = Math.max(1.5, round025(1200 / easyMid(g.paces)));
+  let remaining = V - hardTotal - long;
+  const nCore = coreEasy.length;
+  const affordable = nCore > 0 && remaining >= nCore * minEasy;
+  const easyMin = affordable ? minEasy : MIN_RUN_MI;
+  const recoveryMi = Math.max(MIN_RUN_MI, Math.min(easyMin, nCore ? remaining / nCore : easyMin));
+  const nRecovery = [...recoveryIdx].length;
+  const nNormal = nCore - nRecovery;
+  const perEasy = nNormal > 0 ? Math.max(easyMin, round025((remaining - nRecovery * recoveryMi) / nNormal)) : 0;
+  const longRoom = (i: number) => (longIdx >= 0 ? Math.max(MIN_RUN_MI, long - 0.5) : Infinity);
+  // Strides (Daniels phase I): difficulty 3+ puts them on 2 easy days (6 reps),
+  // 2 on 1 day (4 reps); a new runner's strides-only weeks too; the
+  // secondary goal's strides when it gets no hard session.
+  const nStrides = Math.max(wk.hard === 0 && s.difficulty >= 2 ? 1 : 0, secStrides ? 1 : 0, wk.cutback ? Math.min(1, VOLUME_KNOBS[s.difficulty].strides) : VOLUME_KNOBS[s.difficulty].strides);
+  const strideDays = coreEasy.filter((i) => !recoveryIdx.has(i)).slice(0, nStrides);
+  const strideReps = s.difficulty >= 3 ? 6 : 4;
+  // Strides (and their walk-backs) are part of the day's miles, not on top.
+  const strideExtra = round2(buildDay({ kind: "easy", distance_mi: 2, strides: true, stride_reps: strideReps }, bctx).distance_mi - 2);
   for (const i of easyIdx) {
-    const d = lay.slots[i].flex ? MIN_RUN_MI : longIdx >= 0 ? Math.min(perEasy, Math.max(MIN_RUN_MI, long - 0.5)) : perEasy;
-    const st = strides && !lay.slots[i].flex && i === coreEasy[0];
-    specs[i] = { kind: "easy", distance_mi: d, strides: st, ...(st && secStrides ? { for_goal: "secondary" as const } : {}) };
+    const flex = lay.slots[i].flex;
+    const rec = recoveryIdx.has(i);
+    const st = !flex && strideDays.includes(i);
+    const total = flex ? MIN_RUN_MI : rec ? round025(recoveryMi) : Math.min(perEasy, longRoom(i));
+    const d = st ? Math.max(MIN_RUN_MI, round025(total - strideExtra)) : total;
+    specs[i] = {
+      kind: "easy",
+      distance_mi: d,
+      strides: st,
+      ...(st ? { stride_reps: strideReps } : {}),
+      ...(rec ? { recovery: true } : {}),
+      ...(st && secStrides ? { for_goal: "secondary" as const } : {}),
+    };
   }
   if (longIdx >= 0) specs[longIdx] = { kind: "long", distance_mi: long };
   // Calibration (rule 18) in the first week when history is thin.
@@ -1234,7 +1504,7 @@ function generateWeek(
       const ck = g.profile.calibration_kind ?? "mile_tt_talk_test";
       specs[first] =
         ck === "lthr_30min"
-          ? { kind: "calibration", distance_mi: round2((30 * 60) / g.paces.threshold_s), note: "30-minute test: run 30 minutes as hard as you can hold evenly." }
+          ? { kind: "calibration", rep_s: 1800, note: "30-minute test: run 30 minutes as hard as you can hold evenly." }
           : { kind: "calibration", distance_mi: ck === "3k" ? 1.86 : ck === "5k" ? 3.11 : 1 };
       const next = runSlots.find((i) => i > first && specs[i]?.kind === "easy");
       if (ck === "mile_tt_talk_test" && next != null)
@@ -1244,7 +1514,7 @@ function generateWeek(
   // Retest (rule 1: just improve retests every 6–8 weeks) in the cutback week.
   if (wk.retest) {
     const hi = lay.slots.findIndex((x) => isHard(x.kind));
-    if (hi >= 0) specs[hi] = { kind: "race", distance_mi: focus === "mile" ? 1 : 3.11, note: "Retest: a hard, even effort. It updates your paces." };
+    if (hi >= 0) specs[hi] = { kind: "race", test: true, distance_mi: focus === "mile" ? 1 : 3.11, note: "Retest: a hard, even effort. It updates your paces." };
   }
   // Race week: the race on target_date, shakeouts around it.
   if (wk.phase === "race" && s.target_date && raceGoal) {
@@ -1264,22 +1534,47 @@ function generateWeek(
     let spec = specs[i] ?? { kind: "walk" as DayKind };
     if (pf !== 1 && spec.kind !== "walk" && spec.kind !== "race") spec = { ...spec, pace_factor: clamp(pf, 0.85, 1.15) };
     let day = buildDay(spec, bctx, meta(i));
-    if (day.kind !== "walk" && day.kind !== "race") {
+    if (day.kind !== "walk" && (day.kind !== "race" || spec.test)) {
       const limit = spikeLimit(date, hist);
-      if (day.distance_mi > limit) day = shrinkTo(day, limit, bctx);
+      if (day.distance_mi > limit) day = day.kind === "race" ? buildDay({ ...spec, distance_mi: 1 }, bctx, meta(i)) : shrinkTo(day, limit, bctx);
     }
     if (wk.cutback && day.kind !== "walk" && !day.note?.startsWith("Retest")) day = { ...day, note: day.note ? `${day.note} Lighter week on purpose.` : "Lighter week on purpose." };
     out.push({ local_date: date, day });
     // Generated days before `from` are history the caller already supplied (actual runs).
     if (day.kind !== "walk" && date >= histFrom) hist.push({ local_date: date, distance_mi: day.distance_mi });
   }
+  // Shortfall (audit PB-6): miles the spike guard or rounding cut go back on
+  // the regular easy days (never recovery, flex or the long run), each up to
+  // its own spike limit and 0.5 mi under the long run.
+  const delivered = out.reduce((a, d) => a + (d.day.kind === "walk" ? 0 : d.day.distance_mi), 0) - flexIdx.length * MIN_RUN_MI;
+  let deficit = round025(V - delivered);
+  if (deficit >= 0.25 && !wk.cutback && wk.phase !== "taper" && wk.phase !== "race") {
+    for (let i = 0; i < 7 && deficit >= 0.25; i++) {
+      const o = out[i];
+      if (o.day.kind !== "easy" || o.day.flex || o.day.spec.recovery) continue;
+      const others = hist.filter((h) => h.local_date !== o.local_date);
+      const room = Math.min(spikeLimit(o.local_date, others) - o.day.distance_mi, (long > 0 ? long - 0.5 : Infinity) - o.day.distance_mi);
+      const add = Math.floor(Math.min(room, deficit) * 4 + 1e-9) / 4;
+      if (add < 0.25) continue;
+      const next = buildDay({ ...o.day.spec, distance_mi: round2((o.day.spec.distance_mi ?? o.day.distance_mi) + add) }, bctx, meta(i));
+      out[i] = { local_date: o.local_date, day: { ...next, note: o.day.note } };
+      const h = hist.find((x) => x.local_date === o.local_date);
+      if (h) h.distance_mi = next.distance_mi;
+      deficit = round025(deficit - add);
+    }
+  }
   return out;
 }
 
-/** Fit a day under `limit` miles: easy/long shorten; hard sessions lose reps/work, then warm-up. */
+/**
+ * Fit a day under `limit` miles: easy/long shorten; a hard session first
+ * loses warm-up / cool-down (to the day's total), then reps or tempo work,
+ * keeping at least 2 reps (audit PB-7).
+ */
 export function shrinkTo(day: Day, limit: number, ctx: BuildContext): Day {
   const meta = { phase: day.phase, week_index: day.week_index, flex: day.flex };
   let spec = { ...day.spec };
+  let trimmedEnds = false;
   for (let guard = 0; guard < 40; guard++) {
     const d = buildDay(spec, ctx, meta);
     if (d.distance_mi <= limit + 1e-9) return { ...d, note: day.note };
@@ -1289,7 +1584,11 @@ export function shrinkTo(day: Day, limit: number, ctx: BuildContext): Day {
       if (next === spec.distance_mi) spec = { ...spec, strides: false };
       else spec = { ...spec, distance_mi: next };
     }
-    else if (spec.kind === "intervals" && (spec.reps ?? 0) > 2) spec = { ...spec, reps: (spec.reps ?? 3) - 1, distance_mi: null };
+    else if ((spec.kind === "intervals" || spec.kind === "tempo") && !trimmedEnds) {
+      trimmedEnds = true;
+      spec = { ...spec, distance_mi: Math.floor(limit * 4 + 1e-9) / 4 };
+    }
+    else if (spec.kind === "intervals" && (spec.reps ?? 0) > 2) spec = { ...spec, reps: (spec.reps ?? 3) - 1 };
     else if (spec.kind === "tempo" && (spec.work_mi ?? 1) > 0.5) spec = { ...spec, work_mi: (spec.work_mi ?? 1) - 0.25, distance_mi: Math.max(1, (spec.distance_mi ?? 2) - 0.25) };
     else if (spec.kind === "calibration") return d;
     else return buildDay({ kind: "easy", distance_mi: Math.max(MIN_RUN_MI, Math.floor(limit * 4) / 4) }, ctx, meta);
@@ -1324,6 +1623,9 @@ export interface ValidationContext {
   days: Map<string, Day>;
   /** Actual runs (counted running workouts) before today. */
   actual: RunHistoryItem[];
+  /** When known: the plan's settings and profile (hard-count, ramp and long-run checks scale with them). */
+  settings?: PlanSettings;
+  profile?: FitnessProfile | null;
 }
 export interface ProposedChange {
   local_date: string;
@@ -1345,16 +1647,15 @@ function violationsIn(ctx: ValidationContext, days: Map<string, Day>, dates: Ite
   for (const date of dates) {
     const day = days.get(date);
     if (!day || day.kind === "walk") continue;
-    if (day.kind !== "race") {
+    if (day.kind !== "race" || day.spec?.test) {
       const limit = spikeLimit(date, hist);
       if (day.distance_mi > limit + 1e-6)
         out.push({ rule: "spike_guard", local_date: date, limit_mi: limit, message: `${weekdayName(date)} ${fmtMi(day.distance_mi)} mi is more than 10% over the longest run of the past 30 days (limit ${fmtMi(limit)} mi).` });
     }
     if (day.is_hard) {
-      const monday = weekStart(date);
-      const hardInWeek = dateRange(monday, addDays(monday, 6)).filter((d) => days.get(d)?.is_hard).length;
+      // Always HARD (audit #13): no week size makes back-to-back hard days a plan.
       for (const nb of [addDays(date, -1), addDays(date, 1)]) {
-        if (days.get(nb)?.is_hard && hardInWeek <= 3)
+        if (days.get(nb)?.is_hard)
           out.push({ rule: "no_back_to_back_hard", local_date: date, message: `${weekdayName(date)} and ${weekdayName(nb)} would be hard days in a row.` });
       }
     }
@@ -1362,6 +1663,21 @@ function violationsIn(ctx: ValidationContext, days: Map<string, Day>, dates: Ite
   return out;
 }
 const vkey = (v: Violation) => `${v.rule}|${v.local_date}`;
+
+/** Miles of VO2 (interval/stride reps), threshold (tempo work) and race/test work in a set of days. */
+export function qualityMiles(days: Day[]): { vo2: number; threshold: number; race: number } {
+  let vo2 = 0, threshold = 0, race = 0;
+  for (const d of days) {
+    for (const sgm of d.segments) {
+      if (sgm.kind !== "work") continue;
+      const mi = sgm.distance_mi ?? (sgm.duration_s != null && sgm.target_pace_s ? sgm.duration_s / sgm.target_pace_s : 0);
+      if (d.kind === "intervals") vo2 += mi;
+      else if (d.kind === "tempo") threshold += mi;
+      else if (d.kind === "race" || d.kind === "calibration") race += mi;
+    }
+  }
+  return { vo2: round2(vo2), threshold: round2(threshold), race: round2(race) };
+}
 
 function deviationsIn(ctx: ValidationContext, after: Map<string, Day>, changes: ProposedChange[]): Deviation[] {
   const deviations: Deviation[] = [];
@@ -1375,19 +1691,39 @@ function deviationsIn(ctx: ValidationContext, after: Map<string, Day>, changes: 
       weekTotal(ctx.days, prevMonday),
       round2(ctx.actual.filter((r) => r.local_date >= prevMonday && r.local_date < monday).reduce((x, r) => x + r.distance_mi, 0)),
     );
+    const diff = ctx.settings?.difficulty ?? 3;
     if (a > b + 0.01 && prev > 0) {
-      const allowed = prev + Math.max(Math.min(prev * 0.1, 2), prev < 10 ? 1 : 0);
+      // Ramp threshold scales with the plan's difficulty (audit #33).
+      const allowed = prev + rampStep(prev, diff, ctx.settings?.growth_mi ?? null);
       if (a > prev * 1.3 + 0.01) deviations.push({ rule: "ramp_30", local_date: monday, message: `Week goes ${fmtMi(prev)} → ${fmtMi(a)} mi, over +30%.` });
-      else if (a > allowed + 0.5) deviations.push({ rule: "ramp", local_date: monday, message: `Week goes ${fmtMi(prev)} → ${fmtMi(a)} mi (rule: +10% or +2 mi).` });
+      else if (a > allowed + 0.5) deviations.push({ rule: "ramp", local_date: monday, message: `Week goes ${fmtMi(prev)} → ${fmtMi(a)} mi (rule: about +${fmtMi(rampStep(prev, diff, ctx.settings?.growth_mi ?? null))} mi this week).` });
     }
-    const longs = dateRange(monday, addDays(monday, 6)).map((d) => after.get(d)).filter((d): d is Day => d?.kind === "long");
-    for (const l of longs) if (a > 0 && l.distance_mi > 3 && l.distance_mi > a * 0.3 + 0.01) deviations.push({ rule: "long_run_share", local_date: monday, message: `Long run ${fmtMi(l.distance_mi)} mi is over 30% of the week.` });
+    const wkDays = dateRange(monday, addDays(monday, 6)).map((d) => after.get(d)).filter((d): d is Day => d != null);
+    const longs = wkDays.filter((d) => d.kind === "long");
+    const focus = ctx.settings ? focusOf(ctx.settings.goals) : null;
+    const shareCap = focus === "mile" || focus === "5k" ? 0.3 : 0.4;
+    for (const l of longs) if (a > 0 && l.distance_mi > 3 && l.distance_mi > a * shareCap + 0.01) deviations.push({ rule: "long_run_share", local_date: monday, message: `Long run ${fmtMi(l.distance_mi)} mi is over ${Math.round(shareCap * 100)}% of the week.` });
+    // Quality caps (rule 4) and the easy share (rule 3), audit #13.
+    if (a > 0) {
+      const q = qualityMiles(wkDays);
+      if (q.vo2 > a * 0.08 + 0.25 + 1e-6) deviations.push({ rule: "quality_cap", local_date: monday, message: `Interval work ${fmtMi(q.vo2)} mi is over 8% of the week.` });
+      if (q.threshold > a * 0.1 + 0.25 + 1e-6) deviations.push({ rule: "quality_cap", local_date: monday, message: `Threshold work ${fmtMi(q.threshold)} mi is over 10% of the week.` });
+      if (a >= 6 && (q.vo2 + q.threshold + q.race) / a > 0.25 + 1e-6) deviations.push({ rule: "easy_share", local_date: monday, message: "Less than about 75-80% of the week is easy running." });
+    }
+    // Hard sessions a week vs what this runner's level and volume allow (rule 3).
+    if (ctx.settings) {
+      const allowed = hardSessionsFor(ctx.settings.runs_per_week, ctx.profile?.experience ?? null, ctx.settings.goals, { weekly_mi: a || null, override: ctx.settings.hard_sessions ?? null });
+      const hard = wkDays.filter((d) => d.is_hard && !(d.kind === "race" && !d.spec?.test)).length;
+      const hardBefore = dateRange(monday, addDays(monday, 6)).filter((d) => ctx.days.get(d)?.is_hard).length;
+      if (hard > Math.max(allowed, 1) && hard > hardBefore) deviations.push({ rule: "hard_count", local_date: monday, message: `${hard} hard sessions this week; this runner's level and volume allow ${allowed}.` });
+    }
     const wk = dateRange(monday, addDays(monday, 6)).map((d) => after.get(d));
     if (wk.some((d) => d?.phase === "taper" || d?.phase === "race") && a > b + 0.01) deviations.push({ rule: "taper", local_date: monday, message: "Adds volume during the taper." });
   }
   for (const c of changes) {
     const b = ctx.days.get(c.local_date);
-    if (c.after.kind === "long" && c.after.est_duration_s > LONG_MAX_S) deviations.push({ rule: "long_run_minutes", local_date: c.local_date, message: "Long run over 150 minutes." });
+    const capS = longRunCapS(ctx.settings ? focusOf(ctx.settings.goals) : "5k", ctx.settings?.difficulty ?? 3);
+    if (c.after.kind === "long" && c.after.est_duration_s > capS) deviations.push({ rule: "long_run_minutes", local_date: c.local_date, message: `Long run over ${Math.round(capS / 60)} minutes.` });
     if (c.local_date === ctx.today && b && isRun(b.kind) && isRun(c.after.kind)) {
       const dd = b.distance_mi > 0 ? Math.abs(c.after.distance_mi / b.distance_mi - 1) : 0;
       const pfb = b.spec.pace_factor ?? 1, pfa = c.after.spec.pace_factor ?? 1;
@@ -2013,15 +2349,22 @@ export interface GoalAchievement {
   local_date: string;
   seconds: number;
 }
-/** A counted run (≥ the distance, pace × distance ≤ target) or a profile best effort since `since`. */
+/**
+ * A counted run that really covered the goal (audit #30): the full distance
+ * (−0.5% for GPS rounding), CONTINUOUS (moving time ≥ 90% of elapsed: a
+ * paused treadmill run isn't a race), a plausible pace, and the ELAPSED time
+ * scaled to the goal distance within the target; or a profile best effort.
+ */
 export function goalAchievement(g: Goal, runs: ActualRun[], profile: FitnessProfile | null, since: string): GoalAchievement | null {
   if (g.type !== "distance_time") return null;
   const d = goalDistanceMi(g);
   if (!d) return null;
   let best: GoalAchievement | null = null;
   for (const r of runs) {
-    if (r.local_date < since || r.distance_mi < d * 0.99 || !(r.distance_mi > 0)) continue;
-    const secs = Math.round(((r.moving_s ?? r.duration_s) * d) / r.distance_mi);
+    if (r.local_date < since || r.distance_mi < d * 0.995 || !(r.distance_mi > 0)) continue;
+    if (r.moving_s != null && r.duration_s > 0 && r.moving_s < r.duration_s * 0.9) continue;
+    if (r.duration_s / r.distance_mi < 180) continue;
+    const secs = Math.round((r.duration_s * d) / r.distance_mi);
     if (g.target_s != null && secs > g.target_s) continue;
     if (!best || secs < best.seconds) best = { workout_id: r.workout_id, local_date: r.local_date, seconds: secs };
   }
@@ -2177,7 +2520,7 @@ export function volumeInfo(g: GenContext, weekIndex: number): VolumeInfo {
   const k = VOLUME_KNOBS[s.difficulty];
   const peakV = Math.max(...weeks.map((w) => w.volume_mi));
   const longShare = (focus === "mile" || focus === "5k" ? 0.25 : 0.3) * k.long;
-  const longCap = (LONG_MAX_S / easyMid(g.paces)) | 0;
+  const longCap = (longRunCapS(focus, s.difficulty) / easyMid(g.paces)) | 0;
   const longOk = weeks.some((w) => w.long) && s.runs_per_week >= 2;
   const longTarget = longOk ? Math.max(2, round05(Math.min(peakV * longShare, longCap))) : null;
   const days = wk ? generateDays(g, wk.monday, addDays(wk.monday, 6), []).map((d) => d.day) : [];
@@ -2444,32 +2787,68 @@ export function optionsFor(
   return cands.filter((c) => validateChanges(ctx, c.changes).ok);
 }
 
-// ─── Rules text for the coach model (cached prefix) ──────────────────────
+// ─── Rules table → validator ids + the coach model's rules text ───────────
+//
+// ONE table (audit #13): every rule the coach is told about names the
+// validator checks that enforce it, and the rules text is generated from it,
+// so the prompt can't promise a rule the code doesn't check (or forbid what
+// the code allows). `run-plans-v2-check` asserts every `checks` id is in
+// IMPLEMENTED_CHECKS.
 
-export const COACH_RULES_TEXT = `Mile A Day Run Plans: training rules (research-backed; S strong, M moderate, C convention).
+export interface PlanRule {
+  id: string;
+  level: "hard" | "convention";
+  /** S strong, M moderate, C convention (evidence grade). */
+  evidence: "S" | "M" | "C";
+  text: string;
+  /** Validator rule codes (Violation.rule / Deviation.rule) that enforce it. */
+  checks: string[];
+}
+/** Every rule code `violationsIn` / `deviationsIn` can emit. */
+export const IMPLEMENTED_CHECKS = new Set([
+  "spike_guard", "no_back_to_back_hard",
+  "ramp", "ramp_30", "long_run_share", "long_run_minutes", "taper", "today_small_change",
+  "hard_cap", "hard_next_to_long", "hard_count", "quality_cap", "easy_share",
+]);
+
+export const PLAN_RULES: PlanRule[] = [
+  { id: "spike", level: "hard", evidence: "M", checks: ["spike_guard"], text: "Spike guard: no run more than 10% longer than the longest run of the past 30 days (planned runs before it count as done). A race is exempt; a retest is not." },
+  { id: "b2b", level: "hard", evidence: "C", checks: ["no_back_to_back_hard"], text: "No two hard days in a row (tempo, intervals, race, calibration), whatever the week's size." },
+  { id: "1", level: "convention", evidence: "M", checks: ["taper"], text: "Phases: base (>=4 wk) -> build -> peak (2-3 wk) -> taper. Pyramidal (more threshold) in build, polarized near the race. No date or 'just improve': rolling 3-up/1-down, retest every 6-8 weeks; with ONE hard session a week, weeks alternate tempo and intervals." },
+  { id: "2", level: "convention", evidence: "M", checks: [], text: "Cutback every 4th week (3rd for age 50+ or new runners): volume -25%, keep one short quality session." },
+  { id: "3", level: "convention", evidence: "S", checks: ["easy_share", "hard_count", "hard_cap"], text: "~80% of running time easy (Seiler 2010). Hard sessions/week = the smallest of: runs/week (1-3 -> 1, 4-5 -> 2, 6-7 -> 2, 3 if experienced), level (new 0 with strides, novice 1, intermediate 2, experienced 3) and volume (<8 mi/wk -> 1, <20 -> 2, else 3); cap 3; >=1 easy or walk day between hard days. With >=2 hard days and a shorter secondary goal, one is always intervals. You may propose a different count with a reason; the plan_patch lever hard_sessions changes it for the plan." },
+  { id: "levels", level: "convention", evidence: "M", checks: [], text: "Levels come from history (Videbaek 2015), re-checked weekly: new < 8 weeks running; intermediate >= 26 weeks and (>= 150 lifetime mi or a 5 mi run) and >= 8 mi/week chronic; experienced >= 1 year, >= 20 mi/week and a 10 mi run. Upgrades need 2 checks in a row; no automatic downgrades." },
+  { id: "4", level: "convention", evidence: "M", checks: ["quality_cap"], text: "Quality caps: threshold <=10% of weekly volume, VO2max intervals <=8% (4-6 reps of the longest rep that fits: 400m-1 mi), reps <=5%." },
+  { id: "5", level: "convention", evidence: "M", checks: ["ramp", "ramp_30"], text: "Weekly progression by difficulty: 5/7.5/10/12% a week, capped at 1.5/2/2.5/3 mi; at least +1 mi/week under 10 mi/week; never >30% (Nielsen 2014); hold a week after any jump. Week 1 starts at chronic load (the tolerated weeks: max of 4-week mean, median, best 3 of 6) x 0.9/1.0/1.05/1.2." },
+  { id: "6", level: "convention", evidence: "S", checks: ["long_run_share", "long_run_minutes"], text: "Long run first: 30% of the week (25% for mile/5K) and never below 70% of the longest run of the past 30 days; <=40% of the week; <=150 min (165 for a half at difficulty 4, 180 for a marathon)." },
+  { id: "easy", level: "convention", evidence: "C", checks: [], text: "Easy runs >= max(1.5 mi, 20 min) when the week allows; the day after a hard session is a recovery run (no zone-2 floor, under zone 2's middle)." },
+  { id: "7", level: "convention", evidence: "C", checks: [], text: "Walk days count ~0.5x load per mile toward chronic load." },
+  { id: "8", level: "convention", evidence: "M", checks: [], text: "ACWR: monitor only; warn above 1.5; never the sole reason." },
+  { id: "9", level: "convention", evidence: "S", checks: ["taper"], text: "Taper: mile/5K 5-7 d, 10K 7-10 d, half 10-14 d, marathon 14-21 d; cut volume 41-60% progressively, keep intensity and frequency." },
+  { id: "10", level: "convention", evidence: "C", checks: [], text: "Missed easy run: drop it, don't redistribute." },
+  { id: "11", level: "convention", evidence: "C", checks: ["hard_next_to_long"], text: "Missed key workout: move it only if it keeps >=1 easy day each side and >=2 days before the next key session; otherwise drop." },
+  { id: "12", level: "convention", evidence: "C", checks: [], text: "Missed long run: move within the week if rule 11 allows; else drop and keep the next long run at the previous length." },
+  { id: "13", level: "convention", evidence: "M", checks: [], text: "Time off: <=5 d resume; 6-28 d week 1 at 50% easy only, week 2 at 75%; >4 wk restart at 33% and rebuild under rule 5." },
+  { id: "14", level: "convention", evidence: "M", checks: [], text: "Max HR: observed max (highest clean 5-s HR in a hard effort, last 12 months) over Tanaka. Never 220 - age." },
+  { id: "15", level: "convention", evidence: "M", checks: [], text: "Zones: LTHR (30-min test) if available, else HR reserve (Karvonen, measured resting HR), else %HRmax. Easy ceiling ~ <=89% LTHR ~ <=70% HRR ~ <=80% HRmax; zone 2 also has a floor (a walk is not zone 2). No monitor: talk test." },
+  { id: "16", level: "convention", evidence: "M", checks: [], text: "HR scoring ignores the first 90 s of each rep and the first 5 min of a run; reps <2 min on pace only; long easy runs or heat: hold HR, let pace slow." },
+  { id: "17", level: "convention", evidence: "M", checks: [], text: "Fitness estimate: steady segments >=3 min from full HR + pace samples, never split averages. Endurance paces (easy, long, threshold, race estimates) come from 5K-and-longer efforts; short all-out efforts (a mile) move interval pace 30% and stride/rep pace 60% of the way to their VDOT (at most +4 / +8)." },
+  { id: "18", level: "convention", evidence: "C", checks: [], text: "Calibration only when history is thin: beginners a 1-mile time trial + an easy talk-test run; intermediate a 3K/5K; a 30-min LTHR test (built by time) only if they can already run 30 min. Tests are paced from current fitness, never the goal pace." },
+  { id: "19", level: "convention", evidence: "M", checks: [], text: "Run/walk: beginners 1:00 run / 1:00-2:00 walk; walk when over the easy ceiling, run again when HR drops 10 bpm." },
+  { id: "20", level: "convention", evidence: "M", checks: ["today_small_change"], text: "Pace updates: up after a race/test or 3+ sessions 3-5% faster at the same or lower HR; down after 2+ sessions >5% slow or after time off. Today's changes stay small (about +-10%); bigger changes target later days." },
+  { id: "21", level: "convention", evidence: "M", checks: [], text: "Fatigue: 7-day HRV below baseline, or resting HR +5-7 bpm for 3+ days -> next hard session becomes easy." },
+  { id: "22", level: "convention", evidence: "C", checks: [], text: "Calorie goal: 150 min/week moving (stretch 225+), volume over intensity, <=1 interval session/week. Never give diet or calorie-deficit advice; never adjust runs based on weight." },
+  { id: "23", level: "convention", evidence: "M", checks: [], text: "Goal templates: mile/5K intervals + strides, long run <=25%; half threshold-focused with intervals for a shorter secondary goal; marathon volume + long runs + MP work." },
+  { id: "24", level: "convention", evidence: "C", checks: [], text: "Grade = 40% completion, 40% time in target band, 20% consistency." },
+  { id: "rpe", level: "convention", evidence: "M", checks: [], text: "Effort ratings (RPE 1-10, Foster 2001): rated >=2 harder than expected = a fatigue signal; repeatedly >=2 easier on one run type = a progression signal. Both may only lead to proposals." },
+  { id: "goals", level: "convention", evidence: "C", checks: [], text: "The PRIMARY goal drives volume, long run and phases; the SECONDARY gets at most one compatible speed session a week inside the hard-session count (or strides when there is only 1 hard session). Estimates and checkpoints come from the tools (goals[].estimate)." },
+  { id: "levers", level: "convention", evidence: "C", checks: [], text: "Plan-level changes go in plan_patch.levers (start_weekly_mi, growth_mi, hard_sessions, long_target_mi) or plan_patch.zone_refresh; they persist past the 14-28 day window and undo cleanly. Cite rule ids and evidence values from the context for every proposal." },
+];
+export const PLAN_RULE_IDS = new Set(PLAN_RULES.map((r) => r.id));
+
+export const COACH_RULES_TEXT = `Mile A Day Run Plans: training rules (research-backed; S strong, M moderate, C convention). Cite rules by id.
 HARD rules (code rejects any proposal that breaks them):
-- Spike guard (M-S): no run more than 10% longer than the longest run of the past 30 days (planned runs before it count as done). Race day is exempt.
-- No two hard days in a row (tempo, intervals, race, calibration) while the week has 3 or fewer hard sessions.
+${PLAN_RULES.filter((r) => r.level === "hard").map((r) => `- [${r.id}] (${r.evidence}) ${r.text}`).join("\n")}
 Conventions (you may deviate with a stated reason):
-1 Phases: base (>=4 wk) -> build -> peak (2-3 wk) -> taper. Pyramidal (more threshold) in build, polarized near the race. No date or "just improve": rolling 3-up/1-down, retest every 6-8 weeks.
-2 Cutback every 4th week (3rd for age 50+, injury history, first 12 weeks of running): volume -25%, keep one short quality session.
-3 >=80% of running time easy. Hard sessions/week come from runs/week: 1-3 runs -> 1, 4-5 -> 2, 6-7 -> 2 (3 if experienced); 0 for a new runner's first 8 weeks (strides only), max 1 novice. >=1 easy or walk day between hard days. The effort setting (1-4) scales volume only (weekly growth, long run, easy-day length, reps), never the number of hard days.
-Goals: the PRIMARY goal drives volume, long run and phases; the SECONDARY gets at most one compatible speed session a week inside the hard-session count (or strides when there is only 1 hard session). Estimates and checkpoints come from the tools (goals[].estimate).
-Effort ratings (RPE 1-10): the runner corrects the guessed effort after a run. Rated >=2 harder than guessed = a fatigue signal; repeatedly >=2 easier on one run type = a progression signal. Both may only lead to proposals.
-4 Quality caps: threshold <=10% of weekly volume, VO2max intervals <=8%, reps <=5%.
-5 Weekly progression: smaller of +10% or +2 mi; at least +1 mi/week under 10 mi/week; never >30%.
-6 Long run <=30% of weekly volume and <=150 min.
-8 ACWR: monitor only; warn above 1.5; never the sole reason.
-9 Taper (S): mile/5K 5-7 d, 10K 7-10 d, half 10-14 d, marathon 14-21 d; cut volume 41-60% progressively, keep intensity and frequency.
-10 Missed easy run: drop it, don't redistribute.
-11 Missed key workout: move it only if it keeps >=1 easy day each side and >=2 days before the next key session; otherwise drop.
-12 Missed long run: move within the week if rule 11 allows; else drop and keep the next long run at the previous length.
-13 Time off: <=5 d resume; 6-28 d week 1 at 50% easy only, week 2 at 75%; >4 wk restart at 33% and rebuild under rule 5.
-16 HR scoring ignores the first 90 s of each rep and the first 5 min of a run; reps <2 min on pace only; long easy runs or heat: hold HR, let pace slow.
-19 Run/walk: beginners 1:00 run / 1:00-2:00 walk; walk when over the easy ceiling, run again when HR drops 10 bpm.
-20 Pace updates: up after a race/test or 3+ sessions 3-5% faster at the same or lower HR; down after 2+ sessions >5% slow or after time off.
-21 Fatigue: 7-day HRV below baseline, or resting HR +5-7 bpm for 3+ days -> next hard session becomes easy.
-22 Calorie goal: 150 min/week moving (stretch 225+), volume over intensity, <=1 interval session/week. Never give diet or calorie-deficit advice; never adjust runs based on weight.
-23 Goal templates: mile/5K intervals + strides, long run <=25%; half threshold-focused; marathon volume + long runs + MP work.
-24 Grade = 40% completion, 40% time in target band, 20% consistency.
-Today's changes stay small (about +-10% distance or pace); bigger changes target later days. Never state a number the tools didn't compute. Never give medical or dosing advice; pain and illness are the runner's call.`;
+${PLAN_RULES.filter((r) => r.level === "convention").map((r) => `[${r.id}] (${r.evidence}) ${r.text}`).join("\n")}
+Never state a number the tools didn't compute. Never give medical or dosing advice; pain and illness are the runner's call.`;

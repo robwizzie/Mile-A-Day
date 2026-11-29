@@ -137,13 +137,34 @@ export const COACH_TOOLS: Anthropic.Tool[] = [
     input_schema: {
       type: "object",
       additionalProperties: false,
-      required: ["kind", "title", "reason", "changes", "deviation_reason"],
+      required: ["kind", "title", "reason", "changes", "deviation_reason", "rule_ids", "evidence", "plan_patch"],
       properties: {
         kind: { type: "string", enum: ["adjust", "missed_run", "return_from_break", "pace_update", "checkin", "walk_day_earned", "walk_day_needed", "post_run", "weekly_review", "plan_build"] },
         title: { type: "string", description: "Short, e.g. 'Easy 4 mi instead of 5 x 800m'" },
         reason: { type: "string", description: "One sentence why" },
         changes: CHANGES_SCHEMA,
         deviation_reason: { type: ["string", "null"] },
+        rule_ids: { type: ["array", "null"], items: { type: "string" }, description: "Rule ids from the rules text this applies, e.g. [\"3\", \"6\"]" },
+        evidence: {
+          type: ["array", "null"],
+          description: "Numbers from the context this relies on; checked by the server.",
+          items: { type: "object", additionalProperties: false, required: ["metric", "value", "from"], properties: { metric: { type: "string" }, value: { type: "number" }, from: { type: "string" } } },
+        },
+        plan_patch: {
+          type: ["object", "null"],
+          description: "Plan-level levers (persist past the change window). changes may be [] when set.",
+          additionalProperties: false,
+          required: ["levers", "zone_refresh"],
+          properties: {
+            levers: {
+              type: ["object", "null"],
+              additionalProperties: false,
+              required: ["start_weekly_mi", "growth_mi", "hard_sessions", "long_target_mi"],
+              properties: { start_weekly_mi: { type: ["number", "null"] }, growth_mi: { type: ["number", "null"] }, hard_sessions: { type: ["integer", "null"] }, long_target_mi: { type: ["number", "null"] } },
+            },
+            zone_refresh: { type: ["boolean", "null"] },
+          },
+        },
       },
     } as any,
   },
@@ -180,7 +201,19 @@ async function runTool(userId: string, today: string, name: string, input: any, 
     case "estimate":
       return coachEstimate(userId, input.distance, null);
     case "submit_proposal": {
-      const p = await createProposal(userId, { source: "anthropic", kind: input.kind ?? (kind === "checkin" ? "checkin" : "adjust"), title: String(input.title ?? ""), reason: String(input.reason ?? ""), changes: (input.changes ?? []).map((c: any) => ({ local_date: c.local_date, spec: cleanSpec(c.after) })), deviation_reason: input.deviation_reason ?? null }, today);
+      const pp = input.plan_patch;
+      const levers = pp?.levers ? strip(pp.levers) : null;
+      const p = await createProposal(userId, {
+        source: "anthropic",
+        kind: input.kind ?? (kind === "checkin" ? "checkin" : "adjust"),
+        title: String(input.title ?? ""),
+        reason: String(input.reason ?? ""),
+        changes: (input.changes ?? []).map((c: any) => ({ local_date: c.local_date, spec: cleanSpec(c.after) })),
+        deviation_reason: input.deviation_reason ?? null,
+        rule_ids: input.rule_ids ?? undefined,
+        evidence: input.evidence ?? undefined,
+        plan_patch: (levers && Object.keys(levers).length) || pp?.zone_refresh === true ? { levers: levers && Object.keys(levers).length ? levers : null, zone_refresh: pp?.zone_refresh === true } : null,
+      }, today);
       proposals.push(p);
       return { ok: true, proposal_id: p.id, checks: p.checks };
     }

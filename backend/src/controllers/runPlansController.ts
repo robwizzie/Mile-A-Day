@@ -113,11 +113,34 @@ export const submitProposal = wrap(async (req) => {
       changes: b.changes.map((c: any) => ({ local_date: c?.local_date, spec: c?.after })),
       deviation_reason: b.deviation_reason ?? null,
       ai_call_id: typeof b.ai_call_id === "string" && /^[0-9a-f-]{36}$/i.test(b.ai_call_id) ? b.ai_call_id : null,
+      // Additive (Nov 29 2026): cited rules + evidence, and plan-level levers
+      // (clients can never patch VDOT or goals through this door).
+      rule_ids: b.rule_ids ?? undefined,
+      evidence: b.evidence ?? undefined,
+      plan_patch: b.plan_patch && typeof b.plan_patch === "object" && (b.plan_patch.levers != null || b.plan_patch.zone_refresh === true)
+        ? { levers: b.plan_patch.levers ?? null, zone_refresh: b.plan_patch.zone_refresh === true }
+        : null,
     },
     todayOf(req),
   );
   return { proposal: p };
 }, 201);
+
+// Draft tools for the AI plan build (contract v3 §3): no active plan needed.
+export const draftBuildDay = wrap(async (req) => {
+  const b = req.body ?? {};
+  if (!isIsoDate(b.local_date) || !b.spec || !b.request) throw new BadRequest("invalid_day_spec");
+  return svc.draftBuildDay(req.userId!, b.request, b.local_date, b.spec, todayOf(req));
+});
+export const draftValidate = wrap(async (req) => {
+  const b = req.body ?? {};
+  if (!b.request || !Array.isArray(b.changes)) throw new BadRequest("invalid_day_spec");
+  return svc.draftValidate(req.userId!, b.request, b.changes, todayOf(req));
+});
+export const weeklyReport = wrap(async (req) => {
+  const week = req.query.week;
+  return svc.weeklyReport(req.userId!, isIsoDate(week) ? String(week) : null, todayOf(req));
+});
 
 export const apply = wrap(async (req) => svc.applyProposal(req.userId!, String(req.params.id), todayOf(req)));
 export const applyAfterRun = wrap(async (req) => svc.applyAfterRun(req.userId!, String(req.params.id), todayOf(req)));
