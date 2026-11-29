@@ -771,12 +771,19 @@ struct RunPlanV2Plan: Codable, Equatable, Hashable, Sendable, Identifiable {
     @RunPlanV2List var checkpoints: [RunPlanV2Checkpoint] = []
     var created_at: String?
     var updated_at: String?
+    /// The level the server sized the plan for (`experienceFor`): new |
+    /// novice | intermediate | experienced, and why in words ("intermediate:
+    /// 3.5 years running, 563 lifetime mi, 12.1 mi/week"). Optional (v3,
+    /// Nov 29 2026): older servers send neither.
+    var experience: String? = nil
+    var experience_reason: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case plan_id, status, goals, target_date, runs_per_week, difficulty, walk_mode, fixed_walk_days,
              coach_notes, shoe_assignments, hard_sessions_per_week, start_date, week_index, phase,
              weekly_target_mi, checkpoints, created_at, updated_at
         case volume
+        case experience, experience_reason
         case id
     }
 
@@ -802,6 +809,8 @@ struct RunPlanV2Plan: Codable, Equatable, Hashable, Sendable, Identifiable {
         _checkpoints = try c.decode(RunPlanV2List<RunPlanV2Checkpoint>.self, forKey: .checkpoints)
         created_at = try? c.decodeIfPresent(String.self, forKey: .created_at)
         updated_at = try? c.decodeIfPresent(String.self, forKey: .updated_at)
+        experience = try? c.decodeIfPresent(String.self, forKey: .experience)
+        experience_reason = try? c.decodeIfPresent(String.self, forKey: .experience_reason)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -825,6 +834,8 @@ struct RunPlanV2Plan: Codable, Equatable, Hashable, Sendable, Identifiable {
         try c.encode(checkpoints, forKey: .checkpoints)
         try c.encodeIfPresent(created_at, forKey: .created_at)
         try c.encodeIfPresent(updated_at, forKey: .updated_at)
+        try c.encodeIfPresent(experience, forKey: .experience)
+        try c.encodeIfPresent(experience_reason, forKey: .experience_reason)
     }
 
     var id: String { plan_id }
@@ -1144,6 +1155,10 @@ struct RunPlanV2Proposal: Codable, Equatable, Hashable, Sendable, Identifiable {
     var applied_at: String?
     var undo_until: String?
     var apply_after_date: String?
+    /// The research rules the change rests on, and the numbers it read
+    /// (v3, Nov 29 2026; empty from older servers).
+    @RunPlanV2List var rule_ids: [String] = []
+    @RunPlanV2List var evidence: [RunPlanV2Evidence] = []
 
     var proposalKind: RunPlanV2ProposalKind { RunPlanV2ProposalKind(raw: kind) }
     var proposalStatus: RunPlanV2ProposalStatus { RunPlanV2ProposalStatus(raw: status) }
@@ -1157,6 +1172,47 @@ struct RunPlanV2Proposal: Codable, Equatable, Hashable, Sendable, Identifiable {
         return until > now
     }
     func touches(_ localDate: String) -> Bool { changes.contains { $0.local_date == localDate } }
+}
+
+/// One number a proposal rests on: `{metric, value, from}`. `value` arrives
+/// as a number or a string; it's kept as display text.
+struct RunPlanV2Evidence: Codable, Equatable, Hashable, Sendable {
+    var metric: String?
+    var value: String?
+    var from: String?
+
+    enum CodingKeys: String, CodingKey { case metric, value, from }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        metric = try? c.decodeIfPresent(String.self, forKey: .metric)
+        from = try? c.decodeIfPresent(String.self, forKey: .from)
+        value = c.rpv2LooseText(forKey: .value)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(metric, forKey: .metric)
+        try c.encodeIfPresent(value, forKey: .value)
+        try c.encodeIfPresent(from, forKey: .from)
+    }
+}
+
+extension KeyedDecodingContainer {
+    /// A value the server may send as a string, an integer, a number or a
+    /// bool, as display text; nil when missing or null.
+    func rpv2LooseText(forKey key: Key) -> String? {
+        if let s = try? decodeIfPresent(String.self, forKey: key) { return s }
+        if let i = try? decodeIfPresent(Int.self, forKey: key) { return String(i) }
+        if let d = try? decodeIfPresent(Double.self, forKey: key) {
+            var t = String(format: "%.2f", d)
+            while t.contains("."), t.hasSuffix("0") { t.removeLast() }
+            if t.hasSuffix(".") { t.removeLast() }
+            return t
+        }
+        if let b = try? decodeIfPresent(Bool.self, forKey: key) { return b ? "yes" : "no" }
+        return nil
+    }
 }
 
 /// `proposal.plan_patch`: `{"pace_factor"?, "vdot"?}` or null.
@@ -1590,6 +1646,117 @@ struct RunPlanV2CoachContext: Codable, Equatable, Sendable {
     @RunPlanV2List var goals: [RunPlanV2Goal] = []
     /// Recent effort guesses, ratings and calibration.
     var effort: RunPlanV2CoachEffort?
+    // v3 (Nov 29 2026), all optional: who the plan is sized for and why,
+    // the zones, best efforts, resting/max HR, where the hard-session count
+    // comes from, and each recent run's HR-vs-speed summary.
+    var experience: String? = nil
+    var experience_reason: String? = nil
+    @RunPlanV2List var zones: [RunPlanV2Zone] = []
+    @RunPlanV2List var best_efforts: [RunPlanV2CoachBestEffort] = []
+    @RunPlanV2Int var resting_hr: Int? = nil
+    @RunPlanV2Int var max_hr: Int? = nil
+    var hard_cap_reason: String? = nil
+    @RunPlanV2List var recent_runs: [RunPlanV2RecentRun] = []
+}
+
+/// A best effort as the coach context serves it (with `all_out`: a
+/// near-maximal test, RPE 9+).
+struct RunPlanV2CoachBestEffort: Codable, Equatable, Hashable, Sendable {
+    var distance: String?
+    @RunPlanV2Int var seconds: Int? = nil
+    var date: String?
+    @RunPlanV2Bool var indoor: Bool? = nil
+    @RunPlanV2Bool var all_out: Bool? = nil
+}
+
+/// The per-run summary numbers the coach reads (contract v3 §2 `derived`,
+/// compact subset).
+struct RunPlanV2RunDerived: Codable, Equatable, Hashable, Sendable {
+    @RunPlanV2Number var decoupling_pct: Double? = nil
+    @RunPlanV2Number var z2_speed_settled_mps: Double? = nil
+    @RunPlanV2Number var avg_hr_settled: Double? = nil
+    @RunPlanV2Number var stride_delta: Double? = nil
+    @RunPlanV2Number var rpe: Double? = nil
+    @RunPlanV2Number var target_rpe: Double? = nil
+}
+
+/// One recent run in the coach context: `{local_date|date, kind, derived}`
+/// or the same numbers flat on the row.
+struct RunPlanV2RecentRun: Codable, Equatable, Hashable, Sendable {
+    var local_date: String?
+    var date: String?
+    var kind: String?
+    var derived: RunPlanV2RunDerived?
+    @RunPlanV2Number var decoupling_pct: Double? = nil
+    @RunPlanV2Number var z2_speed_settled_mps: Double? = nil
+    @RunPlanV2Number var avg_hr_settled: Double? = nil
+    @RunPlanV2Number var stride_delta: Double? = nil
+    @RunPlanV2Number var rpe: Double? = nil
+    @RunPlanV2Number var target_rpe: Double? = nil
+
+    var day: String? { local_date ?? date }
+    var decoupling: Double? { derived?.decoupling_pct ?? decoupling_pct }
+    var z2SpeedMps: Double? { derived?.z2_speed_settled_mps ?? z2_speed_settled_mps }
+    var hrSettled: Double? { derived?.avg_hr_settled ?? avg_hr_settled }
+    var strideDelta: Double? { derived?.stride_delta ?? stride_delta }
+    var effortRating: Double? { derived?.rpe ?? rpe }
+    var effortTarget: Double? { derived?.target_rpe ?? target_rpe }
+}
+
+/// `GET /run-plans/weekly-report?week=` (contract v3 §4).
+struct RunPlanV2WeeklyReport: Codable, Equatable, Sendable {
+    var week: String?
+    var summary: String?
+    var metrics: RunPlanV2WeeklyMetrics?
+    @RunPlanV2List var decisions: [RunPlanV2WeeklyDecision] = []
+
+    var isEmpty: Bool {
+        (summary ?? "").isEmpty && decisions.isEmpty && (metrics?.isEmpty ?? true)
+    }
+}
+
+/// Every metric is display text: the server may send numbers or words.
+struct RunPlanV2WeeklyMetrics: Codable, Equatable, Sendable {
+    var miles: String?
+    var easy_share_pct: String?
+    var decoupling_trend: String?
+    var z2_speed_trend: String?
+    var rpe_vs_target: String?
+    var readiness: String?
+
+    enum CodingKeys: String, CodingKey {
+        case miles, easy_share_pct, decoupling_trend, z2_speed_trend, rpe_vs_target, readiness
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        miles = c.rpv2LooseText(forKey: .miles)
+        easy_share_pct = c.rpv2LooseText(forKey: .easy_share_pct)
+        decoupling_trend = c.rpv2LooseText(forKey: .decoupling_trend)
+        z2_speed_trend = c.rpv2LooseText(forKey: .z2_speed_trend)
+        rpe_vs_target = c.rpv2LooseText(forKey: .rpe_vs_target)
+        readiness = c.rpv2LooseText(forKey: .readiness)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(miles, forKey: .miles)
+        try c.encodeIfPresent(easy_share_pct, forKey: .easy_share_pct)
+        try c.encodeIfPresent(decoupling_trend, forKey: .decoupling_trend)
+        try c.encodeIfPresent(z2_speed_trend, forKey: .z2_speed_trend)
+        try c.encodeIfPresent(rpe_vs_target, forKey: .rpe_vs_target)
+        try c.encodeIfPresent(readiness, forKey: .readiness)
+    }
+
+    var isEmpty: Bool {
+        [miles, easy_share_pct, decoupling_trend, z2_speed_trend, rpe_vs_target, readiness]
+            .allSatisfy { ($0 ?? "").isEmpty }
+    }
+}
+
+struct RunPlanV2WeeklyDecision: Codable, Equatable, Hashable, Sendable {
+    var rule_id: String?
+    var text: String?
 }
 
 enum RunPlanV2OptionIntent: String, Codable, CaseIterable, Sendable {

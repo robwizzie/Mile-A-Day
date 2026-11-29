@@ -173,6 +173,16 @@ struct RunPlanProposalCard: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, 12)
             }
+            if let evidence = evidenceText {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "list.bullet.clipboard").madFont(size: 12, maxScale: 1.15)
+                        .foregroundStyle(RPV2Colors.gold).padding(.top, 1).accessibilityHidden(true)
+                    Text(evidence).madFont(size: 12, design: .rounded).foregroundStyle(.white.opacity(0.65))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.top, 8)
+                .accessibilityElement(children: .combine)
+            }
             if let impact = impactText {
                 RPV2Notice(icon: "chart.line.uptrend.xyaxis", text: impact, tint: RPV2Colors.mint, fill: RPV2Colors.green.opacity(0.12))
                     .padding(.top, 8)
@@ -191,6 +201,23 @@ struct RunPlanProposalCard: View {
             }
             actions.padding(.top, 14)
         }
+    }
+
+    /// What the change rests on: the numbers it read and the rules it
+    /// used ("Based on: decoupling 12% (Nov 28 long run) · rules R5, R8").
+    /// Nil for proposals from servers that don't send them.
+    private var evidenceText: String? {
+        let facts = proposal.evidence.compactMap { e -> String? in
+            guard let metric = e.metric, let value = e.value else { return nil }
+            let words = metric.replacingOccurrences(of: "_", with: " ")
+            return e.from.map { "\(words) \(value) (\($0))" } ?? "\(words) \(value)"
+        }
+        let rules = proposal.rule_ids.filter { !$0.isEmpty }
+        guard !facts.isEmpty || !rules.isEmpty else { return nil }
+        var parts: [String] = []
+        if !facts.isEmpty { parts.append(String(localized: "Based on: \(facts.prefix(4).joined(separator: ", "))")) }
+        if !rules.isEmpty { parts.append(String(localized: "Rules \(rules.prefix(4).joined(separator: ", "))")) }
+        return parts.joined(separator: " · ")
     }
 
     private var header: some View {

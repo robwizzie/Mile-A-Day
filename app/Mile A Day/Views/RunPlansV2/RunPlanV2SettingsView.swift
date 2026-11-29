@@ -45,6 +45,13 @@ struct RunPlanV2SettingsView: View {
 
     private func planSection(_ plan: RunPlanV2Plan) -> some View {
         SettingsSection("Your plan") {
+            // Why the plan is sized as it is (served by v3 servers).
+            if let level = plan.experience, !level.isEmpty {
+                SettingsRow(icon: "chart.bar.fill", title: levelTitle(level),
+                            subtitle: levelReason(plan), tint: RPV2Colors.green, accessory: .none)
+                    .accessibilityElement(children: .combine)
+                SettingsDivider()
+            }
             NavigationLink { RunPlanEditView(part: .goals) } label: {
                 SettingsRow(icon: "target", title: String(localized: "Goals"),
                             subtitle: RPV2Format.goalsLine(plan.goals), tint: RPV2Colors.orange)
@@ -81,6 +88,29 @@ struct RunPlanV2SettingsView: View {
             }
             .buttonStyle(.plain)
         }
+    }
+
+    /// "Level: Intermediate".
+    private func levelTitle(_ level: String) -> String {
+        let name: String
+        switch level {
+        case "new": name = String(localized: "New runner")
+        case "novice": name = String(localized: "Novice")
+        case "intermediate": name = String(localized: "Intermediate")
+        case "experienced": name = String(localized: "Experienced")
+        default: name = level.capitalized
+        }
+        return String(localized: "Level: \(name)")
+    }
+
+    /// The server's reason without its leading "intermediate: " label
+    /// (the title already says it): "3.5 years running, 563 lifetime mi".
+    private func levelReason(_ plan: RunPlanV2Plan) -> String? {
+        guard var reason = plan.experience_reason?.trimmingCharacters(in: .whitespaces), !reason.isEmpty else { return nil }
+        if let level = plan.experience, reason.lowercased().hasPrefix(level.lowercased() + ":") {
+            reason = String(reason.dropFirst(level.count + 1)).trimmingCharacters(in: .whitespaces)
+        }
+        return reason.isEmpty ? nil : reason
     }
 
     private func effortSummary(_ plan: RunPlanV2Plan) -> String {

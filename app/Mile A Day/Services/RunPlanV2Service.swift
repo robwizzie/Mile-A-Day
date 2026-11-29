@@ -219,6 +219,55 @@ enum RunPlanV2Service {
                       body: try encode(ValidateBody(today: today, changes: changes)), as: RunPlanV2ValidateResult.self)
     }
 
+    // Draft tools for the plan build (contract v3 §3): built from the
+    // preview context, so they work before a plan exists and never validate
+    // against an OLD plan on a rebuild. An older server answers 404: callers
+    // fall back to the plan-bound tools (`isMissingEndpoint`).
+
+    private struct DraftBuildDayBody: Encodable {
+        let request: RunPlanV2CreateRequest
+        let local_date: String
+        let spec: RunPlanV2DaySpec
+    }
+    static func draftBuildDay(request: RunPlanV2CreateRequest, localDate: String,
+                              spec: RunPlanV2DaySpec) async throws -> RunPlanV2BuildDayResult {
+        try await run("/run-plans/draft/build-day", method: .POST,
+                      body: try encode(DraftBuildDayBody(request: request, local_date: localDate, spec: spec)),
+                      as: RunPlanV2BuildDayResult.self)
+    }
+
+    private struct DraftValidateBody: Encodable {
+        let request: RunPlanV2CreateRequest
+        let changes: [RunPlanV2DayChange]
+    }
+    static func draftValidate(request: RunPlanV2CreateRequest,
+                              changes: [RunPlanV2DayChange]) async throws -> RunPlanV2ValidateResult {
+        try await run("/run-plans/draft/validate", method: .POST,
+                      body: try encode(DraftValidateBody(request: request, changes: changes)),
+                      as: RunPlanV2ValidateResult.self)
+    }
+
+    /// The endpoint isn't on this server yet (404 with or without a body).
+    static func isMissingEndpoint(_ error: Error) -> Bool {
+        switch error as? RunPlanV2Error {
+        case .notFound(let code)?: return code == "not_found"
+        case .invalid(let code)?: return code == "not_found" || code.hasPrefix("Cannot ")
+        default: return false
+        }
+    }
+
+    /// `week` = that week's Monday. 404 / empty → nil (the card hides).
+    static func weeklyReport(week: String) async throws -> RunPlanV2WeeklyReport? {
+        do {
+            let r = try await run("/run-plans/weekly-report?week=\(q(week))", as: RunPlanV2WeeklyReport.self)
+            return r.isEmpty ? nil : r
+        } catch let e as RunPlanV2Error {
+            if case .notFound = e { return nil }
+            if isMissingEndpoint(e) { return nil }
+            throw e
+        }
+    }
+
     /// `distance`: mile | 5k | 10k | half | marathon
     static func estimate(distance: String, today: String = RunPlanV2Date.todayKey()) async throws -> RunPlanV2Estimate {
         try await run("/run-plans/coach/estimate?distance=\(q(distance))&today=\(q(today))", as: RunPlanV2Estimate.self)

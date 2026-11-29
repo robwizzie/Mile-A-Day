@@ -44,6 +44,8 @@ final class AppleCoach {
     private var lastPass: [String: Date] = [:]
     private let limitDayKey = "runPlanV2AppleLimitDay"
     private let limitToldKey = "runPlanV2AppleLimitToldDay"
+    private let reviewFailedToldKey = "runPlanV2AppleReviewFailedToldDay"
+    private let weeklyReviewWeekKey = "runPlanV2AppleWeeklyReviewWeek"
 
     // MARK: Availability
 
@@ -126,11 +128,13 @@ final class AppleCoach {
         defer { running = false }
         #if canImport(FoundationModels)
         if #available(iOS 26.0, *) {
-            var cal = Calendar(identifier: .gregorian)
-            cal.timeZone = .current
-            let monday = cal.component(.weekday, from: Date()) == 2
-            let kind: RunPlanV2AICallKind = (trigger == .firstOpen && monday) ? .weeklyReview : .adjust
-            await AppleCoachEngine().adjust(kind: kind, trigger: trigger)
+            // The weekly review is the first open of each new week, whatever
+            // the day (it used to need the first open to fall on a Monday,
+            // so a week that started on a Tuesday open had none).
+            let week = RunPlanV2Store.weekStart(of: RunPlanV2Date.todayKey())
+            let reviewDue = trigger == .firstOpen && UserDefaults.standard.string(forKey: weeklyReviewWeekKey) != week
+            if reviewDue { UserDefaults.standard.set(week, forKey: weeklyReviewWeekKey) }
+            await AppleCoachEngine().adjust(kind: reviewDue ? .weeklyReview : .adjust, trigger: trigger)
         }
         #endif
     }
@@ -165,7 +169,10 @@ final class AppleCoach {
     /// the formula draft as it is.
     func buildInitialDays(request: RunPlanV2CreateRequest, preview: RunPlanV2PlanWithDays,
                           profile: RunPlanV2FitnessProfile?) async -> [RunPlanV2InitialDay]? {
-        guard Self.isAvailable, !dailyLimitHitToday else { return nil }
+        guard Self.isAvailable, !dailyLimitHitToday else {
+            noteBuildFallback()
+            return nil
+        }
         #if canImport(FoundationModels)
         if #available(iOS 26.0, *) {
             return await AppleCoachEngine().buildPlan(request: request, preview: preview, profile: profile)
@@ -196,6 +203,25 @@ final class AppleCoach {
         }
         #endif
         return nil
+    }
+
+    // MARK: Notices
+
+    /// The AI didn't shape the new plan (no model, an error, or the server
+    /// refused its days): the runner learns their plan is the formula's.
+    func noteBuildFallback() {
+        RunPlanV2Store.shared.noteCoachFallback(String(localized:
+            "AI Coach couldn't shape your plan; this is the formula plan."))
+    }
+
+    /// A plan review (after a run, first open, weekly) failed for a reason
+    /// other than the allowance: said once a day, never silently.
+    func noteReviewFailedToday() {
+        let today = RunPlanV2Date.todayKey()
+        guard UserDefaults.standard.string(forKey: reviewFailedToldKey) != today else { return }
+        UserDefaults.standard.set(today, forKey: reviewFailedToldKey)
+        RunPlanV2Store.shared.noteCoachFallback(String(localized:
+            "Flamey couldn't review your plan just now, so it follows its rules until the next check."))
     }
 
     // MARK: Quota
@@ -271,8 +297,10 @@ enum AppleCoachPrompt {
     - Conventions you may break only with a one-sentence deviation_reason: weekly miles up at most 10% or \
     2 mi, a cutback week every 4th week, about 80% of running easy.
     - Missed easy run: drop it. Missed key session: move it only with an easy day on each side, else drop it.
-    - Runs per week sets how many hard sessions a week; the effort level (difficulty) only scales volume \
-    (weekly growth, long-run length, easy-day length, reps), never the number of hard days.
+    - The app sizes the week from the runner's level, recent weekly miles and effort level (context: \
+    "Runner level", "Hard sessions/week come from"). You may propose a different number of hard sessions \
+    or a different volume when the evidence in the context supports it; give the deviation_reason and \
+    name the numbers you used.
     - The primary goal shapes the plan (volume, long run, phases). The secondary goal gets at most one \
     session a week, inside the hard-session count (for_goal "secondary"). Goal estimates are the app's; \
     quote them, never compute your own.
@@ -280,7 +308,57 @@ enum AppleCoachPrompt {
     fatigue (consider a lighter next hard day); repeatedly easier = progression. Ratings never change a grade.
     - Never give medical, injury, illness, medication or diet advice. Pain and illness are the runner's call.
     - Write like a coach texting a friend: short, plain, warm, one sentence of reason. No emoji, no hashtags.
+
+    """ + rulesDigest
+
+    /// The training science every decision rests on, sent with every call
+    /// (about 400 tokens). The server's validator enforces the hard limits;
+    /// this is why the plan looks the way it does.
+    static let rulesDigest = """
+    Training rules (cite them in your reason when you use one):
+    R1 Intensity: about 80% of running time easy (Seiler 2010; Esteve-Lanao 2007).
+    R2 Quality days by level: new 0 (strides only), novice 1, intermediate 2, experienced 2-3; never two \
+    hard days in a row; under about 20 mi/week at most 2 quality days plus the long run.
+    R3 Intervals (VO2max) are the main 5K stimulus: reps of 2-5 min at interval pace, total at most about \
+    8% of weekly miles, recovery about as long as the rep (Daniels). Threshold work at most about 10%.
+    R4 Strides: 4-8 x 20-30 s near mile pace, relaxed, full recovery; on a treadmill 30 s so the belt \
+    reaches speed. Too easy for 2 sessions (effort rated 2+ under target, or faster than target) = faster.
+    R5 Long run about 25-33% of the week and never more than 10% over the longest run of the past 30 days \
+    (Frandsen 2025). It is the key half-marathon session.
+    R6 Volume: start from what the runner has been doing (chronic load), not below it; grow about 10%/week \
+    (up to about 15% at the top effort level), cut back about 25% every 4th week (Gabbett 2016; Nielsen 2014).
+    R7 Easy days are run by heart rate: stay inside zone 2 (floor and ceiling); the pace slows to hold it. \
+    A recovery day after a hard day has no floor. Easy runs at least 1.5 mi or 20 min.
+    R8 Durability: long-run decoupling (speed per heartbeat, first vs second half) over 10% = hold the long \
+    run; zone-2 speed rising across runs = aerobic fitness rising (Friel; Maunder 2021).
+    R9 Effort: target RPE easy 3, long 4, recovery 2, tempo 7, intervals 8. Rated 2+ over target twice = \
+    lighter next hard day; 2+ under target = progress (Foster 2001).
+    R10 Readiness: resting HR 7+ bpm over baseline on 2 of 3 days, or HRV well under baseline = swap the \
+    next hard day for easy (Plews 2013).
     """
+
+    /// The on-device model's version (about 150 tokens): its whole window
+    /// is 4,096, shared with the tools and the reply.
+    static let rulesDigestCompact = """
+    Training rules: R1 about 80% easy. R2 quality days: novice 1, intermediate 2, experienced 2-3, never \
+    back to back. R3 intervals 2-5 min reps, at most 8% of the week. R5 long run 25-33% of the week, \
+    at most 10% over the 30-day longest. R6 start from recent volume, about 10%/week, cutback every 4th. \
+    R7 easy = zone 2 by heart rate. R8 long-run decoupling over 10% = hold. R9 target RPE easy 3, long 4, \
+    tempo 7, intervals 8. R10 resting HR up 7+ on 2 of 3 days = easy instead of hard.
+    """
+
+    /// What the on-device model gets instead of `instructions`.
+    static var onDeviceInstructions: String {
+        instructions.replacingOccurrences(of: rulesDigest, with: rulesDigestCompact)
+    }
+
+    /// `text` cut from the end, line by line, until it fits `budget` tokens.
+    static func trimmed(_ text: String, budget: Int) -> String {
+        guard tokens(text) > budget else { return text }
+        var lines = text.components(separatedBy: "\n")
+        while lines.count > 1, tokens(lines.joined(separator: "\n")) > budget { lines.removeLast() }
+        return lines.joined(separator: "\n")
+    }
 
     static let kinds = ["easy", "long", "tempo", "intervals", "race", "calibration", "walk"]
 
@@ -346,6 +424,7 @@ enum AppleCoachPrompt {
             if f.hasHeartRate == false { s += ", no heart rate (describe effort, not zones)" }
             out.append(s)
         }
+        out.append(contentsOf: levelLines(c, wide: wide))
         if let pc = c.paces {
             var s = "Paces (s/mi):"
             if let e = pc.easy_s, e.count == 2 { s += " easy \(pace(e[0]))-\(pace(e[1]))" }
@@ -398,8 +477,105 @@ enum AppleCoachPrompt {
         if !declined.isEmpty {
             out.append("Recently declined by the runner: " + declined.prefix(5).compactMap(\.kind).joined(separator: ", "))
         }
+        let runs = runLines(c, wide: wide)
+        if !runs.isEmpty { out.append("Recent runs, heart rate vs speed:\n" + runs.joined(separator: "\n")) }
         if wide, let rules = c.rules, !rules.isEmpty { out.append("Training rules:\n\(rules.prefix(6000))") }
         return out.joined(separator: "\n")
+    }
+
+    /// Who the plan is sized for and why, the zones, best efforts and
+    /// resting/max HR (v3 context; falls back to the profile and HR guide).
+    static func levelLines(_ c: RunPlanV2CoachContext, wide: Bool) -> [String] {
+        var out: [String] = []
+        let f = c.fitness_profile
+        if let level = c.experience ?? c.plan?.experience ?? f?.experience {
+            var s = "Runner level: \(level)"
+            if let r = c.experience_reason ?? c.plan?.experience_reason, !r.isEmpty { s += " (\(r.prefix(wide ? 300 : 120)))" }
+            out.append(s)
+        }
+        if let h = c.hard_cap_reason, !h.isEmpty { out.append("Hard sessions/week come from: \(h.prefix(wide ? 300 : 120))") }
+        let zones = !c.zones.isEmpty ? c.zones : (!(c.hr?.zones ?? []).isEmpty ? (c.hr?.zones ?? []) : (f?.zones ?? []))
+        let zoneText = zones.compactMap { z -> String? in
+            guard let n = z.zone, let lo = z.low, let hi = z.high else { return nil }
+            return "Z\(n) \(lo)-\(hi)"
+        }
+        var hr: [String] = []
+        if !zoneText.isEmpty { hr.append("HR zones " + zoneText.joined(separator: ", ")) }
+        if let r = c.resting_hr ?? f?.resting_hr { hr.append("resting \(r)") }
+        if let m = c.max_hr ?? f?.max_hr { hr.append("max \(m)") }
+        if !hr.isEmpty { out.append(hr.joined(separator: "; ")) }
+        var efforts: [String] = c.best_efforts.compactMap { e -> String? in
+            guard let d = e.distance, let t = e.seconds else { return nil }
+            var s = "\(d) \(clock(t))"
+            var tags: [String] = []
+            if let day = e.date { tags.append(day) }
+            if e.indoor == true { tags.append("indoor") }
+            if e.all_out == true { tags.append("all-out test") }
+            if !tags.isEmpty { s += " (\(tags.joined(separator: ", ")))" }
+            return s
+        }
+        if efforts.isEmpty, let f {
+            efforts = f.best_efforts.compactMap { e -> String? in
+                guard let d = e.distance, let t = e.seconds else { return nil }
+                return "\(d) \(clock(t))" + (e.date.map { " (\($0))" } ?? "")
+            }
+        }
+        if !efforts.isEmpty { out.append("Best efforts: " + efforts.prefix(wide ? 6 : 3).joined(separator: "; ")) }
+        return out
+    }
+
+    /// One line per recent run from its per-run summary (v3 `derived`).
+    static func runLines(_ c: RunPlanV2CoachContext, wide: Bool) -> [String] {
+        c.recent_runs.prefix(wide ? 10 : 3).compactMap { r -> String? in
+            var parts: [String] = []
+            if let d = r.decoupling { parts.append(String(format: "decoupling %.1f%%", d)) }
+            if let v = r.z2SpeedMps { parts.append(String(format: "zone-2 speed %.1f mph", v * 2.23694)) }
+            if let h = r.hrSettled { parts.append("HR settled \(Int(h.rounded()))") }
+            if let sd = r.strideDelta { parts.append(String(format: "strides %+.0f%% vs target", sd * 100)) }
+            if let e = r.effortRating {
+                var t = "RPE \(Int(e.rounded()))"
+                if let g = r.effortTarget { t += " vs target \(Int(g.rounded()))" }
+                parts.append(t)
+            }
+            guard !parts.isEmpty else { return nil }
+            return "\(r.day ?? "?") \(r.kind ?? "run"): " + parts.joined(separator: ", ")
+        }
+    }
+
+    /// Token estimate for a prompt (about 3.5 characters a token for this
+    /// mix of words and numbers; deliberately pessimistic). The exact
+    /// `tokenCount(for:)` API isn't relied on: its availability and shape
+    /// differ across the SDKs this file builds with.
+    static func tokens(_ text: String) -> Int { Int((Double(text.count) / 3.5).rounded(.up)) }
+
+    /// Adds `optional` sections in order while the whole stays inside
+    /// `budget` tokens; `required` always goes in (after them).
+    static func fit(required: [String], optional: [String], budget: Int) -> String {
+        var used = required.reduce(0) { $0 + tokens($1) + 1 }
+        var kept: [String] = []
+        for section in optional where !section.isEmpty {
+            let t = tokens(section) + 1
+            guard used + t <= budget else { continue }
+            kept.append(section)
+            used += t
+        }
+        return (kept + required).joined(separator: "\n\n")
+    }
+
+    /// Why a model call failed, as a short class for the call log and the
+    /// notice: context_overflow | guardrail | assets_unavailable |
+    /// unsupported_language | rate_limited | decoding | cancelled | other.
+    /// Read from the error's description, so no SDK-specific case names.
+    static func failureClass(_ error: Error) -> String {
+        let d = String(describing: error)
+        if d.contains("exceededContextWindowSize") { return "context_overflow" }
+        if d.contains("guardrailViolation") || d.contains("refusal") { return "guardrail" }
+        if d.contains("assetsUnavailable") { return "assets_unavailable" }
+        if d.contains("unsupportedLanguageOrLocale") { return "unsupported_language" }
+        if d.contains("rateLimited") || d.contains("concurrentRequests") { return "rate_limited" }
+        if d.contains("decodingFailure") || d.contains("unsupportedGuide") { return "decoding" }
+        if error is CancellationError || d.contains("CancellationError") { return "cancelled" }
+        return "other"
     }
 
     /// "- primary: half target 2:37:19 (now ~2:00:30), as soon as possible;
@@ -632,6 +808,9 @@ struct GetOptionsTool: Tool {
 @available(iOS 26.0, *)
 struct BuildDayTool: Tool {
     let recorder: AppleCoachCallRecorder
+    /// Set during setup: build from the preview (`/draft/build-day`), not the
+    /// current plan. Falls back to the plan-bound tool on an older server.
+    var draft: RunPlanV2CreateRequest? = nil
     let name = "build_day"
     let description = "Compute a day from a spec: returns its segments, paces, heart-rate bands and any rule problems. Nothing is saved."
 
@@ -643,7 +822,16 @@ struct BuildDayTool: Tool {
     func call(arguments: Arguments) async throws -> String {
         let change = arguments.day.change
         do {
-            let r = try await RunPlanV2Service.buildDay(localDate: change.local_date, day: change.after)
+            let r: RunPlanV2BuildDayResult
+            if let draft {
+                do {
+                    r = try await RunPlanV2Service.draftBuildDay(request: draft, localDate: change.local_date, spec: change.after)
+                } catch where RunPlanV2Service.isMissingEndpoint(error) {
+                    r = try await RunPlanV2Service.buildDay(localDate: change.local_date, day: change.after)
+                }
+            } else {
+                r = try await RunPlanV2Service.buildDay(localDate: change.local_date, day: change.after)
+            }
             var text = r.day.map(AppleCoachPrompt.line) ?? "Built."
             if !r.violations.isEmpty { text += "\nHard rule problems: " + r.violations.compactMap(\.message).joined(separator: "; ") }
             if !r.deviations.isEmpty { text += "\nConvention deviations: " + r.deviations.compactMap(\.message).joined(separator: "; ") }
@@ -659,6 +847,8 @@ struct BuildDayTool: Tool {
 @available(iOS 26.0, *)
 struct ValidateTool: Tool {
     let recorder: AppleCoachCallRecorder
+    /// Set during setup: validate against the preview (`/draft/validate`).
+    var draft: RunPlanV2CreateRequest? = nil
     let name = "validate_changes"
     let description = "Dry-run a set of day changes against the safety rules before proposing them."
 
@@ -670,7 +860,17 @@ struct ValidateTool: Tool {
 
     func call(arguments: Arguments) async throws -> String {
         do {
-            let r = try await RunPlanV2Service.validate(arguments.changes.map(\.change))
+            let changes = arguments.changes.map(\.change)
+            let r: RunPlanV2ValidateResult
+            if let draft {
+                do {
+                    r = try await RunPlanV2Service.draftValidate(request: draft, changes: changes)
+                } catch where RunPlanV2Service.isMissingEndpoint(error) {
+                    r = try await RunPlanV2Service.validate(changes)
+                }
+            } else {
+                r = try await RunPlanV2Service.validate(changes)
+            }
             var text = (r.ok ?? false) ? "OK." : "Not OK."
             if let t = r.checks?.text { text += " \(t)" }
             if !r.violations.isEmpty { text += "\nHard rule problems: " + r.violations.compactMap(\.message).joined(separator: "; ") }
@@ -782,7 +982,11 @@ struct AppleCoachEngine {
         }
         #endif
         guard AppleCoach.onDeviceAvailable else { return nil }
-        let s = LanguageModelSession(model: SystemLanguageModel.default, tools: tools, instructions: instructions)
+        // The full rules digest doesn't fit the on-device window with tools
+        // and a reply: it gets the compact one.
+        let compact = instructions.replacingOccurrences(of: AppleCoachPrompt.rulesDigest,
+                                                        with: AppleCoachPrompt.rulesDigestCompact)
+        let s = LanguageModelSession(model: SystemLanguageModel.default, tools: tools, instructions: compact)
         return Model(session: s, name: "apple-on-device", wide: false)
     }
 
@@ -806,6 +1010,12 @@ struct AppleCoachEngine {
             if let r = response as? LanguageModelSession.Response<String> {
                 return (r.usage.input.totalTokenCount, r.usage.output.totalTokenCount)
             }
+            if let r = response as? LanguageModelSession.Response<PlanWeekDecision> {
+                return (r.usage.input.totalTokenCount, r.usage.output.totalTokenCount)
+            }
+            if let r = response as? LanguageModelSession.Response<CheckinDecision> {
+                return (r.usage.input.totalTokenCount, r.usage.output.totalTokenCount)
+            }
         }
         #endif
         return (nil, nil)
@@ -815,9 +1025,14 @@ struct AppleCoachEngine {
                                trigger: RunPlanV2AICallTrigger, model: String, input: String) async {
         let quota = isQuotaError(error)
         if quota { AppleCoach.shared.noteDailyLimitHit() }
+        let cls = quota ? "daily_limit" : AppleCoachPrompt.failureClass(error)
         await recorder.upload(kind: kind, trigger: trigger, model: model, input: input, output: "",
-                              error: quota ? "daily_limit" : String(describing: error).prefix(500).description,
+                              error: quota ? "daily_limit" : "[\(cls)] " + String(describing: error).prefix(480),
                               dailyLimitHit: quota, proposalIds: [])
+        // A plan review that failed used to be silent: say so, once a day.
+        if !quota, cls != "cancelled", kind == .adjust || kind == .weeklyReview {
+            AppleCoach.shared.noteReviewFailedToday()
+        }
     }
 
     // MARK: Adjust / weekly review
@@ -838,7 +1053,9 @@ struct AppleCoachEngine {
                 ? "A run just synced. Look at how it went against the plan and decide whether the coming days need a change. Write a note for the next run."
                 : "Look at the plan as it stands this morning (missed runs, fatigue, how the runner is doing) and decide whether the coming days need a change."
         }
-        let prompt = AppleCoachPrompt.context(ctx, wide: m.wide) + "\n\n" + ask
+        let context = AppleCoachPrompt.context(ctx, wide: m.wide)
+        let room = promptBudget(wide: m.wide, toolCount: tools.count) - AppleCoachPrompt.tokens(ask) - 2
+        let prompt = AppleCoachPrompt.trimmed(context, budget: room) + "\n\n" + ask
         do {
             var response = try await m.session.respond(to: prompt, generating: CoachDecision.self)
             var decision = response.content
@@ -910,7 +1127,8 @@ struct AppleCoachEngine {
         guard let m = session(.small, tools: tools, instructions: AppleCoachPrompt.instructions) else { return (nil, nil) }
         var lines = ["Today: \(AppleCoachPrompt.line(today))"]
         if let limit = (try? await RunPlanV2Service.coachContext(daysBack: 3, daysAhead: 3))?.0 {
-            lines.append(AppleCoachPrompt.context(limit, wide: false))
+            let room = promptBudget(wide: m.wide, toolCount: tools.count) - 400
+            lines.append(AppleCoachPrompt.trimmed(AppleCoachPrompt.context(limit, wide: false), budget: room))
         }
         var checkin = "Before-the-run check-in:"
         if let t = c.time_available_min { checkin += " time available \(t >= 240 ? "60+" : String(t)) min;" }
@@ -967,7 +1185,10 @@ struct AppleCoachEngine {
         guard let m = session(.big, tools: tools, instructions: AppleCoachPrompt.instructions
                               + "\nAnswer questions about the plan in two or three short sentences.") else { return nil }
         var prompt = ""
-        if let ctx = (try? await RunPlanV2Service.coachContext())?.0 { prompt = AppleCoachPrompt.context(ctx, wide: m.wide) + "\n\n" }
+        if let ctx = (try? await RunPlanV2Service.coachContext())?.0 {
+            let room = promptBudget(wide: m.wide, toolCount: tools.count) - 400
+            prompt = AppleCoachPrompt.trimmed(AppleCoachPrompt.context(ctx, wide: m.wide), budget: room) + "\n\n"
+        }
         let recent = history.suffix(8).map { "\($0.role == .user ? "Runner" : "Flamey"): \($0.text)" }.joined(separator: "\n")
         if !recent.isEmpty { prompt += "Conversation so far:\n\(recent)\n\n" }
         prompt += "Runner: \(message.prefix(1000))"
@@ -988,58 +1209,203 @@ struct AppleCoachEngine {
 
     // MARK: Plan build (setup)
 
+    /// Total context of the on-device model (prompt + instructions + tool
+    /// schemas + reply), tokens. The cloud model's is far larger.
+    private static let onDeviceContext = 4096
+    private static let cloudPromptBudget = 20_000
+
+    /// Prompt tokens a session may spend: the model's context minus the
+    /// instructions, the tool schemas (about 350 tokens each) and room for
+    /// the reply (a week of changes and notes, about 700).
+    private func promptBudget(wide: Bool, toolCount: Int) -> Int {
+        if wide { return Self.cloudPromptBudget }
+        let fixed = AppleCoachPrompt.tokens(AppleCoachPrompt.onDeviceInstructions) + toolCount * 350 + 700
+        return max(600, Self.onDeviceContext - fixed)
+    }
+
+    /// The setup plan build (W-23): one fresh session per week (a session's
+    /// transcript grows with every turn, which is what overflowed the
+    /// on-device window on Nov 26), a prompt sized to the model, one compact
+    /// retry on a context overflow, then one fix-up pass for anything the
+    /// server's validator rejects. Nil = keep the formula draft; when that is
+    /// because the AI failed (not because it chose no changes) the runner is
+    /// told, and the call log says why.
     func buildPlan(request: RunPlanV2CreateRequest, preview: RunPlanV2PlanWithDays,
                    profile: RunPlanV2FitnessProfile?) async -> [RunPlanV2InitialDay]? {
         let recorder = AppleCoachCallRecorder()
-        let tools: [any Tool] = [BuildDayTool(recorder: recorder), ValidateTool(recorder: recorder),
-                                 EstimateTool(recorder: recorder)]
-        guard let m = session(.big, tools: tools, instructions: AppleCoachPrompt.instructions) else { return nil }
         var ctx = RunPlanV2CoachContext()
         ctx.today = request.today
         ctx.plan = preview.plan
         ctx.fitness_profile = profile
-        let base = AppleCoachPrompt.context(ctx, wide: m.wide)
         let days = preview.days.sorted { ($0.local_date ?? "") < ($1.local_date ?? "") }
         let weeks = [Array(days.prefix(7)), Array(days.dropFirst(7).prefix(7))].filter { !$0.isEmpty }
         var initial: [String: RunPlanV2DaySpec] = [:]
         var notes: [RunPlanV2NoteItem] = []
-        var transcript = ""
-        // Step 1 sees the outline; each step then shapes one week.
-        let outline = "Draft plan from the app's formula (first 4 weeks):\n"
-            + days.prefix(28).map(AppleCoachPrompt.line).joined(separator: "\n")
-        var input = base + "\n\n" + outline
-        do {
-            for (i, week) in weeks.enumerated() {
-                let ask = (i == 0 ? input + "\n\n" : "")
-                    + "Shape week \(i + 1) (\(week.first?.local_date ?? "") to \(week.last?.local_date ?? "")) for this runner. "
-                    + "Change a day only when the runner's goals, notes or fitness call for it; check numbers with build_day. "
-                    + "Write a short note for each run day."
-                let response = try await m.session.respond(to: ask, generating: PlanWeekDecision.self)
-                transcript += "\nweek \(i + 1): \(response.content.changes.count) changes"
-                for c in response.content.changes { initial[c.local_date] = c.change.after }
-                for n in response.content.notes where !n.note.isEmpty {
-                    notes.append(RunPlanV2NoteItem(local_date: n.local_date, note: String(n.note.prefix(600))))
+        var transcript: [String] = []
+        var modelName = "none"
+        var inputs: [String] = []
+
+        // On-device there's no room for tool schemas and their replies: the
+        // code validates the result instead (below).
+        let wide = session(.big, tools: [], instructions: AppleCoachPrompt.instructions)?.wide ?? false
+        let tools: [any Tool] = wide
+            ? [BuildDayTool(recorder: recorder, draft: request), ValidateTool(recorder: recorder, draft: request),
+               EstimateTool(recorder: recorder)]
+            : []
+        let budget = promptBudget(wide: wide, toolCount: tools.count)
+
+        /// The prompt for one week. `compact` = the smallest one.
+        func prompt(_ i: Int, _ week: [RunPlanV2Day], compact: Bool, fix: String?) -> String {
+            let weekLines = "Draft week \(i + 1) from the app's formula:\n"
+                + week.map(AppleCoachPrompt.line).joined(separator: "\n")
+            let from = week.first?.local_date ?? ""
+            let to = week.last?.local_date ?? ""
+            let check: String = wide ? "; check numbers with build_day and validate_changes. " : ". "
+            var ask: String
+            if let fix {
+                ask = fix
+            } else {
+                ask = "Shape week \(i + 1) (\(from) to \(to)) for this runner. "
+                ask += "Change a day only when the runner's level, goals, notes or fitness call for it" + check
+                ask += "Write a short note for each run day."
+            }
+            if !transcript.isEmpty, fix == nil { ask = "Earlier: " + transcript.joined(separator: "; ") + ".\n" + ask }
+            var optional: [String] = []
+            let full = AppleCoachPrompt.context(ctx, wide: wide)
+            if compact {
+                optional.append(full.components(separatedBy: "\n").prefix(4).joined(separator: "\n"))
+            } else {
+                optional.append(full)
+                if wide, i == 0 {
+                    optional.append("Outline of weeks 3-4 (for context, not to change now):\n"
+                                    + days.dropFirst(14).prefix(14).map(AppleCoachPrompt.line).joined(separator: "\n"))
                 }
             }
-        } catch {
-            await handleFailure(error, recorder: recorder, kind: .planBuild, trigger: .setup, model: m.name, input: input)
-            return nil
+            return AppleCoachPrompt.fit(required: [weekLines, ask], optional: optional,
+                                        budget: compact ? budget / 2 : budget)
         }
-        input += transcript
-        // Every draft day the model kept is sent as-is, so the first two weeks are complete.
+
+        /// One week in a FRESH session; nil when no model is usable.
+        func shape(_ i: Int, _ week: [RunPlanV2Day], compact: Bool, fix: String? = nil) async throws -> PlanWeekDecision? {
+            guard let m = session(.big, tools: tools, instructions: AppleCoachPrompt.instructions) else { return nil }
+            modelName = m.name
+            let text = prompt(i, week, compact: compact, fix: fix)
+            inputs.append(text)
+            let response = try await m.session.respond(to: text, generating: PlanWeekDecision.self)
+            return response.content
+        }
+
+        func absorb(_ d: PlanWeekDecision, week: [RunPlanV2Day], index i: Int) {
+            let dates = Set(week.compactMap(\.local_date))
+            var changed = 0
+            for c in d.changes where dates.contains(c.local_date) {
+                initial[c.local_date] = c.change.after
+                changed += 1
+            }
+            for n in d.notes where !n.note.isEmpty && dates.contains(n.local_date) {
+                notes.removeAll { $0.local_date == n.local_date }
+                notes.append(RunPlanV2NoteItem(local_date: n.local_date, note: String(n.note.prefix(600))))
+            }
+            transcript.append("week \(i + 1): \(changed) changes")
+        }
+
+        // Shape each week; a context overflow gets one compact retry.
+        for (i, week) in weeks.enumerated() {
+            do {
+                guard let d = try await shape(i, week, compact: false) else {
+                    return await buildFallback(recorder, model: modelName, inputs: inputs, reason: "no_model")
+                }
+                absorb(d, week: week, index: i)
+            } catch {
+                if isQuotaError(error) { AppleCoach.shared.noteDailyLimitHit() }
+                let cls = isQuotaError(error) ? "daily_limit" : AppleCoachPrompt.failureClass(error)
+                guard cls == "context_overflow" else {
+                    return await buildFallback(recorder, model: modelName, inputs: inputs,
+                                               reason: "\(cls): \(String(describing: error).prefix(300))")
+                }
+                do {
+                    if let d = try await shape(i, week, compact: true) { absorb(d, week: week, index: i) }
+                } catch {
+                    return await buildFallback(recorder, model: modelName, inputs: inputs,
+                                               reason: "context_overflow_after_compact_retry")
+                }
+            }
+        }
+
+        // The server's checks, once, with one fix-up turn for what fails.
+        var fixNote = ""
+        if !initial.isEmpty, let problems = await rejected(initial, request: request) {
+            fixNote = "validator: " + String(problems.text.prefix(300))
+            for (i, week) in weeks.enumerated() {
+                let dates = Set(week.compactMap(\.local_date))
+                guard !problems.dates.isDisjoint(with: dates) else { continue }
+                let ask = "The app rejected these changes: \(problems.text.prefix(600)). "
+                    + "Re-shape week \(i + 1) (\(week.first?.local_date ?? "") to \(week.last?.local_date ?? "")) inside the limits, "
+                    + "or keep the draft days. Write a short note for each run day."
+                for d in dates { initial[d] = nil }
+                if let d = try? await shape(i, week, compact: false, fix: ask) { absorb(d, week: week, index: i) }
+            }
+            // Whatever still fails goes back to the formula's day.
+            if !initial.isEmpty, let still = await rejected(initial, request: request) {
+                for d in still.dates { initial[d] = nil }
+                fixNote += " | dropped after fix-up: " + still.dates.sorted().joined(separator: ",")
+            }
+        }
+
         let covered = weeks.flatMap { $0 }
         let result = covered.compactMap { d -> RunPlanV2InitialDay? in
             guard let key = d.local_date else { return nil }
             return RunPlanV2InitialDay(local_date: key, day: initial[key] ?? RunPlanV2DaySpec(day: d))
         }
         AppleCoachEngine.pendingSetupNotes = notes
-        await recorder.upload(kind: .planBuild, trigger: .setup, model: m.name, input: input,
-                              output: result.map { "\($0.local_date) \($0.day.kind) \($0.day.distance_mi ?? 0)" }.joined(separator: "\n"),
-                              error: nil, dailyLimitHit: false, proposalIds: [])
+        var summary = "model=\(modelName) sessions=\(inputs.count) " + transcript.joined(separator: "; ")
+        if !fixNote.isEmpty { summary += "\n" + fixNote }
+        let dayLines: [String] = result.map { "\($0.local_date) \($0.day.kind) \($0.day.distance_mi ?? 0)" }
+        summary += "\n" + dayLines.joined(separator: "\n")
+        await recorder.upload(kind: .planBuild, trigger: .setup, model: modelName,
+                              input: inputs.joined(separator: "\n\n=== next session ===\n\n"),
+                              output: summary, error: fixNote.isEmpty ? nil : fixNote,
+                              dailyLimitHit: false, proposalIds: [])
         // Notes alone still go in (flushed once the plan exists); with no day
         // changes the formula draft is sent as-is.
         if initial.isEmpty && notes.isEmpty { return nil }
         return result
+    }
+
+    /// The draft validator's verdict on the AI's days: nil = all fine (or
+    /// the server can't check a draft yet), else the failing dates and why.
+    private func rejected(_ initial: [String: RunPlanV2DaySpec],
+                          request: RunPlanV2CreateRequest) async -> (dates: Set<String>, text: String)? {
+        let changes = initial.sorted { $0.key < $1.key }.map { RunPlanV2DayChange(local_date: $0.key, after: $0.value) }
+        guard let r = try? await RunPlanV2Service.draftValidate(request: request, changes: changes) else { return nil }
+        var dated: [String] = []
+        var texts: [String] = []
+        var undated = false
+        for v in r.violations {
+            texts.append(v.message ?? v.rule ?? "hard rule")
+            if let d = v.local_date { dated.append(d) } else { undated = true }
+        }
+        for v in r.deviations {
+            texts.append(v.message ?? v.rule ?? "convention")
+            if let d = v.local_date { dated.append(d) } else { undated = true }
+        }
+        guard !texts.isEmpty || r.ok == false else { return nil }
+        var dates = Set(dated)
+        // A problem naming no date is about the set as a whole: all of it.
+        if dates.isEmpty || undated { dates.formUnion(initial.keys) }
+        return (dates, texts.joined(separator: "; "))
+    }
+
+    /// The AI couldn't shape the plan: log why, tell the runner, keep the
+    /// formula draft.
+    private func buildFallback(_ recorder: AppleCoachCallRecorder, model: String, inputs: [String],
+                               reason: String) async -> [RunPlanV2InitialDay]? {
+        AppleCoachEngine.pendingSetupNotes = []
+        await recorder.upload(kind: .planBuild, trigger: .setup, model: model,
+                              input: inputs.joined(separator: "\n\n=== next session ===\n\n"),
+                              output: "", error: "fallback: \(reason)", dailyLimitHit: false, proposalIds: [])
+        AppleCoach.shared.noteBuildFallback()
+        return nil
     }
 
     /// Notes written during the plan build, saved once the plan exists.
