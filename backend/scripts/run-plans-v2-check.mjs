@@ -352,6 +352,21 @@ const g = (d, delta, hrd = -2) => ({ local_date: d, kind: "intervals", score: 90
 const pwk = new Map([[E.addDays(D0, 3), mk({ kind: "intervals", reps: 5, rep_mi: 0.5 })], [E.addDays(D0, 4), mk({ kind: "easy", distance_mi: 3 })], [E.addDays(D0, 6), mk({ kind: "tempo", distance_mi: 4 })]]);
 const up = E.paceUpdateProposal(actx({ days: pwk, grades: [g("2026-11-10", -0.04), g("2026-11-14", -0.035), g("2026-11-18", -0.045)] }));
 check("3 sessions 3–5% fast at ≤ HR → faster paces (step 4%) on HARD days only, no plan-wide factor", [up?.kind, up?.changes.map((c) => c.after.spec.pace_factor), up?.changes.every((c) => c.after.is_hard), up?.plan_patch ?? null], ["pace_update", [0.96, 0.96], true, null]);
+{
+  // Current fitness over a best-ever effort (Nov 29 2026): age decay, a heart-rate cap from recent tempo work, and estimates from the nearest distance.
+  const be = [{ distance: "mile", seconds: 409, date: "2026-04-29", all_out: true }, { distance: "5k", seconds: 1560, date: "2026-08-30", all_out: true }, { distance: "10k", seconds: 4105, date: "2026-08-02" }];
+  const fresh = E.resolveVdot({ best_efforts: be }).vdot;
+  const aged = E.resolveVdot({ best_efforts: be, as_of: "2026-11-29" }).vdot;
+  check("a 3-month-old 5K counts for less than a fresh one", aged < fresh && aged > fresh - 2, true);
+  const capped = { best_efforts: be, as_of: "2026-11-29", threshold_evidence_pace_s: 572 };
+  const cv = E.resolveVdot(capped).vdot;
+  const pc = E.pacesFor(cv, "best_effort", 1, E.speedVdots(capped, cv));
+  check("tempo pace is capped at 5% faster than the pace held at the zone-4 floor lately (9:32 → ~9:03)", Math.abs(pc.threshold_s - 572 * 0.95) <= 3, true);
+  check("…and intervals stay near it (not the old best's 7:31)", pc.interval_s >= 480, true);
+  check("no evidence → no cap", E.thresholdCapVdot({ best_efforts: be }), null);
+  const half = E.goalEstimate({ type: "distance_time", distance: "half", target_s: 9000, role: "primary" }, 0, { vdot: cv, profile: capped, today: "2026-11-29", easy_pace_s: 834 });
+  check("a half is estimated from the 10K, not the 5K (well over 2:20, not 1:59)", half.now_s > 8400, true);
+}
 check("distance confidence: treadmill high, GPS/Watch medium, phone-only low, unknown medium", ["treadmill", "gps", "watch_motion", "phone_motion", undefined].map(E.distanceConfidence), ["high", "medium", "medium", "low", "medium"]);
 check("…only 2 fast sessions → nothing", E.paceUpdateProposal(actx({ grades: [g("2026-11-14", -0.04), g("2026-11-18", -0.04)] })), null);
 check("…fast but HR higher → nothing", E.paceUpdateProposal(actx({ grades: [g("2026-11-10", -0.04, 5), g("2026-11-14", -0.04, 5), g("2026-11-18", -0.04, 5)] })), null);

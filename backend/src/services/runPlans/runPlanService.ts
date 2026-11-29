@@ -220,7 +220,40 @@ export async function getProfile(userId: string): Promise<{ profile: FitnessProf
     `SELECT profile, updated_at FROM run_fitness_profiles WHERE user_id = $1`,
     [userId],
   );
-  return rows[0] ? { profile: rows[0].profile, updated_at: rows[0].updated_at } : { profile: null, updated_at: null };
+  if (!rows[0]) return { profile: null, updated_at: null };
+  const asOf = new Date().toISOString().slice(0, 10);
+  const evidence = await thresholdEvidencePace(userId, asOf).catch((e) => (console.error("[runPlans] threshold evidence:", e), null));
+  return { profile: { ...rows[0].profile, as_of: asOf, threshold_evidence_pace_s: evidence }, updated_at: rows[0].updated_at };
+}
+
+/**
+ * The fastest pace the runner actually held, in the last 42 days on ANY of
+ * their plans, on a zone-4 block (tempo/threshold work, `hr_low` ≥ 160) with
+ * an average heart rate within 3 bpm of that block's floor or above it: what
+ * a threshold pace really costs them now. Null without such a block.
+ */
+async function thresholdEvidencePace(userId: string, asOf: string): Promise<number | null> {
+  const rows = await db.query<{ inputs: any; day: any }>(
+    `SELECT g.inputs, d.day
+       FROM run_plan_grades g
+       JOIN run_plan_days d ON d.plan_id = g.plan_id AND d.local_date = g.local_date
+      WHERE g.user_id = $1 AND g.local_date >= ($2::date - 42) AND g.local_date <= $2::date
+        AND d.day->>'kind' IN ('tempo', 'intervals', 'race')`,
+    [userId, asOf],
+  );
+  let best: number | null = null;
+  for (const r of rows) {
+    const segs = Array.isArray(r.day?.segments) ? r.day.segments : [];
+    for (const st of Array.isArray(r.inputs?.segments) ? r.inputs.segments : []) {
+      const seg = segs[st?.index];
+      const pace = Number(st?.avg_pace_s), hr = Number(st?.avg_hr), floor = Number(seg?.hr_low);
+      if (!seg || seg.kind !== "work" || !(floor >= 160) || !(pace > 240 && pace < 1500) || !(hr >= floor - 3)) continue;
+      // Long enough to mean something: 5+ minutes of the block.
+      if (!(Number(st?.scored_s ?? 0) >= 300 || Number(seg?.distance_mi ?? 0) * pace >= 300)) continue;
+      if (best == null || pace < best) best = pace;
+    }
+  }
+  return best;
 }
 
 export async function putProfile(userId: string, raw: unknown, today: string): Promise<{ profile: FitnessProfile; updated_at: string; proposals: ServedProposal[] }> {

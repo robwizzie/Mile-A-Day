@@ -182,6 +182,14 @@ export interface BestEffort {
 export const EXPERIENCES = ["new", "novice", "intermediate", "experienced"] as const;
 export type Experience = (typeof EXPERIENCES)[number];
 export interface FitnessProfile {
+  /**
+   * Server-attached (getProfile, never from the phone): the fastest pace
+   * actually held on a recent tempo/threshold block with heart rate at or
+   * near the zone-4 floor (last 42 days), and the day it's judged from.
+   * Current fitness beats a best-ever effort (Nov 29 2026, audit follow-up).
+   */
+  threshold_evidence_pace_s?: number | null;
+  as_of?: string | null;
   computed_at?: string | null;
   runs_analyzed?: number | null;
   weekly_miles_4w?: number | null;
@@ -380,9 +388,65 @@ const SPEED_EFFORT_MAX_MI = 2.5;
  * Vertosick 2016). Short efforts set the speed paces instead (`speedVdots`).
  */
 export function resolveVdot(p: FitnessProfile | null): { vdot: number; source: Paces["source"] } {
+  const r = resolveVdotRaw(p);
+  const cap = thresholdCapVdot(p);
+  return cap != null && cap < r.vdot ? { vdot: round1(cap), source: r.source } : r;
+}
+
+/**
+ * How much an effort still says about fitness today: full value for 6 weeks,
+ * then 0.15 VDOT a week (about 1% of race pace a month, Daniels' detraining
+ * guidance; Mujika & Padilla 2000), at most 5 points. David's Aug 30 26:00 5K
+ * counted at full value three months later (Nov 29 2026).
+ */
+function decayedVdot(e: BestEffort, asOf: string | null | undefined): number | null {
+  const v = effortVdot(e);
+  if (v == null || !asOf || !e.date) return v;
+  const weeks = dayDiff(e.date, asOf) / 7;
+  return v - Math.min(5, Math.max(0, weeks - 6) * 0.15);
+}
+
+/**
+ * The VDOT whose threshold pace is 5% faster than the pace the runner
+ * actually held at the zone-4 floor lately: the plan's tempo may ask a little
+ * more than that, never a lot more (a best-ever 5K gave him 8:27/mi tempos
+ * when 9:30 already put his heart rate at 166). Null without evidence.
+ */
+export function thresholdCapVdot(p: FitnessProfile | null): number | null {
+  const obs = p?.threshold_evidence_pace_s;
+  if (!obs || obs < 240 || obs > 1500) return null;
+  const target = obs * 0.95;
+  let lo = 15, hi = 85;
+  for (let i = 0; i < 50; i++) {
+    const m = (lo + hi) / 2;
+    if (paceAt(m, 0.926) > target) lo = m;
+    else hi = m;
+  }
+  return (lo + hi) / 2;
+}
+
+/**
+ * The VDOT to estimate a race of `distanceMi` from: the effort closest to that
+ * distance (a 10K says more about a half than a 5K does: Riegel; Vickers &
+ * Vertosick 2016), never above the plan's VDOT. Falls back to `vdot`.
+ */
+export function estimateVdotFor(p: FitnessProfile | null, distanceMi: number, vdot: number): number {
+  const efforts = (p?.best_efforts ?? []).filter((e) => (effortMi(e) ?? 0) > SPEED_EFFORT_MAX_MI);
+  let best: { v: number; gap: number } | null = null;
+  for (const e of efforts) {
+    const v = decayedVdot(e, p?.as_of);
+    const d = effortMi(e);
+    if (v == null || !d) continue;
+    const gap = Math.abs(Math.log(d / distanceMi));
+    if (!best || gap < best.gap) best = { v, gap };
+  }
+  return best ? Math.min(vdot, best.v) : vdot;
+}
+
+function resolveVdotRaw(p: FitnessProfile | null): { vdot: number; source: Paces["source"] } {
   const efforts = p?.best_efforts ?? [];
-  const long = efforts.filter((e) => (effortMi(e) ?? 0) > SPEED_EFFORT_MAX_MI).map(effortVdot).filter((x): x is number => x != null);
-  if (long.length) return { vdot: Math.max(...long), source: "best_effort" };
+  const long = efforts.filter((e) => (effortMi(e) ?? 0) > SPEED_EFFORT_MAX_MI).map((e) => decayedVdot(e, p?.as_of)).filter((x): x is number => x != null);
+  if (long.length) return { vdot: round1(Math.max(...long)), source: "best_effort" };
   const short = efforts.filter((e) => (effortMi(e) ?? 99) <= SPEED_EFFORT_MAX_MI).map(effortVdot).filter((x): x is number => x != null);
   // Only short efforts: the phone's VDOT, but never above what a short effort
   // implies for 5K+ (about 3 points lower, Daniels' tables for a speed-type runner).
@@ -417,9 +481,13 @@ export function resolveVdot(p: FitnessProfile | null): { vdot: number; source: P
  * the endurance VDOT, both equal it (unchanged behaviour).
  */
 export function speedVdots(p: FitnessProfile | null, endurance: number): { i: number; r: number } {
-  const short = (p?.best_efforts ?? []).filter((e) => (effortMi(e) ?? 99) <= SPEED_EFFORT_MAX_MI).map(effortVdot).filter((x): x is number => x != null);
+  const short = (p?.best_efforts ?? []).filter((e) => (effortMi(e) ?? 99) <= SPEED_EFFORT_MAX_MI).map((e) => decayedVdot(e, p?.as_of)).filter((x): x is number => x != null);
   const gap = short.length ? Math.max(0, Math.max(...short) - endurance) : 0;
-  return { i: round1(endurance + Math.min(gap * 0.3, 4)), r: round1(endurance + Math.min(gap * 0.6, 8)) };
+  // When recent heart rate capped the endurance VDOT, the speed paces stay
+  // near it too: intervals at most +1, reps/strides at most +4, so a capped
+  // tempo isn't followed by intervals built on the old best.
+  const capped = thresholdCapVdot(p) != null;
+  return { i: round1(endurance + Math.min(gap * 0.3, capped ? 1 : 4)), r: round1(endurance + Math.min(gap * 0.6, capped ? 4 : 8)) };
 }
 
 export function pacesFor(vdot: number, source: Paces["source"] = "vdot", factor = 1, speed?: { i?: number | null; r?: number | null } | null): Paces {
@@ -2788,9 +2856,12 @@ export function goalEstimate(
     return base;
   }
   const d = goalDistanceMi(g)!;
-  const now = estimateFor(ctx.vdot, d);
+  // Each race from the effort nearest its distance (a half from the 10K).
+  const vEst = estimateVdotFor(ctx.profile, d, ctx.vdot);
+  const now = estimateFor(vEst, d);
   base.now_s = now;
-  const est5k = estimateFor(ctx.vdot, DISTANCE_MI["5k"]);
+  base.vdot_now = round1(vEst);
+  const est5k = estimateFor(vEst, DISTANCE_MI["5k"]);
   const lbl = shortLabel(g);
   base.now_label = g.distance === "5k" ? `5K ${formatDuration(est5k)} now` : `5K ${formatDuration(est5k)} ≈ ${lbl} ${formatDuration(now)}`;
   const vNeed = g.target_s ? round1(vdotFromRace(d, g.target_s)) : null;
@@ -2799,7 +2870,7 @@ export function goalEstimate(
   base.longest_run_mi = longest;
   const need = longRunNeededMi(g);
   base.long_run_needed_mi = need;
-  const sw = speedWeeks(ctx.vdot, vNeed);
+  const sw = speedWeeks(vEst, vNeed);
   const ew = enduranceWeeks(longest, need);
   base.speed_weeks = sw;
   base.endurance_weeks = ew;
@@ -2812,12 +2883,12 @@ export function goalEstimate(
     const step = CHECKPOINT_STEP_S[g.distance!];
     const seen = new Set<number>();
     for (let k = 1; k <= n; k++) {
-      const v = ctx.vdot + ((vNeed - ctx.vdot) * k) / (n + 1);
+      const v = vEst + ((vNeed - vEst) * k) / (n + 1);
       const t = Math.ceil(raceTimeFor(v, d) / step) * step;
       if (t >= now || t <= g.target_s! || seen.has(t)) continue;
       seen.add(t);
       const cv = vdotFromRace(d, t - 1);
-      const eta = Math.ceil((cv - ctx.vdot) * ((WEEKS_PER_VDOT[0] + WEEKS_PER_VDOT[1]) / 2));
+      const eta = Math.ceil((cv - vEst) * ((WEEKS_PER_VDOT[0] + WEEKS_PER_VDOT[1]) / 2));
       base.checkpoints.push({ label: `sub-${formatDuration(t).replace(/:00$/, "")} ${DISTANCE_LABEL[g.distance!] === "half marathon" ? "half" : DISTANCE_LABEL[g.distance!]}`, target_s: t, eta_week: eta, eta_date: addDays(ctx.today, eta * 7) });
     }
   }
