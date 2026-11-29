@@ -4837,8 +4837,9 @@ export const runPlanGrades = pgTable(
     workoutId: varchar("workout_id", { length: 255 }),
     score: smallint().notNull(),
     completion: smallint().notNull(),
-    onTarget: smallint("on_target").notNull(),
-    consistency: smallint().notNull(),
+    // Nullable (Nov 29 2026): no evidence for a part = null, never a free 100.
+    onTarget: smallint("on_target"),
+    consistency: smallint(),
     source: text().notNull(),
     summary: text(),
     summarySource: text("summary_source").default("template").notNull(),
@@ -4915,6 +4916,42 @@ export const runEffortRatings = pgTable(
     check("run_effort_ratings_raw_guess_check", sql`raw_guess BETWEEN 1 AND 10`),
     check("run_effort_ratings_guess_check", sql`guess BETWEEN 1 AND 10`),
     check("run_effort_ratings_user_rating_check", sql`user_rating IS NULL OR user_rating BETWEEN 1 AND 10`),
+  ],
+).enableRLS();
+
+/**
+ * A plan run's 15 s series (HR, speed, incline, cadence, targets, coach cues) and what the phone
+ * derived from it (contract v3 §2), one row per plan day. Kept server-side so the coach can be
+ * re-analysed; the derived block also rides the grade's inputs. Health-derived; cascades with the
+ * plan and the user.
+ */
+export const runPlanRunSeries = pgTable(
+  "run_plan_run_series",
+  {
+    planId: uuid("plan_id").notNull(),
+    userId: text("user_id").notNull(),
+    localDate: date("local_date", { mode: "string" }).notNull(),
+    workoutId: varchar("workout_id", { length: 255 }),
+    prescriptionVersion: integer("prescription_version"),
+    series: jsonb(),
+    derived: jsonb(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.planId, table.localDate], name: "run_plan_run_series_pkey" }),
+    index("idx_run_plan_run_series_user_date").on(table.userId, table.localDate),
+    foreignKey({
+      columns: [table.planId],
+      foreignColumns: [runPlans.planId],
+      name: "run_plan_run_series_plan_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.userId],
+      name: "run_plan_run_series_user_id_fkey",
+    }).onDelete("cascade"),
   ],
 ).enableRLS();
 

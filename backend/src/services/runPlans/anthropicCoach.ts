@@ -227,7 +227,8 @@ export async function runAnthropicCoach(userId: string, input: AnthropicRunInput
     post_run: "The runner just finished a run. Write the grade summary for it (write_notes) and propose changes for the coming days only if needed.",
     notes: "Write Flamey's notes for the next 7 days (write_notes).",
   }[input.kind];
-  const userText = `${task}\n\nRunner context (JSON):\n${JSON.stringify(ctxNoRules)}${checkin ? `\n\nCheck-in:\n${JSON.stringify(checkin)}` : ""}${input.message ? `\n\nRunner's message:\n${input.message.slice(0, 2000)}` : ""}`;
+  const evidence = "recent_runs carries what each run showed: decoupling_pct (speed/HR drift first vs second half; < 5% solid, > 10% the distance is still a stretch), z2_speed_settled_mps (the speed the runner holds zone 2 at once warmed up), stride_delta and hr_low_delta (< 0 = the dose was easier than meant), rpe vs target_rpe. Base every proposal on these numbers and name them in the reason.";
+  const userText = `${task}\n${evidence}\n\nRunner context (JSON):\n${JSON.stringify(ctxNoRules)}${checkin ? `\n\nCheck-in:\n${JSON.stringify(checkin)}` : ""}${input.message ? `\n\nRunner's message:\n${input.message.slice(0, 2000)}` : ""}`;
   const messages: Anthropic.MessageParam[] = [{ role: "user", content: userText }];
   const proposals: ServedProposal[] = [];
   const notes = { n: 0 };
