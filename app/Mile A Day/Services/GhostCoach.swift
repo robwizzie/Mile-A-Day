@@ -209,7 +209,9 @@ final class GhostCoach: NSObject, ObservableObject, AVSpeechSynthesizerDelegate 
         targetDistance: Double = 1.0
     ) {
         refreshCallState()
-        guard Self.isEnabled else { return }
+        // Started muted or not, the coach runs: muting only stops the VOICE
+        // (`say`), so it can be turned back on mid-workout and pick up where
+        // the workout is, with every line on screen meanwhile.
         self.ghostName = ghostName
         self.targetDistance = max(targetDistance, 0.1)
         isActive = true
@@ -333,7 +335,9 @@ final class GhostCoach: NSObject, ObservableObject, AVSpeechSynthesizerDelegate 
     /// Ordered by what a runner most wants to hear, and every branch that
     /// speaks RETURNS: two lines in one breath is how a coach gets muted.
     func update(_ sample: Sample) {
-        guard Self.isEnabled, isActive else { return }
+        // Not gated on the mute: the markers must keep moving while it's
+        // off, or unmuting would announce a split from a mile ago.
+        guard isActive else { return }
 
         // The target is LATCHED at `start()` and never re-read from the tick.
         // The tracker is a fullScreenCover whose @State dies every time the
@@ -623,7 +627,7 @@ final class GhostCoach: NSObject, ObservableObject, AVSpeechSynthesizerDelegate 
     /// for as long as the workout runs, which is what makes a goal pace set
     /// over one mile still useful on mile four.
     func finish(won: Bool, marginSeconds: TimeInterval) {
-        guard Self.isEnabled, isRacing else { return }
+        guard isRacing else { return }
         isRacing = false
         wasAhead = nil
         guard won else { return }
@@ -758,7 +762,6 @@ final class GhostCoach: NSObject, ObservableObject, AVSpeechSynthesizerDelegate 
 
     @discardableResult
     private func say(_ line: String, urgency: Urgency = .normal, force: Bool = false) -> Bool {
-        guard Self.isEnabled else { return false }
         if !force, Date().timeIntervalSince(lastSpokeAt) < urgency.floor {
             return false
         }

@@ -1771,10 +1771,10 @@ struct WorkoutTrackingView: View {
             // (splits, interval, halfway), and this echo is the whole
             // accessibility story for it — volume down, speech unavailable, or
             // a locked screen before the `audio` background mode kicks in.
-            if let line = coach.lastLine {
-                coachLine(line)
-                    .transition(.opacity)
-            }
+            // Always here, line or not: the voice switch is the one control a
+            // runner reaches for mid-workout, so it never waits for the coach
+            // to speak first.
+            coachLine(coach.lastLine)
         }
         .animation(.spring(response: 0.3), value: locationManager.isAutoPaused)
         .animation(.spring(response: 0.3), value: locationManager.isPaused)
@@ -1801,7 +1801,7 @@ struct WorkoutTrackingView: View {
     /// Muting keeps the TEXT — `GhostCoach.say` publishes the line either way
     /// — so the button never disappears out from under someone who wants it
     /// back, and the coach stays readable with the volume down.
-    private func coachLine(_ line: String) -> some View {
+    private func coachLine(_ line: String?) -> some View {
         HStack(alignment: .center, spacing: 8) {
             Button {
                 MADHaptics.tap()
@@ -1810,28 +1810,40 @@ struct WorkoutTrackingView: View {
                 // just muted.
                 if !coachEnabled { GhostCoach.shared.silenceCurrentLine() }
             } label: {
-                Image(systemName: coachIconName)
-                    .madFont(size: 11, weight: .bold, maxScale: 1.3)
-                    .foregroundColor(coachEnabled ? .white.opacity(0.7) : .orange)
-                    .frame(width: 26, height: 26)
-                    .background(
-                        Circle().fill(
-                            coachEnabled
-                                ? Color.white.opacity(0.10)
-                                : Color.orange.opacity(0.18)
-                        )
+                // Labelled, and big enough to hit mid-stride: "Voice on" /
+                // "Voice off" says what it is AND what state it's in.
+                HStack(spacing: 5) {
+                    Image(systemName: coachIconName)
+                        .madFont(size: 12, weight: .bold, maxScale: 1.15)
+                    Text(coachEnabled ? "Voice on" : "Voice off")
+                        .madFont(size: 12, weight: .heavy, design: .rounded, maxScale: 1.3)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+                .foregroundColor(coachEnabled ? .white.opacity(0.85) : .orange)
+                .padding(.horizontal, 12)
+                .frame(minHeight: 36)
+                .background(
+                    Capsule().fill(
+                        coachEnabled
+                            ? Color.white.opacity(0.12)
+                            : Color.orange.opacity(0.18)
                     )
+                )
+                .contentShape(Capsule())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(coachEnabled ? "Mute voice coach" : "Unmute voice coach")
+            .accessibilityLabel(coachEnabled ? "Voice coach on" : "Voice coach off")
+            .accessibilityHint(coachEnabled ? "Mutes the spoken coach. Its lines still show here." : "Turns the spoken coach back on.")
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(line)
+                Text(line ?? (coachEnabled ? "The coach calls your splits and pace out loud." : "Lines show here while the voice is off."))
                     .madFont(size: 12, weight: .semibold, design: .rounded)
-                    .foregroundColor(.white.opacity(coachEnabled ? 0.75 : 0.5))
+                    .foregroundColor(.white.opacity(line == nil ? 0.5 : (coachEnabled ? 0.75 : 0.55)))
                     .multilineTextAlignment(.leading)
                     .lineLimit(2)
-                    .id(line)
+                    .minimumScaleFactor(0.85)
+                    .id(line ?? "")
                 // A coach that has gone silent mid-walk reads as broken, so
                 // the one time it deliberately does, it says why. (What used
                 // to sit here was "your voice is basic, go download a better

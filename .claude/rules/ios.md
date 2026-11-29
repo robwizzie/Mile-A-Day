@@ -179,7 +179,7 @@ Details: docs/conventions/ios.md § Key Patterns
 - `CalorieLedger` counts workout kcal only, estimates missing energy, dedups per local day; Treats are opt-in; copy equivalence-only (1.4.3); declare alcohol references in the age rating.
 - `GhostCoach` goes silent on calls read from the audio route (`callIsUp`: `.builtInReceiver`/`.bluetoothHFP`), bailing before `activateSession()`; buzz via `AudioServicesPlaySystemSound`; NEVER `import CallKit` in any target (China, Guideline 5).
 - Voices: rank legacy/formant voices DOWN, never filter; `usingBasicVoice` is an offer.
-- One `GhostCoach.enabledKey`; muting still publishes `lastLine`; never `AVSpeechSynthesisVoice(language: Locale.current.identifier)`, rank by `.quality`; goal milestones measure the DAY.
+- One `GhostCoach.enabledKey`; muting silences only the voice (`say` publishes `lastLine` and returns true; `start`/`update`/`finish` never check it, so unmuting mid-workout works); the tracker's labelled "Voice on/off" pill (`coachLine`) is always shown; never `AVSpeechSynthesisVoice(language: Locale.current.identifier)`, rank by `.quality`; goal milestones measure the DAY.
 - Per-walk opt-ins in `@AppStorage` store the session id they're for, never a Bool (`BuddyGhostArming.armedSessionKey`/`isArmed`); consume at hand-off.
 - `PostComposerView.init` resolves buddy context for every door (`buddySessionForWorkout`, `lastFinishedSession` fallback); stashed snaps are `.library`.
 - A recap closed unposted records `BuddyPostOffer` (10 min); any composer not handed a crew asks "Post this with …?" once on open (camera/gate wait for the answer); any publish clears it.
