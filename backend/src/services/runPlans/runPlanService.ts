@@ -1549,8 +1549,6 @@ export async function draftValidate(userId: string, request: unknown, changes: {
   return { ok: v.ok, violations: v.violations, deviations: v.deviations, checks: v.checks, days: built.map((b) => ({ local_date: b.local_date, ...b.after })) };
 }
 
-/** Target RPE per run type (contract v3 §5). */
-export const TARGET_RPE: Record<string, number> = { easy: 3, long: 4, recovery: 2, tempo: 7, intervals: 8, strides: 4, race: 9, calibration: 9 };
 
 /**
  * The week's report (contract v3 §4, audit #38): what was run against the
