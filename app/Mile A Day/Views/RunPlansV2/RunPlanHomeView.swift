@@ -72,6 +72,7 @@ struct RunPlanHomeView: View {
     private func content(_ current: RunPlanV2Current) -> some View {
         let tier = store.coachTier
         header(current.plan, ai: tier.isAI)
+        RunPlanHealthAccessCard()
         if let notice = store.coachNotice {
             coachNotice(notice)
         }

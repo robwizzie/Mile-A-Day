@@ -26,7 +26,20 @@ final class RunFitnessAnalyzer: ObservableObject {
     private var task: Task<RunPlanV2FitnessProfile?, Never>?
     private let cachePrefix = "runPlanV2FitnessProfileV2|"
     private let uploadedPrefix = "runPlanV2FitnessUploadedAt|"
+    /// Legacy (v1) flag: the heart-rate ask was answered. Read for migration.
     static let accessAskedKey = "runPlanV2HRAccessAsked"
+    /// The read-ask version the user answered (0 = never). Each version adds
+    /// types; a user on an older one sees the plan screen's card once
+    /// (`RunPlanHealthAccessCard`) and is never asked silently.
+    static let accessVersionKey = "runPlanHRAccessVersion"
+    /// v1: heart rate, resting HR, HRV, age. v2 (Nov 29 2026): + VO2 max,
+    /// heart-rate recovery, running form metrics, sleep, respiratory rate,
+    /// wrist temperature, workout effort, steps.
+    static let currentAccessVersion = 2
+    /// The card for this version was dismissed ("Not now").
+    static let accessCardDismissedKey = "runPlanHRAccessCardDismissedVersion"
+    /// The answered version, published so the card hides once answered.
+    @Published private(set) var accessVersion: Int = RunFitnessAnalyzer.storedAccessVersion
     /// Recompute at most this often unless a new run invalidates it.
     private let maxAge: TimeInterval = 12 * 3600
     private var invalidated = false
@@ -37,17 +50,59 @@ final class RunFitnessAnalyzer: ObservableObject {
         if let cached = loadCache() { profile = cached }
     }
 
-    /// The extra read types this feature needs (asked on the setup screen only).
+    /// The extra read types this feature needs (asked on a tap only: plan
+    /// setup, or the plan screen's card). Newer types resolve at runtime.
     nonisolated static var extraReadTypes: Set<HKObjectType> {
         var set = Set<HKObjectType>()
-        if let t = HKObjectType.quantityType(forIdentifier: .heartRate) { set.insert(t) }
-        if let t = HKObjectType.quantityType(forIdentifier: .restingHeartRate) { set.insert(t) }
-        if let t = HKObjectType.quantityType(forIdentifier: .heartRateVariabilitySDNN) { set.insert(t) }
+        let quantities: [HKQuantityTypeIdentifier] = [
+            .heartRate, .restingHeartRate, .heartRateVariabilitySDNN,
+            // v2
+            .vo2Max, .respiratoryRate, .stepCount,
+        ]
+        for id in quantities {
+            if let t = HKObjectType.quantityType(forIdentifier: id) { set.insert(t) }
+        }
+        if #available(iOS 16.0, *) {
+            let v16: [HKQuantityTypeIdentifier] = [
+                .heartRateRecoveryOneMinute, .runningSpeed, .runningPower, .runningStrideLength,
+                .runningGroundContactTime, .runningVerticalOscillation, .appleSleepingWristTemperature,
+            ]
+            for id in v16 {
+                if let t = HKObjectType.quantityType(forIdentifier: id) { set.insert(t) }
+            }
+        }
+        if #available(iOS 18.0, *) {
+            let v18: [HKQuantityTypeIdentifier] = [.workoutEffortScore, .estimatedWorkoutEffortScore]
+            for id in v18 {
+                if let t = HKObjectType.quantityType(forIdentifier: id) { set.insert(t) }
+            }
+        }
+        if let t = HKObjectType.categoryType(forIdentifier: .sleepAnalysis) { set.insert(t) }
         if let t = HKObjectType.characteristicType(forIdentifier: .dateOfBirth) { set.insert(t) }
         return set
     }
 
-    var hasAskedForAccess: Bool { UserDefaults.standard.bool(forKey: Self.accessAskedKey) }
+    /// The version on disk; the legacy v1 Bool counts as 1.
+    static var storedAccessVersion: Int {
+        let v = UserDefaults.standard.integer(forKey: accessVersionKey)
+        if v > 0 { return v }
+        return UserDefaults.standard.bool(forKey: accessAskedKey) ? 1 : 0
+    }
+
+    var hasAskedForAccess: Bool { accessVersion >= 1 }
+
+    /// Answered an older ask (not never): the plan screen offers the new
+    /// types once, until answered or dismissed.
+    var needsAccessUpdate: Bool {
+        accessVersion >= 1 && accessVersion < Self.currentAccessVersion
+            && UserDefaults.standard.integer(forKey: Self.accessCardDismissedKey) < Self.currentAccessVersion
+    }
+
+    /// "Not now" on the card: not shown again until the next version.
+    func dismissAccessUpdate() {
+        UserDefaults.standard.set(Self.currentAccessVersion, forKey: Self.accessCardDismissedKey)
+        objectWillChange.send()
+    }
 
     /// Asks for heart rate / resting HR / HRV / age. User-initiated only
     /// (plan setup). HealthKit never says whether READ was granted; a denial
@@ -58,6 +113,10 @@ final class RunFitnessAnalyzer: ObservableObject {
             try await HealthKitManager.shared.healthStore.requestAuthorization(
                 toShare: [], read: Self.extraReadTypes)
             UserDefaults.standard.set(true, forKey: Self.accessAskedKey)
+            UserDefaults.standard.set(Self.currentAccessVersion, forKey: Self.accessVersionKey)
+            accessVersion = Self.currentAccessVersion
+            // The new types feed the next profile.
+            invalidated = true
         } catch {
             // Treat like a denial: analysis runs without HR.
         }
@@ -87,13 +146,18 @@ final class RunFitnessAnalyzer: ObservableObject {
         isAnalyzing = true
         failed = false
         let includeHR = hasAskedForAccess
+        let includeExtras = accessVersion >= 2
+        let version = accessVersion
         let store = HealthKitManager.shared.healthStore
         let floor = HistoryWindow.floor
         // Any failed read → nil: keep the previous (cached) profile, don't
         // upload, and let the next `refreshIfStale` try again.
         let t = Task.detached(priority: .utility) { () -> RunPlanV2FitnessProfile? in
             do {
-                return try await RunFitnessComputation(store: store, includeHR: includeHR, historyFloor: floor).run()
+                var p = try await RunFitnessComputation(store: store, includeHR: includeHR, historyFloor: floor,
+                                                        includeExtras: includeExtras).run()
+                p.hk_access_version = version
+                return p
             } catch {
                 print("[RunFitness] analysis aborted, keeping the previous profile: \(error.localizedDescription)")
                 return nil
@@ -173,6 +237,9 @@ struct RunFitnessTimeline {
     var hr: [Double?]
     /// Whether the distance series was fine enough to read pace from.
     var fine: Bool
+    /// Steps per minute over the whole run (stepCount, any source), nil
+    /// when not read. A run at 140+ spm is running even at 3.3-3.75 mph.
+    var cadence: Double? = nil
 }
 
 struct RunFitnessSegment {
@@ -197,6 +264,8 @@ struct RunFitnessComputation: Sendable {
     let store: HKHealthStore
     let includeHR: Bool
     let historyFloor: Date?
+    /// Read-ask v2 answered: VO2 max, sleep, respiratory rate, wrist temperature.
+    var includeExtras: Bool = false
 
     static let maxRuns = 100
     /// Faster than 16:00/mi counts as running (walk breaks are slower).
@@ -231,17 +300,172 @@ struct RunFitnessComputation: Sendable {
         }
         timelines.sort { $0.start > $1.start }
 
+        // Cadence for the 30 most recent runs (steps / minutes; HealthKit's
+        // statistics merge the phone's and the Watch's steps by priority).
+        // Best effort: a failed read just leaves cadence unknown.
+        for i in 0..<min(timelines.count, 30) {
+            let t = timelines[i]
+            guard t.duration > 120,
+                  let steps = try? await cumulative(.stepCount, unit: .count(), start: t.start,
+                                                    end: t.start.addingTimeInterval(t.duration)),
+                  steps > 0 else { continue }
+            let spm = steps / (t.duration / 60)
+            if spm >= 60, spm <= 240 { timelines[i].cadence = spm }
+        }
+
         let age = includeHR ? self.age() : nil
         var resting: [String: Double]?
         var hrv: [String: Double]?
         if includeHR {
-            resting = try await dailyAverages(.restingHeartRate, unit: HKUnit.count().unitDivided(by: .minute()), days: 30)
+            // 60 days: zones and the fatigue baseline read a clean window,
+            // not the same week they're judging (audit #21).
+            resting = try await dailyAverages(.restingHeartRate, unit: HKUnit.count().unitDivided(by: .minute()), days: 60)
             hrv = try await dailyAverages(.heartRateVariabilitySDNN, unit: .secondUnit(with: .milli), days: 60)
         }
         let firstEver = try await firstRunDate()
+        // Every run ever, totals only (cheap): lifetime figures, training
+        // age, and whole-run best efforts older than the 100-run window.
+        let history = try await allRunTotals()
 
-        return Self.profile(from: timelines, workouts: workouts, age: age, restingDaily: resting ?? [:],
-                            hrvDaily: hrv ?? [:], firstEver: firstEver, now: now)
+        var p = Self.profile(from: timelines, workouts: workouts, age: age, restingDaily: resting ?? [:],
+                             hrvDaily: hrv ?? [:], firstEver: firstEver, history: history, now: now)
+        if includeExtras { await addExtras(&p, now: now) }
+        return p
+    }
+
+    // MARK: All-history totals
+
+    /// One run's totals, from the workout alone (no sample series).
+    struct RunTotal: Sendable {
+        let start: Date
+        let miles: Double
+        let seconds: Double
+        let indoor: Bool
+    }
+
+    /// Every running workout in the history window (full history for Mile A
+    /// Day+), deduped like `fetchRuns`, newest first.
+    private func allRunTotals() async throws -> [RunTotal] {
+        let predicate = HistoryWindow.limitPredicate(HKQuery.predicateForWorkouts(with: .running), floor: historyFloor)
+        return try await withCheckedThrowingContinuation { cont in
+            let q = HKSampleQuery(sampleType: .workoutType(), predicate: predicate, limit: HKObjectQueryNoLimit,
+                                  sortDescriptors: [NSSortDescriptor(key: HKSampleSortIdentifierEndDate, ascending: false)]) { _, samples, error in
+                if let error { cont.resume(throwing: error); return }
+                let runs = (samples as? [HKWorkout] ?? []).filter { $0.madDistanceMiles > 0.1 && $0.madDuration > 120 }
+                let totals = Self.dedupe(runs).map {
+                    RunTotal(start: $0.startDate, miles: $0.madDistanceMiles, seconds: $0.madDuration, indoor: $0.isIndoorWorkout)
+                }
+                cont.resume(returning: totals)
+            }
+            store.execute(q)
+        }
+    }
+
+    /// A cumulative quantity's sum over a span (statistics: sources merged).
+    private func cumulative(_ id: HKQuantityTypeIdentifier, unit: HKUnit, start: Date, end: Date) async throws -> Double? {
+        guard let type = HKQuantityType.quantityType(forIdentifier: id) else { return nil }
+        let predicate = HKQuery.predicateForSamples(withStart: start, end: end, options: [])
+        return try await withCheckedThrowingContinuation { cont in
+            let q = HKStatisticsQuery(quantityType: type, quantitySamplePredicate: predicate, options: .cumulativeSum) { _, stats, error in
+                if let error {
+                    if let hk = error as? HKError, hk.code == .errorNoData { cont.resume(returning: nil) }
+                    else { cont.resume(throwing: error) }
+                    return
+                }
+                cont.resume(returning: stats?.sumQuantity()?.doubleValue(for: unit))
+            }
+            store.execute(q)
+        }
+    }
+
+    // MARK: Read-ask v2 extras (best effort: a failed read leaves a field nil)
+
+    private func addExtras(_ p: inout RunPlanV2FitnessProfile, now: Date) async {
+        // VO2 max: the latest estimate (Apple measures it on outdoor walks/runs).
+        if let type = HKQuantityType.quantityType(forIdentifier: .vo2Max),
+           let latest = try? await latestSample(type) {
+            let unit = HKUnit.literUnit(with: .milli).unitDivided(by: HKUnit.gramUnit(with: .kilo).unitMultiplied(by: .minute()))
+            let v = latest.quantity.doubleValue(for: unit)
+            if v > 10, v < 95 {
+                p.vo2max = Self.round1(v)
+                p.vo2max_date = RunPlanV2Date.key(for: latest.endDate)
+            }
+        }
+        let last7Keys: [String] = (0..<7).reversed().compactMap { RunPlanV2Date.addingDays(-$0, to: RunPlanV2Date.key(for: now)) }
+        if let resp = try? await dailyAverages(.respiratoryRate, unit: HKUnit.count().unitDivided(by: .minute()), days: 7) {
+            let row = last7Keys.map { resp[$0].map(Self.round1) }
+            p.respiratory_rate_7d = row.contains { $0 != nil } ? row : nil
+        }
+        var wristTemps: [String: Double]?
+        if #available(iOS 16.0, *) {
+            wristTemps = try? await dailyAverages(.appleSleepingWristTemperature, unit: .degreeCelsius(), days: 60)
+        }
+        if let temps = wristTemps {
+            // Delta against the nights before the last week (Apple stores
+            // absolute temperature; illness shows as a rise over baseline).
+            let recent = Set(last7Keys)
+            let base = temps.filter { !recent.contains($0.key) }.map(\.value)
+            if base.count >= 7 {
+                let mean = base.reduce(0, +) / Double(base.count)
+                let row = last7Keys.map { temps[$0].map { Self.round2($0 - mean) } }
+                p.wrist_temp_delta_7d = row.contains { $0 != nil } ? row : nil
+            }
+        }
+        if let sleep = try? await sleepHours(nights: 7, now: now) {
+            let row = last7Keys.map { sleep[$0].map(Self.round1) }
+            p.sleep_7d_h = row.contains { $0 != nil } ? row : nil
+        }
+    }
+
+    private func latestSample(_ type: HKQuantityType) async throws -> HKQuantitySample? {
+        try await withCheckedThrowingContinuation { cont in
+            let q = HKSampleQuery(sampleType: type, predicate: nil, limit: 1,
+                                  sortDescriptors: [NSSortDescriptor(key: HKSampleSortIdentifierEndDate, ascending: false)]) { _, samples, error in
+                if let error { cont.resume(throwing: error); return }
+                cont.resume(returning: samples?.first as? HKQuantitySample)
+            }
+            store.execute(q)
+        }
+    }
+
+    /// Hours asleep per night, keyed by the local date the night ENDS on.
+    /// Overlapping sources (Watch + phone + a sleep app) are merged by
+    /// taking the union of asleep intervals per night, never their sum.
+    private func sleepHours(nights: Int, now: Date) async throws -> [String: Double] {
+        guard let type = HKObjectType.categoryType(forIdentifier: .sleepAnalysis) else { return [:] }
+        let start = now.addingTimeInterval(-Double(nights + 1) * 86_400)
+        let predicate = HKQuery.predicateForSamples(withStart: start, end: now, options: [])
+        let samples: [HKCategorySample] = try await withCheckedThrowingContinuation { cont in
+            let q = HKSampleQuery(sampleType: type, predicate: predicate, limit: HKObjectQueryNoLimit,
+                                  sortDescriptors: [NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)]) { _, s, error in
+                if let error { cont.resume(throwing: error); return }
+                cont.resume(returning: s as? [HKCategorySample] ?? [])
+            }
+            store.execute(q)
+        }
+        let inBed = HKCategoryValueSleepAnalysis.inBed.rawValue
+        let awake = HKCategoryValueSleepAnalysis.awake.rawValue
+        var byNight: [String: [(Date, Date)]] = [:]
+        for s in samples where s.value != inBed && s.value != awake {
+            byNight[RunPlanV2Date.key(for: s.endDate), default: []].append((s.startDate, s.endDate))
+        }
+        var out: [String: Double] = [:]
+        for (night, spans) in byNight {
+            let sorted = spans.sorted { $0.0 < $1.0 }
+            var total: TimeInterval = 0
+            var cur: (Date, Date)?
+            for sp in sorted {
+                if let c = cur, sp.0 <= c.1 {
+                    cur = (c.0, max(c.1, sp.1))
+                } else {
+                    if let c = cur { total += c.1.timeIntervalSince(c.0) }
+                    cur = sp
+                }
+            }
+            if let c = cur { total += c.1.timeIntervalSince(c.0) }
+            if total > 0 { out[night] = total / 3600 }
+        }
+        return out
     }
 
     // MARK: HealthKit reads
@@ -455,7 +679,7 @@ struct RunFitnessComputation: Sendable {
 
     static func profile(from runs: [RunFitnessTimeline], workouts: [HKWorkout], age: Int?,
                         restingDaily: [String: Double], hrvDaily: [String: Double],
-                        firstEver: Date?, now: Date) -> RunPlanV2FitnessProfile {
+                        firstEver: Date?, history: [RunTotal] = [], now: Date) -> RunPlanV2FitnessProfile {
         var p = RunPlanV2FitnessProfile()
         p.today = RunPlanV2Date.key(for: now)
         p.computed_at = RunPlanV2Date.timestamp(now)
@@ -465,20 +689,35 @@ struct RunFitnessComputation: Sendable {
         let oldest = runs.last?.start
         let firstRun = [firstEver, oldest].compactMap { $0 }.min()
         p.first_run_date = firstRun.map(RunPlanV2Date.key(for:))
+        // `total_miles` was always the analysed window's sum (kept for older
+        // servers); the lifetime figures come from the all-history pass.
         p.total_miles = round2(runs.reduce(0) { $0 + $1.miles })
+        p.runs_window_miles = p.total_miles
+        if !history.isEmpty {
+            p.lifetime_miles = round2(history.reduce(0) { $0 + $1.miles })
+            p.lifetime_runs = history.count
+        }
 
-        // Volume: four rolling 7-day weeks ending today, oldest first.
+        // Volume: rolling 7-day weeks ending today, oldest first, from the
+        // complete history when there is one (the 100-run window can miss
+        // the start of week 6 for a frequent runner).
         let day: TimeInterval = 86_400
-        let weeks: [Double] = (0..<4).reversed().map { w in
+        let volume: [(start: Date, miles: Double)] = history.isEmpty
+            ? runs.map { ($0.start, $0.miles) } : history.map { ($0.start, $0.miles) }
+        func weekMiles(_ w: Int) -> Double {
             let hi = now.addingTimeInterval(-Double(w) * 7 * day)
             let lo = hi.addingTimeInterval(-7 * day)
-            return round2(runs.filter { $0.start > lo && $0.start <= hi }.reduce(0) { $0 + $1.miles })
+            return round2(volume.filter { $0.start > lo && $0.start <= hi }.reduce(0) { $0 + $1.miles })
         }
+        let weeks: [Double] = (0..<4).reversed().map(weekMiles)
+        let weeks6: [Double] = (0..<6).reversed().map(weekMiles)
         p.weekly_miles_by_week = weeks
+        p.weekly_miles_6w = weeks6
         p.weekly_miles_4w = round2(weeks.reduce(0, +) / 4)
+        p.chronic_weekly_mi = chronicLoad(weeks4: weeks, weeks6: weeks6)
         let last30 = runs.filter { now.timeIntervalSince($0.start) <= 30 * day }
         p.longest_run_30d_mi = last30.map(\.miles).max().map(round2)
-        p.longest_run_mi = runs.map(\.miles).max().map(round2)
+        p.longest_run_mi = (runs.map(\.miles) + history.map(\.miles)).max().map(round2)
         if !runs.isEmpty {
             p.treadmill_fraction = round2(Double(runs.filter(\.indoor).count) / Double(runs.count))
         }
@@ -493,17 +732,27 @@ struct RunFitnessComputation: Sendable {
         let last7Keys: [String] = (0..<7).reversed().compactMap { RunPlanV2Date.addingDays(-$0, to: RunPlanV2Date.key(for: now)) }
         let rest7 = last7Keys.map { restingDaily[$0].map { Int($0.rounded()) } }
         p.resting_hr_7d = rest7.contains { $0 != nil } ? rest7 : nil
+        // Resting HR for the zones: the 60-day median OUTSIDE the last week
+        // when there are 14+ such days, so a sick week can't move the zones
+        // or hide itself from the fatigue check (audit #21).
+        let recentKeys = Set(last7Keys)
+        let restBase = restingDaily.filter { !recentKeys.contains($0.key) }.map(\.value)
         let restVals = rest7.compactMap { $0 }
-        if !restVals.isEmpty {
+        if restBase.count >= 14 {
+            p.resting_hr = median(restBase).map { Int($0.rounded()) }
+        } else if !restVals.isEmpty {
             p.resting_hr = median(restVals.map(Double.init)).map { Int($0.rounded()) }
         } else if !restingDaily.isEmpty {
             p.resting_hr = median(Array(restingDaily.values)).map { Int($0.rounded()) }
         }
+        p.resting_hr_60d = baseline(restBase.count >= 14 ? restBase : Array(restingDaily.values))
         let hrv7 = last7Keys.map { hrvDaily[$0].map { Int($0.rounded()) } }
         p.hrv_7d_ms = hrv7.contains { $0 != nil } ? hrv7 : nil
         if hrvDaily.count >= 7 {
             p.hrv_baseline_ms = Int((hrvDaily.values.reduce(0, +) / Double(hrvDaily.count)).rounded())
         }
+        let hrvBase = hrvDaily.filter { !recentKeys.contains($0.key) }.map(\.value)
+        p.hrv_60d = baseline(hrvBase.count >= 14 ? hrvBase : Array(hrvDaily.values))
 
         // Max HR (rule 14): highest clean HR in the last 12 months, unless it's
         // so far under Tanaka it can't have been a hard effort.
@@ -582,13 +831,53 @@ struct RunFitnessComputation: Sendable {
             let easy = pool.filter { ($0.avgHR ?? 999) <= Double(hi) }
             p.easy_pace_s = median(easy.map(\.paceSPerMile)).map { Int($0.rounded()) }
         }
+        // Zone-2 SPEED, clamped by heart rate (audit #17): every 10-s bucket
+        // from minute 10 to 30 with HR inside Z2 and running, per run, then
+        // the median over runs (last 8 weeks when 3+ runs have it). What the
+        // runner actually holds in zone 2, warmed up, however it was paced.
+        if let z2 = p.zones.first(where: { $0.zone == 2 }), let lo = z2.low, let hi = z2.high {
+            func z2Speed(_ r: RunFitnessTimeline) -> Double? {
+                let b = RunFitnessTimeline.bucket
+                let from = Int(600 / b), to = min(r.meters.count, Int(1800 / b))
+                guard r.fine, to > from else { return nil }
+                var speeds: [Double] = []
+                for i in from..<to {
+                    guard let h = r.hr[i], h >= Double(lo), h <= Double(hi) else { continue }
+                    let v = r.meters[i] / b
+                    if v >= walkSpeed { speeds.append(v) }
+                }
+                return speeds.count >= 30 ? median(speeds) : nil
+            }
+            let recentZ2 = runs.filter { now.timeIntervalSince($0.start) <= 56 * day }.compactMap(z2Speed)
+            let z2Speeds = recentZ2.count >= 3 ? recentZ2 : runs.compactMap(z2Speed)
+            p.zone2_speed_mps = median(z2Speeds).map(round2)
+        }
+
+        // LTHR estimate (audit #37; Friel's 30-min test reads the last 20
+        // minutes): the highest average HR held over a steady stretch of
+        // 20+ minutes at 85%+ of max. Nil without such a run.
+        if let maxHR = p.max_hr.map(Double.init) {
+            let hard = segments.filter { $0.seconds >= 1200 && ($0.avgHR ?? 0) >= 0.85 * maxHR }
+            p.lthr_estimate = hard.compactMap(\.avgHR).max().map { Int($0.rounded()) }
+        }
+
+        // Running cadence: the median over runs that read one.
+        p.cadence_running_spm = median(runs.compactMap(\.cadence).filter { $0 >= 120 }).map { Int($0.rounded()) }
+
         if p.easy_pace_s == nil, !pool.isEmpty {
             // No HR: the slower 60th percentile of steady running reads as easy.
             let paces = pool.map(\.paceSPerMile).sorted()
             p.easy_pace_s = Int(paces[min(paces.count - 1, Int(Double(paces.count) * 0.6))].rounded())
         }
 
-        // Best efforts (fastest contiguous stretch covering each distance).
+        // Best efforts: the fastest contiguous stretch covering each distance
+        // on runs with a fine distance series, PLUS whole runs of about that
+        // distance from the complete history (a treadmill mile test records
+        // one coarse sample, so it never had a "stretch"; and older speed
+        // work sits outside the 100-run window). Real fast efforts are kept
+        // and flagged `all_out`, never dropped (David's 6:49 and 6:51 indoor
+        // miles were real tests, Nov 29 2026); only physically implausible
+        // ones (faster than 4:00/mi) are glitches.
         let targets: [(String, Double)] = [("mile", 1609.344), ("5k", 5000), ("10k", 10000),
                                            ("half", 21097.5), ("marathon", 42195)]
         var bests: [String: RunFitnessEffort] = [:]
@@ -600,13 +889,43 @@ struct RunFitnessComputation: Sendable {
                 if now.timeIntervalSince(r.start) <= 56 * day { recentBests.append(e) }
             }
         }
+        for h in history {
+            let meters = h.miles * mile
+            for (key, m) in targets where meters >= m && meters <= m * 1.06 {
+                // Scaled down to the exact distance (an even pace is assumed).
+                let seconds = h.seconds * m / meters
+                guard seconds / (m / mile) >= 240 else { continue }
+                let e = RunFitnessEffort(meters: m, seconds: seconds, date: h.start,
+                                         localDate: RunPlanV2Date.key(for: h.start), indoor: h.indoor)
+                if bests[key].map({ e.seconds < $0.seconds }) ?? true { bests[key] = e }
+                if now.timeIntervalSince(h.start) <= 56 * day { recentBests.append(e) }
+            }
+        }
+        // Near-maximal: 18%+ faster than the runner's own easy pace scaled to
+        // the distance by Riegel (an all-out mile is ~25-30% faster than easy
+        // running; a hard-but-controlled run is not).
+        let typical = (p.easy_pace_s ?? p.steady_segments?.median_pace_s).map(Double.init)
+        func allOut(_ e: RunFitnessEffort) -> Bool? {
+            guard let typical, typical > 0 else { return nil }
+            let pace = e.seconds / (e.meters / mile)
+            // Easy pace roughly holds for ~an hour; shorter races are faster.
+            let expectedHard = typical * pow(e.meters / 10_000, 0.06) * 0.80
+            return pace <= expectedHard * 1.02
+        }
         p.best_efforts = targets.compactMap { key, _ in
             bests[key].map { RunPlanV2BestEffort(distance: key, seconds: Int($0.seconds.rounded()),
-                                                  date: $0.localDate, indoor: $0.indoor) }
+                                                  date: $0.localDate, indoor: $0.indoor, allOut: allOut($0)) }
         }
 
-        // VDOT from the best 5+ minute effort of the last 8 weeks (rule 17).
-        let vdots = recentBests.filter { $0.seconds >= 300 }.compactMap { vdot(meters: $0.meters, seconds: $0.seconds) }
+        // VDOT (rule 17) from the best effort of the last 8 weeks that lasted
+        // 12+ minutes (5K and longer: the endurance the easy, threshold and
+        // half-marathon paces depend on). A mile test alone would make them
+        // far too fast; the server sets speed paces from `best_efforts`. Only
+        // without such an effort do 5+ minute ones count, as before.
+        let longVdots = recentBests.filter { $0.seconds >= 720 }.compactMap { vdot(meters: $0.meters, seconds: $0.seconds) }
+        let vdots = longVdots.isEmpty
+            ? recentBests.filter { $0.seconds >= 300 }.compactMap { vdot(meters: $0.meters, seconds: $0.seconds) }
+            : longVdots
         if let v = vdots.max(), v >= 20, v <= 85 {
             p.vdot = round1(v)
             p.race_estimates = RunPlanV2RaceEstimates(
@@ -632,14 +951,26 @@ struct RunFitnessComputation: Sendable {
             if cs > 1.5, cs < 7 { p.critical_speed_mps = round2(cs) }
         }
 
-        // Experience (contract: new < 8 weeks; novice < 10 mi/week or < 6 months).
+        // Experience (contract v3; the server re-derives it with the same
+        // inputs). Training age and lifetime volume count, not just the last
+        // four weeks: one light week used to make a 3-year runner a novice.
+        //   new: < 8 weeks or < 4 runs
+        //   experienced: 1+ year, 20+ mi/week chronic, 500+ lifetime mi
+        //   intermediate: 26+ weeks, (150+ lifetime mi or a 5+ mi run), 8+ mi/week
+        //   novice: everyone else
         let weeksRunning = firstRun.map { now.timeIntervalSince($0) / (7 * day) } ?? 0
-        if weeksRunning < 8 || runs.count < 4 {
+        let lifetime = p.lifetime_miles ?? p.total_miles ?? 0
+        let chronic = p.chronic_weekly_mi ?? p.weekly_miles_4w ?? 0
+        let longest = p.longest_run_mi ?? 0
+        let runCount = max(runs.count, history.count)
+        if weeksRunning < 8 || runCount < 4 {
             p.experience = "new"
-        } else if (p.weekly_miles_4w ?? 0) < 10 || weeksRunning < 26 {
-            p.experience = "novice"
-        } else {
+        } else if weeksRunning >= 52, chronic >= 20, lifetime >= 500 {
             p.experience = "experienced"
+        } else if weeksRunning >= 26, lifetime >= 150 || longest >= 5, chronic >= 8 {
+            p.experience = "intermediate"
+        } else {
+            p.experience = "novice"
         }
 
         // Calibration (rule 18): only when history is thin.
@@ -656,6 +987,27 @@ struct RunFitnessComputation: Sendable {
             }
         }
         return p
+    }
+
+    /// Chronic weekly load (audit #1): the most of these three, so one light
+    /// week can't define the runner — the 4-week mean, the 4-week median,
+    /// and the mean of the best 3 of the last 6 weeks.
+    static func chronicLoad(weeks4: [Double], weeks6: [Double]) -> Double? {
+        guard !weeks4.isEmpty else { return nil }
+        let mean4 = weeks4.reduce(0, +) / Double(weeks4.count)
+        let med4 = median(weeks4) ?? mean4
+        let best3 = Array(weeks6.sorted(by: >).prefix(3))
+        let mean3 = best3.isEmpty ? 0 : best3.reduce(0, +) / Double(best3.count)
+        return round2(max(mean4, med4, mean3))
+    }
+
+    /// Mean and standard deviation, nil under 7 values.
+    static func baseline(_ xs: [Double]) -> RunPlanV2Baseline? {
+        let v = xs.filter(\.isFinite)
+        guard v.count >= 7 else { return nil }
+        let mean = v.reduce(0, +) / Double(v.count)
+        let sd = (v.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / Double(v.count - 1)).squareRoot()
+        return RunPlanV2Baseline(mean: round1(mean), sd: round1(sd))
     }
 
     /// Highest HR held over two adjacent 10-s buckets (a spike in one bucket
@@ -692,8 +1044,12 @@ struct RunFitnessComputation: Sendable {
         var out = StretchResult()
         enum State { case run, walk }
         var stretches: [(state: State, from: Int, to: Int)] = []
+        // 3.3-3.75 mph is a slow run or a brisk walk: the run's cadence
+        // decides (140+ spm is running), else the state before it carries on.
+        let jogging = (r.cadence ?? 0) >= 140
         for i in 0..<n {
-            let s: State = smooth[i] >= runningSpeed ? .run : (smooth[i] <= walkSpeed ? .walk : (stretches.last?.state ?? .run))
+            let s: State = smooth[i] >= runningSpeed ? .run
+                : (smooth[i] <= walkSpeed ? .walk : (jogging ? .run : (stretches.last?.state ?? .run)))
             if let last = stretches.last, last.state == s {
                 stretches[stretches.count - 1].to = i
             } else {
@@ -732,12 +1088,17 @@ struct RunFitnessComputation: Sendable {
             let seconds = Double(count) * b
             let hrs = r.hr[bestFrom...bestTo].compactMap { $0 }
             let avgHR = hrs.count >= count / 3 && !hrs.isEmpty ? hrs.reduce(0, +) / Double(hrs.count) : nil
+            // Decoupling (Friel Pa:HR) over the WHOLE running stretch, not the
+            // ±15% trim: the trim cut away exactly the late slow-down that
+            // holding zone 2 costs (audit #17). Equal halves, 10 min minimum.
             var drift: Double?
-            if seconds >= 1200, avgHR != nil {
-                let mid = bestFrom + count / 2
-                let h1 = r.hr[bestFrom..<mid].compactMap { $0 }, h2 = r.hr[mid...bestTo].compactMap { $0 }
-                let m1 = r.meters[bestFrom..<mid].reduce(0, +), m2 = r.meters[mid...bestTo].reduce(0, +)
-                if !h1.isEmpty, !h2.isEmpty, m1 > 0, m2 > 0 {
+            let fullCount = st.to - from + 1
+            if Double(fullCount) * b >= 600 {
+                let mid = from + fullCount / 2
+                let h1 = r.hr[from..<mid].compactMap { $0 }, h2 = r.hr[mid...st.to].compactMap { $0 }
+                let m1 = r.meters[from..<mid].reduce(0, +), m2 = r.meters[mid...st.to].reduce(0, +)
+                if h1.count >= (mid - from) / 3, h2.count >= (st.to - mid + 1) / 3,
+                   !h1.isEmpty, !h2.isEmpty, m1 > 0, m2 > 0 {
                     let e1 = (h1.reduce(0, +) / Double(h1.count)) / m1
                     let e2 = (h2.reduce(0, +) / Double(h2.count)) / m2
                     drift = (e2 / e1 - 1) * 100
@@ -772,8 +1133,9 @@ struct RunFitnessComputation: Sendable {
             }
         }
         guard best.isFinite else { return nil }
-        // Implausible (faster than 3:30/mi): a GPS jump, not an effort.
-        guard best / (target / mile) >= 210 else { return nil }
+        // Implausible (faster than 4:00/mi for this runner population): a
+        // GPS jump or a bad sample, not an effort.
+        guard best / (target / mile) >= 240 else { return nil }
         return RunFitnessEffort(meters: target, seconds: best, date: r.start, localDate: r.localDate, indoor: r.indoor)
     }
 

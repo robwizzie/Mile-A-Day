@@ -449,12 +449,27 @@ struct RunPlanV2BestEffort: Codable, Equatable, Hashable, Sendable {
     @RunPlanV2Int var seconds: Int? = nil
     var date: String?
     @RunPlanV2Bool var indoor: Bool? = nil
+    /// A near-maximal test (contract v3 §1): real fast efforts are sent and
+    /// flagged, never dropped as implausible; the server weights them.
+    @RunPlanV2Bool var all_out: Bool? = nil
 
-    init(distance: String, seconds: Int, date: String?, indoor: Bool?) {
+    init(distance: String, seconds: Int, date: String?, indoor: Bool?, allOut: Bool? = nil) {
         self.distance = distance
         self.seconds = seconds
         self.date = date
         self.indoor = indoor
+        self.all_out = allOut
+    }
+}
+
+/// A 60-day baseline (contract v3 §1): mean and standard deviation.
+struct RunPlanV2Baseline: Codable, Equatable, Hashable, Sendable {
+    @RunPlanV2Number var mean: Double? = nil
+    @RunPlanV2Number var sd: Double? = nil
+
+    init(mean: Double, sd: Double) {
+        self.mean = mean
+        self.sd = sd
     }
 }
 
@@ -560,11 +575,37 @@ struct RunPlanV2FitnessProfile: Codable, Equatable, Hashable, Sendable {
     var run_walk: RunPlanV2RunWalk?
     @RunPlanV2Int var typical_run_hour: Int? = nil
     @RunPlanV2Int var age: Int? = nil
-    /// new | novice | experienced
+    /// new | novice | intermediate | experienced (the server re-derives it)
     var experience: String?
     @RunPlanV2Bool var calibration_needed: Bool? = nil
     /// mile_tt_talk_test | 3k | 5k | lthr_30min
     var calibration_kind: String?
+
+    // Contract v3 §1 (Nov 29 2026). All optional; older servers ignore them.
+    /// Every running workout ever (the all-history totals pass).
+    @RunPlanV2Number var lifetime_miles: Double? = nil
+    @RunPlanV2Int var lifetime_runs: Int? = nil
+    /// What `total_miles` always was: the analysed window's sum.
+    @RunPlanV2Number var runs_window_miles: Double? = nil
+    /// max(4-week mean, 4-week median, mean of the best 3 of the last 6 weeks).
+    @RunPlanV2Number var chronic_weekly_mi: Double? = nil
+    /// Last six 7-day weeks ending today, oldest first.
+    var weekly_miles_6w: [Double]? = nil
+    @RunPlanV2Number var vo2max: Double? = nil
+    var vo2max_date: String? = nil
+    var resting_hr_60d: RunPlanV2Baseline? = nil
+    var hrv_60d: RunPlanV2Baseline? = nil
+    @RunPlanV2Int var lthr_estimate: Int? = nil
+    @RunPlanV2Int var cadence_running_spm: Int? = nil
+    /// Median speed with HR in zone 2, minutes 10-30 of a run.
+    @RunPlanV2Number var zone2_speed_mps: Double? = nil
+    /// Oldest first, one per night (nil = no data).
+    var sleep_7d_h: [Double?]? = nil
+    var respiratory_rate_7d: [Double?]? = nil
+    /// °C against the 60-day baseline.
+    var wrist_temp_delta_7d: [Double?]? = nil
+    /// The HealthKit read-ask version the user has answered.
+    @RunPlanV2Int var hk_access_version: Int? = nil
 
     init() {
         weekly_miles_by_week = []
