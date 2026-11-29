@@ -1833,7 +1833,7 @@ async function storeGrade(st: PlanState, date: string, workoutId: string | null,
 /** Contract v3 §2: the run's 15 s series (≤ 960 rows) — validated, stored server-side for re-analysis. */
 const SERIES_COLS = ["t_s", "hr", "hr_age_s", "speed_mps", "speed_src", "incline_pct", "cadence_spm", "seg", "target_pace_s", "adjusted_pace_s", "cue"];
 const SPEED_SRCS = ["ftms", "watch", "gps", "pedometer"];
-const SERIES_CUES = ["none", "high", "rising", "low", "walk", "unwind", "pace_fast", "pace_slow"];
+const SERIES_CUES = ["none", "high", "rising", "low", "walk", "run_again", "unwind", "pace_fast", "pace_slow"];
 export function normalizeSeries(raw: unknown): { v: number; step_s: number; cols: string[]; rows: unknown[][] } | null {
   if (raw == null) return null;
   const bad = (field: string) => new RunPlanError("invalid_series", 400, { field });
@@ -1873,7 +1873,15 @@ export async function submitGrade(userId: string, body: any, today: string) {
     derived: normalizeDerived(body.derived),
     prescription_version: n(body.prescription_version, 0, 1_000_000),
   };
-  const series = normalizeSeries(body.series);
+  // A bad series never costs the run its grade: drop it, keep the grade,
+  // and note why (the averages and derived block still grade the run).
+  let series: ReturnType<typeof normalizeSeries> = null;
+  try {
+    series = normalizeSeries(body.series);
+  } catch (e) {
+    if (!(e instanceof RunPlanError)) throw e;
+    inputs.series_rejected = String((e as any).extra?.field ?? "series");
+  }
   // A series without the phone's decoupling: derive it here (Friel Pa:HR), so the learning still sees it.
   const fromSeries = inputs.derived?.decoupling_pct == null ? seriesDecoupling(series) : null;
   if (fromSeries) inputs.derived = { ...(inputs.derived ?? {}), decoupling_pct: fromSeries.decoupling_pct, avg_hr_settled: inputs.derived?.avg_hr_settled ?? fromSeries.avg_hr_settled };

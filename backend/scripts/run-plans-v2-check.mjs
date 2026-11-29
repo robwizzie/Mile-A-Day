@@ -1079,10 +1079,12 @@ async function main() {
     const gs = await S.submitGrade(GOAL, { local_date: yday, workout_id: "rp2-g-ser", actual_distance_mi: 3, series: { v: 1, step_s: 15, cols, rows }, derived: { z2_speed_settled_mps: 1.9 }, prescription_version: 3 }, today);
     const stored = await db.query(`SELECT jsonb_array_length(series->'rows') AS n, (derived->>'decoupling_pct')::float AS dec, prescription_version FROM run_plan_run_series s JOIN run_plans p ON p.plan_id = s.plan_id WHERE p.user_id = $1 AND s.local_date = $2::date`, [GOAL, yday]);
     check("POST /grades with a series → stored (rows, prescription version), decoupling derived server-side", [stored[0]?.n, stored[0]?.dec > 10, stored[0]?.prescription_version, gs.grade.decoupling_pct > 10], [rows.length, true, 3, true]);
-    await rejects("a series over 960 rows → invalid_series", () => S.submitGrade(GOAL, { local_date: yday, workout_id: "rp2-g-ser", actual_distance_mi: 3, series: { v: 1, step_s: 15, cols, rows: Array.from({ length: 961 }, (_, i) => [i * 15, 140, 1, 2, "ftms", 0, 160, 0, 834, null, null]) } }, today), "invalid_series");
-    await rejects("…unknown columns → invalid_series", () => S.submitGrade(GOAL, { local_date: yday, actual_distance_mi: 3, series: { v: 1, step_s: 15, cols: ["t"], rows: [] } }, today), "invalid_series");
+    await rejects("normalizeSeries: over 960 rows → invalid_series", async () => S.normalizeSeries({ v: 1, step_s: 15, cols, rows: Array.from({ length: 961 }, (_, i) => [i * 15, 140, 1, 2, "ftms", 0, 160, 0, 834, null, null]) }), "invalid_series");
+    await rejects("…unknown columns → invalid_series", async () => S.normalizeSeries({ v: 1, step_s: 15, cols: ["t"], rows: [] }), "invalid_series");
     const ctxD = await S.getCoachContext(GOAL, today);
     check("coach context carries experience, zones, best efforts, resting/max HR, hard-cap reason and per-run evidence", [typeof ctxD.hard_cap_reason, Array.isArray(ctxD.zones), Array.isArray(ctxD.best_efforts), "resting_hr" in ctxD, "max_hr" in ctxD, "experience" in ctxD, ctxD.recent_runs.some((r) => r.decoupling_pct > 10), ctxD.target_rpe.intervals], ["string", true, true, true, true, true, true, 8]);
+    const keptGrade = await S.submitGrade(GOAL, { local_date: yday, workout_id: "rp2-g-ser", actual_distance_mi: 3, series: { v: 1, step_s: 15, cols: ["t"], rows: [] } }, today);
+    check("a bad series is dropped, the grade still lands", typeof keptGrade.grade.score, "number");
   }
   check("POST /grades with effort → grade + effort for that workout", [typeof g.grade.score, g.effort?.workout_id, g.effort?.guess, g.effort?.reason], ["number", "rp2-g-y2", 5, "No heart rate, so this is from pace and time."]);
   // Easy runs repeatedly rated 2+ easier than guessed → progression proposal.

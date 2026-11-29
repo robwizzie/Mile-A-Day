@@ -2387,6 +2387,8 @@ export function checkinProposal(ctx: AdaptContext, c: CheckinInput, lowEnergyStr
 
 export interface GradeInputs {
   actual_distance_mi: number;
+  /** Why a sent per-run series was dropped (the grade still landed). */
+  series_rejected?: string;
   segments?: { index: number; scored_s: number; in_band_s: number; too_fast_s?: number; too_slow_s?: number; avg_pace_s?: number | null; avg_hr?: number | null }[];
   rep_paces_s?: number[];
   easy_hr_drift_pct?: number | null;
