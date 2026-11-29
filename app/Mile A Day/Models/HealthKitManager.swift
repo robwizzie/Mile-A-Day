@@ -4332,6 +4332,10 @@ enum WorkoutMirrorMessage: Codable, Equatable {
     /// blends it with its own pedometer (`IndoorMotionFusion`). An older
     /// phone can't decode it and drops it.
     case motion(miles: Double, at: Date)
+    /// Watch → phone: the Watch session's measured active energy (kcal)
+    /// since it began, as of `at`. The phone writes this as the workout's
+    /// calories (`WorkoutEnergyEstimate`); an older phone drops it.
+    case energy(kcal: Double, at: Date)
     /// Phone → Watch: the run as the phone measures it (every 2 s, and at
     /// once when the plan coach fires an event).
     case run(WorkoutMirrorRun)
