@@ -69,6 +69,8 @@ final class PlanRunCoachV2 {
     /// (s/mi; `PlanRunCoachEngine.adjustedPace`). The card shows it as the
     /// target; nil = the plan's.
     private(set) var adjustedPace: Double?
+    /// A walk break the coach called: run again under this heart rate.
+    private(set) var walkResumeUnder: Int?
 
     // MARK: Post-run
 
@@ -116,6 +118,10 @@ final class PlanRunCoachV2 {
             /// (`WorkoutLocationManager.distanceSource`). Optional: uploads
             /// persisted by an older build have none.
             var distanceSource: String?
+            /// The run's 15 s series and what it shows (contract §2).
+            var series: PlanRunSeries?
+            var derived: PlanRunDerived?
+            var prescriptionVersion: Int?
         }
     }
 
@@ -141,6 +147,57 @@ final class PlanRunCoachV2 {
         ) { [weak self] _ in
             self?.tryUploadGrade()
         }
+        watchGradeObserver = NotificationCenter.default.addObserver(
+            forName: .madWatchPlanRunGrade, object: nil, queue: .main
+        ) { [weak self] note in
+            guard let data = note.object as? Data else { return }
+            self?.adoptWatchGrade(data)
+        }
+    }
+
+    @ObservationIgnored private var watchGradeObserver: NSObjectProtocol?
+
+    /// A Watch-only plan run's grade (`PlanRunWatchGrade`): queued like the
+    /// phone's own, keyed by the Watch's HKWorkout UUID, uploaded once that
+    /// workout syncs. Never replaces a phone run's pending grade.
+    func adoptWatchGrade(_ data: Data) {
+        guard let g = try? JSONDecoder().decode(PlanRunWatchGrade.self, from: data) else { return }
+        guard pendingGrade == nil, Date().timeIntervalSince(g.endedAt) < 24 * 3600 else { return }
+        let stats = PendingGrade.Stats(
+            actualMiles: g.actualMiles, segments: g.segments, repPaces: g.repPaces, avgHR: g.avgHR,
+            distanceSource: "watch_motion", series: g.series, derived: g.derived,
+            prescriptionVersion: g.prescriptionVersion)
+        pendingGrade = PendingGrade(date: g.date, sessionKey: nil, workoutId: g.workoutUUID, upload: stats,
+                                    attempts: 0, endedAt: g.endedAt)
+        savePendingGrade()
+        for delay in [10.0, 45.0, 120.0] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.tryUploadGrade() }
+        }
+    }
+
+    /// The runner's bpm per m/s from the last run that measured it
+    /// (`derived.hr_per_mps`): sizes the live coach's target moves.
+    private static let hrPerMpsKey = "planRunHrPerMpsV1"
+    static var storedHrPerMps: Double? {
+        get {
+            let v = UserDefaults.standard.double(forKey: hrPerMpsKey)
+            return v > 5 && v < 120 ? v : nil
+        }
+        set { UserDefaults.standard.set(newValue ?? 0, forKey: hrPerMpsKey) }
+    }
+
+    /// The fitness profile's five HR zones, for time-in-zone.
+    /// Main thread only (the tracker's finish): the analyzer is main-actor.
+    static var profileZones: [ClosedRange<Double>]? {
+        let raw: [RunPlanV2Zone] = MainActor.assumeIsolated { RunFitnessAnalyzer.shared.profile?.zones ?? [] }
+        let zones = raw
+            .compactMap { z -> (Int, ClosedRange<Double>)? in
+                guard let n = z.zone, let lo = z.low, let hi = z.high, hi >= lo else { return nil }
+                return (n, Double(lo)...Double(hi))
+            }
+            .sorted { $0.0 < $1.0 }
+            .map(\.1)
+        return zones.count == 5 ? zones : nil
     }
 
     var isActive: Bool { status != nil }
@@ -173,10 +230,22 @@ final class PlanRunCoachV2 {
         armed = nil
         stop()
         guard allowed, let pending else { return }
-        engine = PlanRunCoachEngine(day: pending, fewerCues: Self.fewerCues)
+        // On a treadmill the belt takes seconds to reach a stride's speed:
+        // a 20 s stride becomes 30 s so ~20 s of it is actually at speed.
+        var coached = pending
+        if TreadmillLink.shared.isConnected {
+            coached.segments = coached.segments.map { seg in
+                var s = seg
+                if s.isStride, (s.durationSeconds ?? 0) <= 25 { s.durationSeconds = 30 }
+                return s
+            }
+        }
+        var fresh = PlanRunCoachEngine(day: coached, fewerCues: Self.fewerCues)
+        fresh.hrPerMps = Self.storedHrPerMps
+        engine = fresh
         self.workoutKey = workoutKey
         pendingShoeId = nil
-        day = pending
+        day = coached
         finishedRun = nil
         status = engine?.tracker.status(miles: 0, clock: 0)
         GhostCoach.shared.setPlanMode(true, keepsSplits: pending.isEasyDay)
@@ -190,7 +259,8 @@ final class PlanRunCoachV2 {
               let data = UserDefaults.standard.data(forKey: Self.snapshotKey),
               let saved = try? JSONDecoder().decode(StoredSnapshot.self, from: data),
               saved.workoutKey == workoutKey, saved.snapshot.day.isForToday else { return }
-        let resumed = PlanRunCoachEngine(snapshot: saved.snapshot, fewerCues: Self.fewerCues)
+        var resumed = PlanRunCoachEngine(snapshot: saved.snapshot, fewerCues: Self.fewerCues)
+        resumed.hrPerMps = Self.storedHrPerMps
         engine = resumed
         self.workoutKey = workoutKey
         day = saved.snapshot.day
@@ -205,12 +275,20 @@ final class PlanRunCoachV2 {
     func end(distance: Double, clock: TimeInterval, sessionKey: String, distanceSource: String? = nil) {
         guard var engine, let day else { return }
         engine.close(clock: clock, miles: distance)
+        let derived = PlanRunDerivedBuilder.compute(
+            series: engine.recorder.rows, segments: engine.tracker.segments, stats: engine.stats,
+            zones: Self.profileZones, cues: engine.cueLog, source: distanceSource,
+            indoor: WorkoutLocationManager.shared.isUsingPedometer, avgHRSettled: engine.averageHeartRateSettled)
+        if let k = derived.hr_per_mps, k > 5, k < 120 { Self.storedHrPerMps = k }
         let stats = PendingGrade.Stats(
             actualMiles: distance,
             segments: engine.stats,
             repPaces: engine.repPaces,
             avgHR: engine.averageHeartRate,
-            distanceSource: distanceSource)
+            distanceSource: distanceSource,
+            series: engine.recorder.rows.isEmpty ? nil : PlanRunSeries(rows: engine.recorder.rows),
+            derived: derived,
+            prescriptionVersion: day.version)
         pendingGrade = PendingGrade(date: day.date, sessionKey: sessionKey, workoutId: nil, upload: stats,
                                     attempts: 0, endedAt: Date())
         savePendingGrade()
@@ -284,6 +362,7 @@ final class PlanRunCoachV2 {
         onTreadmill = false
         beltMph = nil
         adjustedPace = nil
+        walkResumeUnder = nil
     }
 
     // MARK: Tick
@@ -299,7 +378,13 @@ final class PlanRunCoachV2 {
         let link = TreadmillLink.shared
         let belt = link.isConnected ? link.speedKmh.map { $0 / 1.609344 } : nil
         let beltPace = belt.flatMap { $0 > 0.5 ? 3600 / $0 : nil }
-        let events = walker.tick(clock: clock, miles: distance, beltPace: beltPace, heartRate: bpm)
+        let location = WorkoutLocationManager.shared
+        let extras = PlanRunTickExtras(
+            hrAgeSeconds: WatchWorkoutLink.shared.heartRateAge,
+            speedSource: link.isConnected ? "ftms" : (location.isUsingPedometer ? "pedometer" : "gps"),
+            inclinePct: link.isConnected ? link.inclinePercent : nil,
+            cadenceSpm: location.cadenceSpm)
+        let events = walker.tick(clock: clock, miles: distance, beltPace: beltPace, heartRate: bpm, extras: extras)
         engine = walker
         guard let fresh = walker.status else { return events }
 
@@ -309,6 +394,7 @@ final class PlanRunCoachV2 {
         let shownBpm = bpm.map { $0.rounded() }
         if latestHeartRate != shownBpm { latestHeartRate = shownBpm }
         if adjustedPace != walker.adjustedPace { adjustedPace = walker.adjustedPace }
+        if walkResumeUnder != walker.walkResumeUnder { walkResumeUnder = walker.walkResumeUnder }
         if onTreadmill != link.isConnected { onTreadmill = link.isConnected }
         let roundedBelt = belt.map { ($0 * 10).rounded() / 10 }
         if beltMph != roundedBelt { beltMph = roundedBelt }
@@ -417,9 +503,12 @@ final class PlanRunCoachV2 {
             actual_distance_mi: (pending.upload.actualMiles * 100).rounded() / 100,
             segments: pending.upload.segments.filter { $0.index >= 0 }.map(Self.wire),
             rep_paces_s: pending.upload.repPaces.map { Int($0.rounded()) },
-            easy_hr_drift_pct: nil,
+            easy_hr_drift_pct: pending.upload.derived?.decoupling_pct,
             avg_hr: pending.upload.avgHR.map { Int($0.rounded()) },
-            distance_source: pending.upload.distanceSource)
+            distance_source: pending.upload.distanceSource,
+            prescription_version: pending.upload.prescriptionVersion,
+            series: pending.upload.series,
+            derived: pending.upload.derived)
         let attempts = pending.attempts
         let date = pending.date
         Task { @MainActor [weak self] in
@@ -557,7 +646,8 @@ extension RunPlanV2Day {
             estDurationSeconds: est_duration_s.map(Double.init),
             shoeId: runShoe?.shoe_id,
             shoeName: runShoe?.name,
-            segments: livePlanSegments)
+            segments: livePlanSegments,
+            version: version)
     }
 
     /// Worth a plan run: a run (not a walk day), not already done, with
@@ -709,6 +799,12 @@ struct PlanRunLines {
                 return "Heart rate's only \(bpm). You can push a bit harder."
             }
             return "Heart rate's \(bpm), under \(floor). Pick it up\(beltHint) to stay in \(status.segment.zone.map { "zone \($0)" } ?? "the zone")."
+        case .walk(let bpm, let resume):
+            return "Heart rate's \(bpm). Walk for a minute; start running again under \(resume)."
+        case .runAgain(let bpm):
+            return "Heart rate's back to \(bpm). Run again\(beltHint), nice and easy."
+        case .unwind(let bpm):
+            return "Heart rate's settled at \(bpm). You can pick it up\(beltHint)."
         }
     }
 

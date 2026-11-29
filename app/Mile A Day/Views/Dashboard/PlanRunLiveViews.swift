@@ -292,7 +292,14 @@ struct PlanRunLiveCard: View {
     /// counting down they are the NEXT block's.
     @ViewBuilder
     private func bigTargets(_ status: PlanRunStatus) -> some View {
-        if !status.finished {
+        if !status.finished, let resume = coach.walkResumeUnder {
+            // A walk break the coach called: the target is the heart rate.
+            HStack(spacing: 8) {
+                bigTargetCell(title: "WALK BREAK", value: "Walk", unit: "")
+                bigTargetCell(title: "RUN AGAIN UNDER", value: "\(resume)", unit: "bpm")
+            }
+            .padding(.top, 2)
+        } else if !status.finished {
             let segment = coach.countingDownTo ?? status.segment
             // After a heart-rate call the coach's moved target replaces the
             // plan's, so the screen says what the voice just said.

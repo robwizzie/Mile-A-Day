@@ -1920,6 +1920,15 @@ extension MADWatchBridge: WCSessionDelegate {
     #if os(iOS)
     func sessionDidBecomeInactive(_ session: WCSession) { }
 
+    /// A Watch-only plan run's grade (`PlanRunWatchGrade`), queued on the
+    /// phone to upload once that workout syncs.
+    func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
+        guard let data = userInfo[PlanRunWatchGrade.userInfoKey] as? Data else { return }
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: .madWatchPlanRunGrade, object: data)
+        }
+    }
+
     func sessionDidDeactivate(_ session: WCSession) {
         // Required when switching watches; re-activate to keep working with the
         // newly-paired device.
@@ -2862,6 +2871,10 @@ struct PlanRunSegment: Codable, Equatable {
 
     /// Scored on heart rate (when there is any).
     var scoresHeartRate: Bool { scoreBy == "hr" || scoreBy == "pace_and_hr" }
+
+    /// A stride: a short timed pick-up (20–40 s). Scored on its own ±4%
+    /// band, from when the runner (or the belt) reaches 95% of its speed.
+    var isStride: Bool { isWork && isDurationBased && (durationSeconds ?? 0) <= 40 }
 }
 
 /// One planned day as the live coach (and the Watch) needs it. The iPhone's
@@ -2880,6 +2893,9 @@ struct PlanRunDay: Codable, Equatable {
     var shoeId: String?
     var shoeName: String?
     var segments: [PlanRunSegment]
+    /// The server day's `version` this session was built from (the grade
+    /// upload's `prescription_version`). Optional: older pushes have none.
+    var version: Int? = nil
 
     var isForToday: Bool { date == Self.dayKey(for: Date()) }
 
@@ -3096,6 +3112,14 @@ enum PlanRunHRCall: Codable, Equatable {
     /// Under the floor: an HR-scored rep's, or zone 2's on an easy block
     /// (walking isn't zone 2).
     case low(bpm: Int, floor: Int)
+    /// Easing off can't hold the zone any more (the target would drop below
+    /// a jog): walk a minute, run again once it's under `resumeUnder`.
+    case walk(bpm: Int, resumeUnder: Int)
+    /// After a walk break: heart rate is back down, run again.
+    case runAgain(bpm: Int)
+    /// Heart rate has settled low in the zone for 2 minutes: the eased
+    /// target steps back toward the plan.
+    case unwind(bpm: Int)
 }
 
 /// What the coach wants said on this tick. The text is each platform's.
@@ -3219,6 +3243,15 @@ struct PlanRunSegmentStats: Codable, Equatable {
     var hrSeconds: Double = 0
     var actualSeconds: Double?
     var actualMiles: Double?
+    /// Heart rate after the grace period only (`hrGrace`): the block's
+    /// settled average, without the climb at its start. Optional: stats
+    /// persisted by older builds have none.
+    var settledHrSum: Double?
+    var settledHrSeconds: Double?
+    /// Strides: pace × seconds while scored, for the stride's own pace.
+    var stridePaceSum: Double?
+    /// Strides: the runner reached 95% of the stride's speed.
+    var strideReached: Bool?
 
     var avgPace: Double? {
         guard let s = actualSeconds, let m = actualMiles, m > 0.01 else { return nil }
@@ -3227,6 +3260,17 @@ struct PlanRunSegmentStats: Codable, Equatable {
     }
 
     var avgHR: Double? { hrSeconds > 0 ? hrSum / hrSeconds : nil }
+
+    var avgHRSettled: Double? {
+        guard let s = settledHrSeconds, s > 0, let sum = settledHrSum else { return nil }
+        return sum / s
+    }
+
+    /// A stride's pace over the part that counted (from 95% of its speed).
+    var stridePace: Double? {
+        guard let sum = stridePaceSum, scoredSeconds > 0 else { return nil }
+        return sum / scoredSeconds
+    }
 }
 
 /// Everything a relaunched tracker needs to pick the plan back up.
@@ -3236,6 +3280,461 @@ struct PlanRunSnapshot: Codable, Equatable {
     var stats: [PlanRunSegmentStats]
     var segmentStartClock: Double
     var segmentStartMiles: Double
+    // Optional, so a snapshot from an older build still decodes.
+    var adjustedPace: Double? = nil
+    var hrCuesThisSegment: Int? = nil
+    var risingCuesThisSegment: Int? = nil
+    var lastMoveClock: Double? = nil
+    var walkResumeUnder: Int? = nil
+    var recorder: PlanRunSeriesRecorder? = nil
+    var cueLog: [PlanRunCueLog]? = nil
+}
+
+/// What else the platform knows on a tick, for the run's series
+/// (`PlanRunSeriesRecorder`). All optional: the Watch passes none.
+struct PlanRunTickExtras {
+    /// Seconds since the heart rate was measured.
+    var hrAgeSeconds: Double? = nil
+    /// ftms | watch | gps | pedometer
+    var speedSource: String? = nil
+    var inclinePct: Double? = nil
+    var cadenceSpm: Double? = nil
+}
+
+/// One coach cue, for the series' `derived.cues` (did the runner follow it?).
+struct PlanRunCueLog: Codable, Equatable {
+    var t_s: Double
+    var kind: String
+    var target_before: Double?
+    var target_after: Double?
+}
+
+/// One 15-second row of the run (contract §2 `series.rows`), encoded as a
+/// positional array in `PlanRunSeries.cols` order.
+struct PlanRunSeriesRow: Codable, Equatable {
+    var t: Double
+    var hr: Double?
+    var hrAge: Double?
+    var speed: Double?
+    var src: String?
+    var incline: Double?
+    var cadence: Double?
+    var seg: Int
+    var target: Double?
+    var adjusted: Double?
+    var cue: String?
+
+    init(t: Double, hr: Double?, hrAge: Double?, speed: Double?, src: String?, incline: Double?,
+         cadence: Double?, seg: Int, target: Double?, adjusted: Double?, cue: String?) {
+        self.t = t; self.hr = hr; self.hrAge = hrAge; self.speed = speed; self.src = src
+        self.incline = incline; self.cadence = cadence; self.seg = seg; self.target = target
+        self.adjusted = adjusted; self.cue = cue
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.unkeyedContainer()
+        try c.encode((t).rounded())
+        func num(_ v: Double?, _ places: Double) throws {
+            if let v, v.isFinite { try c.encode((v * places).rounded() / places) } else { try c.encodeNil() }
+        }
+        try num(hr, 1)
+        try num(hrAge, 1)
+        try num(speed, 100)
+        if let src { try c.encode(src) } else { try c.encodeNil() }
+        try num(incline, 10)
+        try num(cadence, 1)
+        try c.encode(seg)
+        try num(target, 1)
+        try num(adjusted, 1)
+        if let cue { try c.encode(cue) } else { try c.encodeNil() }
+    }
+
+    init(from decoder: Decoder) throws {
+        var c = try decoder.unkeyedContainer()
+        func d() throws -> Double? { try c.decodeNil() ? nil : try c.decode(Double.self) }
+        func str() throws -> String? { try c.decodeNil() ? nil : try c.decode(String.self) }
+        t = try c.decode(Double.self)
+        hr = try d(); hrAge = try d(); speed = try d(); src = try str()
+        incline = try d(); cadence = try d()
+        seg = try c.decode(Int.self)
+        target = try d(); adjusted = try d(); cue = try str()
+    }
+}
+
+/// The run's 15-second series (contract §2).
+struct PlanRunSeries: Codable, Equatable {
+    var v = 1
+    var step_s = 15
+    var cols = ["t_s", "hr", "hr_age_s", "speed_mps", "speed_src", "incline_pct", "cadence_spm",
+                "seg", "target_pace_s", "adjusted_pace_s", "cue"]
+    var rows: [PlanRunSeriesRow]
+}
+
+/// Folds the 1 Hz ticks into 15-second rows: mean heart rate, speed from the
+/// distance covered (or the belt's mean speed), the latest incline/cadence,
+/// the block (server index), the plan's and the coach's target, and the
+/// first cue said in the window. At most 960 rows (4 hours).
+struct PlanRunSeriesRecorder: Codable, Equatable {
+    static let step: Double = 15
+    static let maxRows = 960
+
+    private(set) var rows: [PlanRunSeriesRow] = []
+    private var bucketStart: Double?
+    private var bucketMiles: Double = 0
+    private var hrSum: Double = 0
+    private var hrCount: Double = 0
+    private var hrAge: Double?
+    private var beltSum: Double = 0
+    private var beltCount: Double = 0
+    private var src: String?
+    private var incline: Double?
+    private var cadence: Double?
+    private var seg = 0
+    private var target: Double?
+    private var adjusted: Double?
+    private var cue: String?
+
+    mutating func add(clock: Double, miles: Double, bpm: Double?, beltMps: Double?, extras: PlanRunTickExtras,
+                      seg: Int, target: Double?, adjusted: Double?) {
+        if bucketStart == nil { bucketStart = clock; bucketMiles = miles }
+        if let bpm { hrSum += bpm; hrCount += 1 }
+        if let age = extras.hrAgeSeconds { hrAge = age }
+        if let beltMps { beltSum += beltMps; beltCount += 1 }
+        if let s = extras.speedSource { src = s }
+        if let i = extras.inclinePct { incline = i }
+        if let c = extras.cadenceSpm { cadence = c }
+        self.seg = seg
+        self.target = target
+        self.adjusted = adjusted
+        if let start = bucketStart, clock - start >= Self.step { flush(clock: clock, miles: miles) }
+    }
+
+    mutating func noteCue(_ kind: String) {
+        if cue == nil { cue = kind }
+    }
+
+    /// Closes the open window (the run ended).
+    mutating func finish(clock: Double, miles: Double) {
+        guard let start = bucketStart, clock - start >= 5 else { return }
+        flush(clock: clock, miles: miles)
+    }
+
+    private mutating func flush(clock: Double, miles: Double) {
+        guard let start = bucketStart else { return }
+        let seconds = max(1, clock - start)
+        let speed: Double? = beltCount > 0
+            ? beltSum / beltCount
+            : (miles >= bucketMiles ? (miles - bucketMiles) * 1609.344 / seconds : nil)
+        if rows.count < Self.maxRows {
+            rows.append(PlanRunSeriesRow(
+                t: start, hr: hrCount > 0 ? hrSum / hrCount : nil, hrAge: hrAge,
+                speed: speed.flatMap { $0 >= 0 && $0 < 12 ? $0 : nil }, src: src, incline: incline,
+                cadence: cadence, seg: seg, target: target, adjusted: adjusted, cue: cue))
+        }
+        bucketStart = clock
+        bucketMiles = miles
+        hrSum = 0; hrCount = 0; hrAge = nil; beltSum = 0; beltCount = 0; cue = nil
+    }
+}
+
+/// One rep of a work block, for `derived.reps`.
+struct PlanRunRepSummary: Codable, Equatable {
+    var seg: Int
+    var target_pace_s: Double?
+    var pace_s: Double?
+    var peak_speed_mps: Double?
+    var hr_peak: Double?
+    var hr_end: Double?
+    var hrr60: Double?
+    var cadence: Double?
+    var s_at_or_above_z5_low: Double?
+}
+
+/// How the runner answered a cue (contract §2 `derived.cues`).
+struct PlanRunCueSummary: Codable, Equatable {
+    var t_s: Double
+    var kind: String
+    var target_before: Double?
+    var target_after: Double?
+    /// Seconds until the speed moved 3%+ the way the cue asked; nil if it
+    /// never did (or the cue asked for no speed change).
+    var obeyed_after_s: Double?
+}
+
+/// What the plan learns from the run's series (contract §2 `derived`).
+/// Speeds in m/s, paces in s/mi, heart rate in bpm. Every field optional:
+/// a run without heart rate (no Watch) still sends what it has.
+struct PlanRunDerived: Codable, Equatable {
+    var hr_coverage_pct: Double?
+    var speed_coverage_pct: Double?
+    var source: String?
+    var indoor: Bool?
+    var warmup_end_s: Double?
+    var z2_speed_settled_mps: Double?
+    var z2_speed_end_mps: Double?
+    var speed_fade_pct_at_z2: Double?
+    var speed_at_ref_hr_mps: Double?
+    var ref_hr: Double?
+    var hr_per_mps: Double?
+    var decoupling_pct: Double?
+    var hr_slope_bpm_per_10min: Double?
+    var efficiency_factor: Double?
+    var avg_hr_settled: Double?
+    var time_in_zone_s: [Double]?
+    var above_ceiling_s: Double?
+    var walk_s: Double?
+    var reps: [PlanRunRepSummary]?
+    var stride_delta: Double?
+    var stride_reps_done: Int?
+    var cues: [PlanRunCueSummary]?
+}
+
+/// Builds `PlanRunDerived` from the series. Pure: shared by the phone and
+/// the Watch (a Watch-only plan run computes its own).
+///
+/// Science behind each number: decoupling = Friel's Pa:HR (speed per beat,
+/// first vs second half of the steady running; > 5% = aerobic durability
+/// still building, Maunder 2021); zone-2 speed = the speed held with HR in
+/// zone 2 once settled (minutes 10–20) vs the last 10 minutes; the HR-speed
+/// regression gives the speed at a reference HR (Buchheit 2014: submaximal
+/// HR at a fixed speed tracks fitness) and the runner's own bpm per m/s,
+/// which sizes the live coach's moves; HRR60 = HR drop in the minute after
+/// a rep (Daanen 2012). Walking = moving under 1.6 m/s (≈ 3.6 mph) on a run
+/// block, or a walk break the coach called.
+enum PlanRunDerivedBuilder {
+    static func compute(series rows: [PlanRunSeriesRow], segments: [PlanRunSegment], stats: [PlanRunSegmentStats],
+                        zones: [ClosedRange<Double>]?, cues: [PlanRunCueLog],
+                        source: String?, indoor: Bool?, avgHRSettled: Double?) -> PlanRunDerived {
+        var d = PlanRunDerived()
+        let step = PlanRunSeriesRecorder.step
+        d.source = source
+        d.indoor = indoor
+        d.avg_hr_settled = avgHRSettled.map { ($0 * 10).rounded() / 10 }
+        guard !rows.isEmpty else { return d }
+        let n = Double(rows.count)
+        d.hr_coverage_pct = round1(Double(rows.filter { $0.hr != nil }.count) / n * 100)
+        d.speed_coverage_pct = round1(Double(rows.filter { $0.speed != nil }.count) / n * 100)
+
+        var bySeg: [Int: PlanRunSegment] = [:]
+        for s in segments { bySeg[s.index] = s }
+        // The easy (zone-2) running: steady HR-scored blocks.
+        let z2Seg = segments.first { $0.kind == "steady" && ($0.scoreBy == "hr" || $0.zone == 2) && $0.hrHigh != nil }
+        let z2Band: ClosedRange<Double>? = {
+            if let z = zones, z.count >= 2 { return z[1] }
+            guard let hi = z2Seg?.hrHigh else { return nil }
+            return (z2Seg?.hrLow ?? (hi - 12))...hi
+        }()
+        func isSteady(_ r: PlanRunSeriesRow) -> Bool {
+            guard let seg = bySeg[r.seg] else { return false }
+            return seg.kind == "steady"
+        }
+        func walking(_ r: PlanRunSeriesRow) -> Bool {
+            guard let v = r.speed else { return false }
+            return v > 0.3 && v < 1.6
+        }
+
+        // Warm-up end: first window after 5:00 with HR inside zone 2.
+        if let band = z2Band {
+            d.warmup_end_s = rows.first { $0.t >= 300 && ($0.hr.map { band.contains($0) } ?? false) }?.t
+        }
+        let warm = d.warmup_end_s ?? 300
+        let running = rows.filter { isSteady($0) && $0.t >= warm && $0.hr != nil && ($0.speed ?? 0) >= 1.6 }
+
+        // Zone-2 speed, settled (minutes 10–20) and at the end (last 10).
+        if let band = z2Band {
+            let inZ = running.filter { band.contains($0.hr!) }
+            let settled = inZ.filter { $0.t >= 600 && $0.t < 1200 }.compactMap(\.speed)
+            let endT = (running.last?.t ?? 0) - 600
+            let ending = inZ.filter { $0.t >= max(endT, 1200) }.compactMap(\.speed)
+            d.z2_speed_settled_mps = median(settled).map(round2)
+            d.z2_speed_end_mps = median(ending).map(round2)
+            if let a = d.z2_speed_settled_mps, let b = d.z2_speed_end_mps, a > 0 {
+                d.speed_fade_pct_at_z2 = round1((a - b) / a * 100)
+            }
+        }
+
+        // HR = a + b·speed after warm-up, skipping 90 s after a 5%+ speed change.
+        var fit: [(Double, Double)] = []
+        var lastChange = -Double.infinity
+        var prevSpeed: Double?
+        for r in running {
+            guard let v = r.speed, let hr = r.hr else { continue }
+            if let p = prevSpeed, p > 0, abs(v - p) / p >= 0.05 { lastChange = r.t }
+            prevSpeed = v
+            if r.t - lastChange >= 90 { fit.append((v, hr)) }
+        }
+        if fit.count >= 8 {
+            let mx = fit.map(\.0).reduce(0, +) / Double(fit.count)
+            let my = fit.map(\.1).reduce(0, +) / Double(fit.count)
+            let sxx = fit.map { ($0.0 - mx) * ($0.0 - mx) }.reduce(0, +)
+            let sxy = fit.map { ($0.0 - mx) * ($0.1 - my) }.reduce(0, +)
+            if sxx > 0.01 {
+                let b = sxy / sxx
+                let a = my - b * mx
+                if b > 5, b < 120 {
+                    d.hr_per_mps = round1(b)
+                    let ref = z2Band.map { ($0.lowerBound + $0.upperBound) / 2 } ?? 147
+                    d.ref_hr = ref
+                    let v = (ref - a) / b
+                    if v > 0.5, v < 8 { d.speed_at_ref_hr_mps = round2(v) }
+                }
+            }
+        }
+
+        // Decoupling: speed per beat, first half vs second half (≥ 10 min).
+        let steadyRun = running.filter { !walking($0) }
+        if let first = steadyRun.first?.t, let last = steadyRun.last?.t, last - first >= 600 {
+            let mid = (first + last) / 2
+            func ef(_ rs: [PlanRunSeriesRow]) -> Double? {
+                let hr = rs.compactMap(\.hr).reduce(0, +), v = rs.compactMap(\.speed).reduce(0, +)
+                return hr > 0 ? v / hr : nil
+            }
+            if let a = ef(steadyRun.filter { $0.t < mid }), let b = ef(steadyRun.filter { $0.t >= mid }), a > 0 {
+                d.decoupling_pct = round1((a - b) / a * 100)
+            }
+            let hrMean = steadyRun.compactMap(\.hr).reduce(0, +) / Double(steadyRun.count)
+            let vMean = steadyRun.compactMap(\.speed).reduce(0, +) / Double(steadyRun.count)
+            if hrMean > 0 { d.efficiency_factor = round2(vMean * 60 / hrMean) }
+        }
+
+        // HR slope on constant-speed stretches (±2%, ≥ 5 min): drift at a
+        // fixed belt speed (Coyle & González-Alonso 2001).
+        var slopes: [(slope: Double, weight: Double)] = []
+        var stretch: [PlanRunSeriesRow] = []
+        func closeStretch() {
+            guard let a = stretch.first, let b = stretch.last, b.t - a.t >= 300 else { stretch = []; return }
+            let pts = stretch.compactMap { r in r.hr.map { (r.t, $0) } }
+            guard pts.count >= 6 else { stretch = []; return }
+            let mt = pts.map(\.0).reduce(0, +) / Double(pts.count)
+            let mh = pts.map(\.1).reduce(0, +) / Double(pts.count)
+            let stt = pts.map { ($0.0 - mt) * ($0.0 - mt) }.reduce(0, +)
+            let sth = pts.map { ($0.0 - mt) * ($0.1 - mh) }.reduce(0, +)
+            if stt > 0 { slopes.append((sth / stt * 600, b.t - a.t)) }
+            stretch = []
+        }
+        for r in running {
+            if let v = r.speed, let ref = stretch.first?.speed, ref > 0, abs(v - ref) / ref <= 0.02 {
+                stretch.append(r)
+            } else {
+                closeStretch()
+                stretch = [r]
+            }
+        }
+        closeStretch()
+        if !slopes.isEmpty {
+            let w = slopes.map(\.weight).reduce(0, +)
+            d.hr_slope_bpm_per_10min = round1(slopes.map { $0.slope * $0.weight }.reduce(0, +) / w)
+        }
+
+        // Time in zone (profile zones), above the block's ceiling, walking.
+        if let z = zones, z.count == 5 {
+            var t = [Double](repeating: 0, count: 5)
+            for r in rows { if let hr = r.hr, let i = z.firstIndex(where: { $0.contains(hr.rounded()) }) { t[i] += step } }
+            d.time_in_zone_s = t
+        }
+        d.above_ceiling_s = rows.filter { r in
+            guard let hr = r.hr, let hi = bySeg[r.seg]?.hrHigh else { return false }
+            return hr > hi + 2
+        }.count.toSeconds(step)
+        d.walk_s = rows.filter { r in
+            guard let seg = bySeg[r.seg], seg.kind == "steady" || seg.kind == "recover" else { return false }
+            return walking(r) || r.cue == "walk"
+        }.count.toSeconds(step)
+
+        // Reps (work blocks that aren't strides).
+        var reps: [PlanRunRepSummary] = []
+        let z5Low = zones.flatMap { $0.count == 5 ? $0[4].lowerBound : nil }
+        for (i, seg) in segments.enumerated() where seg.isWork && !seg.isStride {
+            let rs = rows.filter { $0.seg == seg.index }
+            guard !rs.isEmpty else { continue }
+            var rep = PlanRunRepSummary(seg: seg.index)
+            rep.target_pace_s = seg.quotedPace
+            rep.pace_s = stats.indices.contains(i) ? stats[i].avgPace.map { $0.rounded() } : nil
+            rep.peak_speed_mps = rs.compactMap(\.speed).max().map(round2)
+            rep.hr_peak = rs.compactMap(\.hr).max()
+            rep.hr_end = rs.last?.hr
+            if let endT = rs.last?.t, let end = rep.hr_end,
+               let after = rows.first(where: { $0.t >= endT + 60 && $0.t < endT + 90 })?.hr {
+                rep.hrr60 = (end - after).rounded()
+            }
+            let cad = rs.compactMap(\.cadence)
+            if !cad.isEmpty { rep.cadence = (cad.reduce(0, +) / Double(cad.count)).rounded() }
+            if let z5 = z5Low { rep.s_at_or_above_z5_low = rs.filter { ($0.hr ?? 0) >= z5 }.count.toSeconds(step) }
+            reps.append(rep)
+        }
+        if !reps.isEmpty { d.reps = reps }
+
+        // Strides: their pace (from 95% of the speed on) vs target.
+        var deltas: [Double] = []
+        var done = 0
+        for (i, seg) in segments.enumerated() where seg.isStride {
+            guard stats.indices.contains(i), let target = seg.quotedPace, target > 0 else { continue }
+            if stats[i].scoredSeconds >= 10 { done += 1 }
+            if let p = stats[i].stridePace { deltas.append(p / target - 1) }
+        }
+        if !deltas.isEmpty {
+            d.stride_delta = round3(deltas.reduce(0, +) / Double(deltas.count))
+            d.stride_reps_done = done
+        }
+
+        // Did the runner follow each cue (a 3%+ speed move the right way)?
+        var cueRows: [PlanRunCueSummary] = []
+        for c in cues {
+            var sum = PlanRunCueSummary(t_s: c.t_s, kind: c.kind, target_before: c.target_before, target_after: c.target_after)
+            let wantSlower: Bool?
+            switch c.kind {
+            case "high", "rising", "walk", "pace_fast": wantSlower = true
+            case "low", "unwind", "run_again", "pace_slow": wantSlower = false
+            default: wantSlower = nil
+            }
+            if let wantSlower, let at = rows.last(where: { $0.t <= c.t_s })?.speed, at > 0 {
+                let later = rows.first { r in
+                    guard r.t > c.t_s, r.t <= c.t_s + 300, let v = r.speed else { return false }
+                    return wantSlower ? v <= at * 0.97 : v >= at * 1.03
+                }
+                sum.obeyed_after_s = later.map { max(0, $0.t - c.t_s) }
+            }
+            cueRows.append(sum)
+        }
+        if !cueRows.isEmpty { d.cues = cueRows }
+        return d
+    }
+
+    private static func median(_ xs: [Double]) -> Double? {
+        guard !xs.isEmpty else { return nil }
+        let s = xs.sorted()
+        let m = s.count / 2
+        return s.count % 2 == 0 ? (s[m - 1] + s[m]) / 2 : s[m]
+    }
+    private static func round1(_ x: Double) -> Double { (x * 10).rounded() / 10 }
+    private static func round2(_ x: Double) -> Double { (x * 100).rounded() / 100 }
+    private static func round3(_ x: Double) -> Double { (x * 1000).rounded() / 1000 }
+}
+
+private extension Int {
+    func toSeconds(_ step: Double) -> Double { Double(self) * step }
+}
+
+extension Notification.Name {
+    /// The Watch sent a Watch-only plan run's grade (`PlanRunWatchGrade`
+    /// JSON as the object); `PlanRunCoachV2` queues it for upload.
+    static let madWatchPlanRunGrade = Notification.Name("madWatchPlanRunGrade")
+}
+
+/// A Watch-only plan run's grade, sent to the iPhone (`transferUserInfo`,
+/// key `planRunGrade`) to upload once that workout syncs.
+struct PlanRunWatchGrade: Codable, Equatable {
+    static let userInfoKey = "planRunGrade"
+    var date: String
+    var workoutUUID: String
+    var actualMiles: Double
+    var segments: [PlanRunSegmentStats]
+    var repPaces: [Double]
+    var avgHR: Double?
+    var series: PlanRunSeries?
+    var derived: PlanRunDerived?
+    var prescriptionVersion: Int?
+    var endedAt: Date
 }
 
 /// Decides, one tick at a time, what the plan coach should say. Rules
@@ -3246,16 +3745,25 @@ struct PlanRunSnapshot: Codable, Equatable {
 ///    band, with a minimum gap and a per-segment cap ("fewer cues" doubles
 ///    the gaps and lowers the cap). Never in the last 15 s of a segment.
 ///  - Heart rate only when there is some, and only once it has had time to
-///    rise (`hrGrace`: the run's first 3 minutes, a block's first 90 s):
-///    over the ceiling, or climbing to within 5 bpm of it ("ease off before
-///    zone 3"); a rep's floor waits 5 minutes; none on reps under 2 minutes.
-///    HR-scored blocks and easy runs over 45 minutes hold HR and let the
-///    pace slow; such a block is SCORED on heart rate too (`score`).
+///    rise (`hrGrace`: the run's first 5 minutes, a block's first 90 s).
+///    On an HR block the coach is a dead-time-aware controller aimed at the
+///    zone's MIDDLE: a target move waits 2 minutes before the next (heart
+///    rate answers a speed change in 1–3 minutes), nothing is said while the
+///    heart rate is already falling after a move, the eased target UNWINDS
+///    back toward the plan once the heart rate has sat in the lower half of
+///    the zone for 2 minutes, and when easing off would mean shuffling
+///    slower than a jog it calls a walk break instead (run/walk, rule 19).
+///    Step size comes from the runner's own bpm-per-speed slope when known.
+///  - Tempo (`pace_and_hr`) work is paced; heart rate is only a ceiling
+///    guard after 3 minutes of the rep. No HR on reps under 2 minutes.
 ///  - No heart rate: how it should feel, at the start of a segment (the
 ///    platform adds it) and every 10 minutes on a long easy block.
 struct PlanRunCoachEngine {
     let day: PlanRunDay
     var fewerCues: Bool
+    /// The runner's own heart-rate response, bpm per m/s (a previous run's
+    /// `derived.hr_per_mps`): sizes each target move. nil = 4% steps.
+    var hrPerMps: Double?
     private(set) var tracker: PlanRunTracker
     private(set) var status: PlanRunStatus?
     /// Smoothed pace (or the belt's) this tick, seconds per mile.
@@ -3263,16 +3771,21 @@ struct PlanRunCoachEngine {
     /// 15 s average heart rate, nil without a source.
     private(set) var heartRate: Double?
     /// The pace (s/mi) the coach has moved this block to after a heart-rate
-    /// call: slower when it said ease off, faster when it said pick it up.
-    /// What the screens show as the target from then on (the plan's number
-    /// stays the plan's); nil until a call, reset each block.
+    /// call: slower when it said ease off, faster when it said pick it up,
+    /// back toward the plan when it unwinds. What the screens show as the
+    /// target (the plan's number stays the plan's); nil = the plan's.
     private(set) var adjustedPace: Double?
+    /// A walk break is on: run again once the heart rate is under this.
+    private(set) var walkResumeUnder: Int?
     private(set) var stats: [PlanRunSegmentStats]
+    private(set) var recorder = PlanRunSeriesRecorder()
+    private(set) var cueLog: [PlanRunCueLog] = []
 
     private var paceWindow = PlanRunPaceWindow(span: 20)
     private var hrWindow = PlanRunHRWindow()
     private var hrTrend = PlanRunHRTrend()
     private var lastClock: Double?
+    private var lastMiles: Double = 0
     private var segmentStartClock: Double = 0
     private var segmentStartMiles: Double = 0
     // Per-segment cue state.
@@ -3282,10 +3795,17 @@ struct PlanRunCoachEngine {
     private var lastPaceCueClock = -Double.infinity
     private var lastHRCueClock = -Double.infinity
     private var lastFeelClock = -Double.infinity
+    private var lastMoveClock = -Double.infinity
+    private var lowHalfSince: Double?
     private var paceCuesThisSegment = 0
     private var hrCuesThisSegment = 0
     private var risingCuesThisSegment = 0
     private var lastPaceCall: PlanRunPaceCall?
+
+    /// Slowest a block's eased target goes before the coach calls a walk
+    /// break instead: about 4.3 mph (13:57/mi, near the walk–run transition,
+    /// Hreljac 1993), or one step past the plan when the plan is that slow.
+    static func walkFloorPace(plan: Double) -> Double { max(837, plan * 1.04) }
 
     init(day: PlanRunDay, fewerCues: Bool) {
         self.day = day
@@ -3305,19 +3825,32 @@ struct PlanRunCoachEngine {
         segmentStartClock = snapshot.segmentStartClock
         segmentStartMiles = snapshot.segmentStartMiles
         lastCueClock = snapshot.segmentStartClock
+        adjustedPace = snapshot.adjustedPace
+        hrCuesThisSegment = snapshot.hrCuesThisSegment ?? 0
+        risingCuesThisSegment = snapshot.risingCuesThisSegment ?? 0
+        lastMoveClock = snapshot.lastMoveClock ?? -Double.infinity
+        walkResumeUnder = snapshot.walkResumeUnder
+        recorder = snapshot.recorder ?? PlanRunSeriesRecorder()
+        cueLog = snapshot.cueLog ?? []
     }
 
     var snapshot: PlanRunSnapshot {
         PlanRunSnapshot(day: day, tracker: tracker, stats: stats,
-                        segmentStartClock: segmentStartClock, segmentStartMiles: segmentStartMiles)
+                        segmentStartClock: segmentStartClock, segmentStartMiles: segmentStartMiles,
+                        adjustedPace: adjustedPace, hrCuesThisSegment: hrCuesThisSegment,
+                        risingCuesThisSegment: risingCuesThisSegment,
+                        lastMoveClock: lastMoveClock.isFinite ? lastMoveClock : nil,
+                        walkResumeUnder: walkResumeUnder, recorder: recorder, cueLog: cueLog)
     }
 
     var isFinished: Bool { tracker.finished }
 
     /// One tick. `clock` = wall time minus manual pauses; `miles` = the run's
     /// distance; `beltPace` = the paired treadmill's speed as a pace (it wins
-    /// over GPS/pedometer); `heartRate` = the latest bpm, nil without a source.
-    mutating func tick(clock: Double, miles: Double, beltPace: Double?, heartRate bpm: Double?) -> [PlanRunEvent] {
+    /// over GPS/pedometer); `heartRate` = the latest bpm, nil without a source
+    /// (callers pass nil once a reading is 20 s old).
+    mutating func tick(clock: Double, miles: Double, beltPace: Double?, heartRate bpm: Double?,
+                       extras: PlanRunTickExtras = PlanRunTickExtras()) -> [PlanRunEvent] {
         paceWindow.add(clock: clock, miles: miles)
         pace = beltPace ?? paceWindow.pace
         hrWindow.add(clock: clock, bpm: bpm)
@@ -3325,6 +3858,7 @@ struct PlanRunCoachEngine {
         hrTrend.add(clock: clock, average: heartRate)
         let dt = lastClock.map { min(max(clock - $0, 0), 3) } ?? 0
         lastClock = clock
+        lastMiles = miles
 
         let before = status
         let change = tracker.step(miles: miles, clock: clock)
@@ -3332,27 +3866,32 @@ struct PlanRunCoachEngine {
         if let before, dt > 0 { score(before, dt: dt, clock: clock) }
         status = fresh
 
+        var events: [PlanRunEvent]
         switch change {
         case .some(.began):
             startSegment(clock: clock, miles: miles)
-            return [.began]
+            events = [.began]
         case .some(.advanced):
             if let before { closeSegment(before.index, clock: clock, miles: miles) }
             let countedDown = leadFired && goFired
             startSegment(clock: clock, miles: miles)
-            return [.advanced(countedDown: countedDown)]
+            events = [.advanced(countedDown: countedDown)]
         case .some(.finished):
             closeSegment(fresh.index, clock: clock, miles: miles)
-            return [.finished]
+            events = [.finished]
         case .none:
-            break
+            events = fresh.finished ? [] : (cue(fresh, clock: clock).map { [$0] } ?? [])
         }
-        guard !fresh.finished else { return [] }
-        return cue(fresh, clock: clock).map { [$0] } ?? []
+        for event in events { log(event, clock: clock) }
+        recorder.add(clock: clock, miles: miles, bpm: bpm,
+                     beltMps: beltPace.map { 1609.344 / $0 }, extras: extras,
+                     seg: fresh.segment.index, target: fresh.segment.quotedPace, adjusted: adjustedPace)
+        return events
     }
 
-    /// The run ended: close the segment in progress.
+    /// The run ended: close the segment in progress and the series.
     mutating func close(clock: Double, miles: Double) {
+        recorder.finish(clock: clock, miles: miles)
         guard !tracker.finished, let status else { return }
         closeSegment(status.index, clock: clock, miles: miles)
     }
@@ -3360,7 +3899,7 @@ struct PlanRunCoachEngine {
     /// Paces of the work segments that were run, seconds per mile.
     var repPaces: [Double] {
         zip(tracker.segments, stats).compactMap { segment, stat in
-            segment.isWork ? stat.avgPace : nil
+            segment.isWork && !segment.isStride ? stat.avgPace : nil
         }
     }
 
@@ -3370,6 +3909,42 @@ struct PlanRunCoachEngine {
         guard seconds > 0 else { return nil }
         return stats.map(\.hrSum).reduce(0, +) / seconds
     }
+
+    /// The run's average heart rate after each block's grace period.
+    var averageHeartRateSettled: Double? {
+        let seconds = stats.compactMap(\.settledHrSeconds).reduce(0, +)
+        guard seconds > 0 else { return nil }
+        return stats.compactMap(\.settledHrSum).reduce(0, +) / seconds
+    }
+
+    private mutating func log(_ event: PlanRunEvent, clock: Double) {
+        let kind: String
+        switch event {
+        case .heartRate(let call):
+            switch call {
+            case .high: kind = "high"
+            case .rising: kind = "rising"
+            case .low: kind = "low"
+            case .walk: kind = "walk"
+            case .runAgain: kind = "run_again"
+            case .unwind: kind = "unwind"
+            }
+        case .pace(let call):
+            switch call {
+            case .fast: kind = "pace_fast"
+            case .slow: kind = "pace_slow"
+            case .onTarget: return
+            }
+        default:
+            return
+        }
+        recorder.noteCue(kind)
+        if cueLog.count < 200 {
+            cueLog.append(PlanRunCueLog(t_s: clock, kind: kind, target_before: lastTargetBefore,
+                                        target_after: adjustedPace ?? status?.segment.quotedPace))
+        }
+    }
+    private var lastTargetBefore: Double?
 
     // MARK: Segments
 
@@ -3382,6 +3957,8 @@ struct PlanRunCoachEngine {
         hrCuesThisSegment = 0
         risingCuesThisSegment = 0
         adjustedPace = nil
+        walkResumeUnder = nil
+        lowHalfSince = nil
         lastPaceCall = nil
         // A segment change was just announced: every correction waits a full
         // gap, and the feel reminder counts from here.
@@ -3389,6 +3966,7 @@ struct PlanRunCoachEngine {
         lastPaceCueClock = clock
         lastHRCueClock = clock
         lastFeelClock = clock
+        lastMoveClock = -Double.infinity
     }
 
     private mutating func closeSegment(_ position: Int, clock: Double, miles: Double) {
@@ -3398,27 +3976,57 @@ struct PlanRunCoachEngine {
     }
 
     /// Heart rate lags effort by 1–3 minutes, so it isn't held to a band
-    /// until it has had time to get there: the run's first 3 minutes (you
-    /// can't start in zone 2), and each block's first 90 s, or 2 minutes on
-    /// a cool-down after harder running.
+    /// until it has had time to get there: the run's first 5 minutes (you
+    /// can't start in zone 2; research rule 16), and each block's first
+    /// 90 s, or 2 minutes on a cool-down after harder running.
     static func hrGrace(_ segment: PlanRunSegment, clock: Double, segmentSeconds: Double) -> Bool {
-        clock < 180 || segmentSeconds < (segment.isCooldown ? 120 : 90)
+        clock < 300 || segmentSeconds < (segment.isCooldown ? 120 : 90)
     }
 
     private mutating func score(_ status: PlanRunStatus, dt: Double, clock: Double) {
         let position = status.index
         guard stats.indices.contains(position), !status.finished else { return }
+        let segment = status.segment
         if let bpm = heartRate {
             stats[position].hrSum += bpm * dt
             stats[position].hrSeconds += dt
+            if !Self.hrGrace(segment, clock: clock, segmentSeconds: status.segmentSeconds) {
+                stats[position].settledHrSum = (stats[position].settledHrSum ?? 0) + bpm * dt
+                stats[position].settledHrSeconds = (stats[position].settledHrSeconds ?? 0) + dt
+            }
+        }
+        // Strides: their own ±4% band, from the moment the runner (or the
+        // belt, which takes seconds to spin up) reaches 95% of the speed.
+        if segment.isStride, let target = segment.quotedPace, target > 0 {
+            guard let pace, pace > 0 else { return }
+            if stats[position].strideReached != true {
+                guard pace <= target / 0.95 else { return }
+                stats[position].strideReached = true
+            }
+            stats[position].scoredSeconds += dt
+            stats[position].stridePaceSum = (stats[position].stridePaceSum ?? 0) + pace * dt
+            if pace < target * 0.96 {
+                stats[position].fastSeconds += dt
+            } else if pace > target * 1.04 {
+                stats[position].slowSeconds += dt
+            } else {
+                stats[position].inBandSeconds += dt
+            }
+            return
         }
         guard status.segmentSeconds >= 15 else { return }
-        let segment = status.segment
         switch segment.scoreBy ?? "" {
         case "effort":
             // Judged by how it felt, not by a number.
             return
         case "hr" where segment.hrHigh != nil || segment.hrLow != nil:
+            // A walk break the coach called is the prescription on an HR
+            // day, not a miss.
+            if walkResumeUnder != nil {
+                stats[position].scoredSeconds += dt
+                stats[position].inBandSeconds += dt
+                return
+            }
             if let bpm = heartRate {
                 // An HR-scored block is on target while the heart rate is in
                 // its zone, however much the pace had to slow to keep it there.
@@ -3446,6 +4054,7 @@ struct PlanRunCoachEngine {
             }
             return
         default:
+            // pace, pace_and_hr (pace governs tempo work), and the rest.
             break
         }
         guard let band = segment.paceBand, let pace else { return }
@@ -3471,6 +4080,7 @@ struct PlanRunCoachEngine {
     private mutating func cue(_ status: PlanRunStatus, clock: Double) -> PlanRunEvent? {
         let segment = status.segment
         let left = eta(status)
+        trackLowHalf(segment, clock: clock)
 
         // The countdown outranks everything and ignores every gap: it has to
         // land on time. Needs >5 s of runway for "3, 2, 1".
@@ -3492,13 +4102,15 @@ struct PlanRunCoachEngine {
         guard clock - lastCueClock >= (fewerCues ? 25 : 12) else { return nil }
 
         if let call = heartRateCall(status, clock: clock) {
-            adjust(for: call, segment: status.segment)
+            lastTargetBefore = adjustedPace ?? segment.quotedPace
+            adjust(for: call, segment: segment, clock: clock)
             hrCuesThisSegment += 1
             lastHRCueClock = clock
             lastCueClock = clock
             return .heartRate(call)
         }
         if let call = paceCall(status, clock: clock) {
+            lastTargetBefore = adjustedPace ?? segment.quotedPace
             paceCuesThisSegment += 1
             lastPaceCall = call
             lastPaceCueClock = clock
@@ -3515,6 +4127,30 @@ struct PlanRunCoachEngine {
         return nil
     }
 
+    /// The zone's middle: what the controller aims at.
+    private static func zoneMiddle(_ segment: PlanRunSegment) -> Double? {
+        let ceiling = (segment.hrHigh ?? 0) > 0 ? segment.hrHigh : nil
+        let floor = (segment.hrLow ?? 0) > 0 ? segment.hrLow : nil
+        switch (floor, ceiling) {
+        case let (f?, c?): return (f + c) / 2
+        case let (nil, c?): return c - 6
+        case let (f?, nil): return f + 6
+        default: return nil
+        }
+    }
+
+    /// When the heart rate entered the lower half of the zone (floor to
+    /// middle) and has stayed there; nil once it leaves.
+    private mutating func trackLowHalf(_ segment: PlanRunSegment, clock: Double) {
+        guard let bpm = heartRate, let mid = Self.zoneMiddle(segment) else { lowHalfSince = nil; return }
+        let floor = (segment.hrLow ?? 0) > 0 ? segment.hrLow! - 3 : -Double.infinity
+        if bpm <= mid, bpm >= floor {
+            if lowHalfSince == nil { lowHalfSince = clock }
+        } else {
+            lowHalfSince = nil
+        }
+    }
+
     private mutating func heartRateCall(_ status: PlanRunStatus, clock: Double) -> PlanRunHRCall? {
         let segment = status.segment
         guard let bpm = heartRate else { return nil }
@@ -3524,54 +4160,118 @@ struct PlanRunCoachEngine {
         let ceiling = (segment.hrHigh ?? 0) > 0 ? segment.hrHigh : nil
         let floor = (segment.hrLow ?? 0) > 0 ? segment.hrLow : nil
         guard ceiling != nil || floor != nil else { return nil }
-        // Said as soon as the heart rate has had time to rise (the grace the
-        // score uses), so a short easy run is still coached. No cap: while it
-        // stays out of the zone the coach keeps saying so, each reminder a
-        // little further apart (60, 90, 120 s, then every 2 minutes; double
-        // with fewer cues), so it never goes quiet on a climbing heart rate.
         let settled = !Self.hrGrace(segment, clock: clock, segmentSeconds: status.segmentSeconds)
         guard settled else { return nil }
-        let base: Double = fewerCues ? 120 : 60
-        let gap = base * (1 + 0.5 * Double(min(hrCuesThisSegment, 2)))
-        guard clock - lastHRCueClock >= gap else { return nil }
         let slack: Double = segment.isCooldown ? 8 : 2
+        let trend = hrTrend.risePerMinute ?? 0
+        let sinceMove = clock - lastMoveClock
+        // Reminders while it stays out of the zone get a little further apart
+        // (60, 90, then 120 s; double with fewer cues), never capped.
+        let base: Double = fewerCues ? 120 : 60
+        let gapOK = clock - lastHRCueClock >= base * (1 + 0.5 * Double(min(hrCuesThisSegment, 2)))
+
+        // Tempo work: pace governs; heart rate only guards the ceiling after
+        // 3 minutes of the rep (VO₂ kinetics: HR keeps rising through it).
+        if segment.isWork, segment.scoreBy == "pace_and_hr" {
+            guard let ceiling, status.segmentSeconds >= 180, bpm > ceiling + slack, gapOK else { return nil }
+            return .high(bpm: Int(bpm.rounded()), ceiling: Int(ceiling.rounded()))
+        }
+
+        // A walk break: run again once it's well down.
+        if let resume = walkResumeUnder {
+            return bpm < Double(resume) ? .runAgain(bpm: Int(bpm.rounded())) : nil
+        }
+
         if let ceiling, bpm > ceiling + slack {
+            // Already coming down after a move: give it time (dead time).
+            if trend <= -2, sinceMove < 180 { return nil }
+            guard gapOK else { return nil }
+            // Easing further would drop below a jog: walk instead.
+            if sinceMove >= 120, let plan = segment.quotedPace ?? pace,
+               (proposedSlower(plan: plan) ?? 0) > Self.walkFloorPace(plan: plan) {
+                return .walk(bpm: Int(bpm.rounded()), resumeUnder: Int((ceiling - 10).rounded()))
+            }
             return .high(bpm: Int(bpm.rounded()), ceiling: Int(ceiling.rounded()))
         }
         // Climbing toward it: within 5 bpm of the ceiling and still rising
-        // (2+ bpm a minute). Twice a block (once with fewer cues).
-        if let ceiling, !segment.isCooldown, bpm >= ceiling - 5, bpm <= ceiling + slack,
-           let rise = hrTrend.risePerMinute, rise >= 2,
+        // (2+ bpm a minute), and the last move has had time to work.
+        if let ceiling, !segment.isCooldown, bpm >= ceiling - 5, trend >= 2, sinceMove >= 120, gapOK,
            risingCuesThisSegment < (fewerCues ? 1 : 2) {
             risingCuesThisSegment += 1
             return .rising(bpm: Int(bpm.rounded()), ceiling: Int(ceiling.rounded()))
+        }
+        // Settled low in the zone for 2 minutes after an ease-off: give some
+        // speed back (unwind), one step at a time.
+        if let adjusted = adjustedPace, let plan = segment.quotedPace, adjusted > plan * 1.01,
+           let since = lowHalfSince, clock - since >= 120, sinceMove >= 120, trend < 2,
+           clock - lastHRCueClock >= 60 {
+            return .unwind(bpm: Int(bpm.rounded()))
         }
         // Under the floor: HR rises slowly, so not in the first 5 minutes
         // of the run or 90 s of a block; never on a warm-up or cool-down
         // (they're meant to be gentle), and only clearly under (3+ bpm).
         guard let floorBpm = floor, clock >= 5 * 60, status.segmentSeconds >= 90,
-              !segment.isWarmup, !segment.isCooldown else { return nil }
+              !segment.isWarmup, !segment.isCooldown, sinceMove >= 120, gapOK else { return nil }
         if bpm < floorBpm - (segment.isWork ? 5 : 3) {
             return .low(bpm: Int(bpm.rounded()), floor: Int(floorBpm.rounded()))
         }
         return nil
     }
 
-    /// Moves the block's target after a heart-rate call, from what the
-    /// runner is doing now: 4% slower to ease off (about 0.2 mph at 5 mph),
-    /// 4% faster to pick it up. Each further call moves it again, never past
-    /// 35% off the plan's pace either way.
-    private mutating func adjust(for call: PlanRunHRCall, segment: PlanRunSegment) {
-        guard let plan = segment.quotedPace ?? pace else { return }
-        let now = [pace, adjustedPace].compactMap { $0 }
-        let next: Double
-        switch call {
-        // From the slower of what they run and the last target: slowing
-        // further than they already have, never back up to the plan.
-        case .high, .rising: next = (now.max() ?? plan) * 1.04
-        case .low: next = (now.min() ?? plan) / 1.04
+    /// The pace an ease-off would move to: from the slower of what they run
+    /// and the current target, by the runner's own bpm-per-speed slope
+    /// (aiming at the zone middle), else 4%; each move 2–8%.
+    private func proposedSlower(plan: Double) -> Double? {
+        guard let segment = status?.segment else { return nil }
+        let from = [pace, adjustedPace].compactMap { $0 }.max() ?? plan
+        var factor = 1.04
+        if let k = hrPerMps, k > 5, k < 120, let bpm = heartRate, let mid = Self.zoneMiddle(segment) {
+            let speed = 1609.344 / from
+            let newSpeed = speed - max(0, bpm - mid) / k
+            if newSpeed > 0 { factor = min(max(speed / newSpeed, 1.02), 1.08) }
         }
-        adjustedPace = min(max(next, plan / 1.35), plan * 1.35)
+        return from * factor
+    }
+
+    /// Moves the block's target after a heart-rate call. Never slower than
+    /// the walk floor (that's a walk break) or past 35% faster than the plan.
+    private mutating func adjust(for call: PlanRunHRCall, segment: PlanRunSegment, clock: Double) {
+        // Tempo work is paced: an HR guard there never moves the target.
+        if segment.isWork, segment.scoreBy == "pace_and_hr" { return }
+        guard let plan = segment.quotedPace ?? pace else { return }
+        let floorPace = Self.walkFloorPace(plan: plan)
+        let now = [pace, adjustedPace].compactMap { $0 }
+        var next: Double?
+        switch call {
+        case .high:
+            next = min(proposedSlower(plan: plan) ?? plan * 1.04, floorPace)
+        case .rising:
+            // Half a step: it's still under the ceiling.
+            let from = now.max() ?? plan
+            next = min(from * 1.02, floorPace)
+        case .low:
+            next = (now.min() ?? plan) / 1.04
+        case .unwind(let bpm):
+            // Well under the middle: straight back to the plan; else a step.
+            let mid = Self.zoneMiddle(segment) ?? Double(bpm)
+            let stepped = (adjustedPace ?? plan) / 1.04
+            next = Double(bpm) <= mid - 3 || stepped <= plan * 1.01 ? nil : stepped
+        case .walk(_, let resume):
+            walkResumeUnder = resume
+            lastMoveClock = clock
+            return
+        case .runAgain:
+            walkResumeUnder = nil
+            lowHalfSince = nil
+            next = floorPace
+        }
+        if let n = next {
+            adjustedPace = min(max(n, plan / 1.35), floorPace)
+            if let a = adjustedPace, abs(a - plan) / plan < 0.01 { adjustedPace = nil }
+        } else {
+            adjustedPace = nil
+        }
+        lastMoveClock = clock
     }
 
     private func paceCall(_ status: PlanRunStatus, clock: Double) -> PlanRunPaceCall? {
@@ -3579,6 +4279,8 @@ struct PlanRunCoachEngine {
         // Scored on heart rate with a heart rate: it alone decides faster or
         // slower (`heartRateCall`), so pace never argues with it.
         if heartRate != nil, segment.scoreBy == "hr" { return nil }
+        // A stride's own band (±4%) is the score; the voice stays out of it.
+        if segment.isStride { return nil }
         guard let call = PlanRunPaceCall.judge(pace: pace, segment: segment) else { return nil }
         let gap: Double = segment.isWork ? (fewerCues ? 60 : 30) : (fewerCues ? 180 : 75)
         guard paceCuesThisSegment < (fewerCues ? 2 : 3), clock - lastPaceCueClock >= gap else { return nil }

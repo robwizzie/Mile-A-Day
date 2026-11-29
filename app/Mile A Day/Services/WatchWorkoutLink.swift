@@ -68,6 +68,12 @@ final class WatchWorkoutLink: NSObject {
         return lastHeartRate
     }
 
+    /// Seconds since the Watch measured the latest heart rate, nil without one.
+    var heartRateAge: Double? {
+        guard let at = lastHeartRateAt else { return nil }
+        return max(0, Date().timeIntervalSince(at))
+    }
+
     @ObservationIgnored private var lastHeartRate: Double?
     @ObservationIgnored private var lastHeartRateAt: Date?
     @ObservationIgnored private var session: HKWorkoutSession?
