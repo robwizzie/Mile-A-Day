@@ -826,7 +826,7 @@ struct BuildDayTool: Tool {
             if let draft {
                 do {
                     r = try await RunPlanV2Service.draftBuildDay(request: draft, localDate: change.local_date, spec: change.after)
-                } catch where RunPlanV2Service.isMissingEndpoint(error) {
+                } catch let error where RunPlanV2Service.isMissingEndpoint(error) {
                     r = try await RunPlanV2Service.buildDay(localDate: change.local_date, day: change.after)
                 }
             } else {
@@ -865,7 +865,7 @@ struct ValidateTool: Tool {
             if let draft {
                 do {
                     r = try await RunPlanV2Service.draftValidate(request: draft, changes: changes)
-                } catch where RunPlanV2Service.isMissingEndpoint(error) {
+                } catch let error where RunPlanV2Service.isMissingEndpoint(error) {
                     r = try await RunPlanV2Service.validate(changes)
                 }
             } else {
