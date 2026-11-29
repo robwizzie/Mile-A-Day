@@ -41,6 +41,10 @@ struct PendingWorkoutSave: Codable {
     let stagedAt: Date
     /// Optional for the persisted-Codable reason (ios.md).
     var attempts: Int?
+    /// The calories the finish decided (`WorkoutEnergyEstimate.resolve`:
+    /// the Watch's, heart rate's or the gait estimate), so a re-save writes
+    /// the same number. nil for walks staged by an older build.
+    var activeKilocalories: Double? = nil
 
     /// Metadata key carrying `sessionId` on the saved `HKWorkout`.
     static let sessionMetadataKey = "MAD_tracked_session"
@@ -276,10 +280,13 @@ final class PendingWorkoutSaver {
             ))
         }
         if !healthManager.isActiveEnergySharingDenied(),
-           let energy = WorkoutEnergyEstimate.sample(
+           let energy = save.activeKilocalories.flatMap({
+               WorkoutEnergyEstimate.sample(kilocalories: $0, start: save.startDate, end: save.endDate)
+           }) ?? WorkoutEnergyEstimate.sample(
                meters: meters,
                activeSeconds: save.activeSeconds,
                bodyMassKilograms: nil,
+               gait: WorkoutEnergyEstimate.gait(for: HKWorkoutActivityType(rawValue: save.activityTypeRaw)),
                start: save.startDate,
                end: save.endDate
            ) {

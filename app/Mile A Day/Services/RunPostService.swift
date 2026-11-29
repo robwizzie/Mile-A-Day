@@ -286,7 +286,8 @@ enum RunPostService {
         WorkoutEnergyEstimate.activeKilocalories(
             meters: workout.madDistanceMiles * 1609.344,
             activeSeconds: workout.madDuration,
-            bodyMassKilograms: nil
+            bodyMassKilograms: nil,
+            gait: WorkoutEnergyEstimate.gait(for: workout.workoutActivityType)
         ) ?? 0
     }
 

@@ -84,6 +84,39 @@ final class WatchWorkoutLink: NSObject {
     @ObservationIgnored private var installed = false
     @ObservationIgnored private var startAttempt = 0
 
+    // The run's energy inputs (`WorkoutEnergyEstimate`): a time-weighted
+    // average of the Watch's heart rate, and the Watch session's own measured
+    // active energy. Reset when a run starts; read at the finish, before
+    // `runEnded()` (which keeps them, so the save can still read them).
+    @ObservationIgnored private var hrWeightedSum = 0.0
+    @ObservationIgnored private var hrWeightedSeconds = 0.0
+    @ObservationIgnored private var energyOffset = 0.0
+    @ObservationIgnored private var lastEnergyRaw: Double?
+    @ObservationIgnored private var energyKilocalories: Double?
+    @ObservationIgnored private var energyFirstAt: Date?
+    @ObservationIgnored private var energyLastAt: Date?
+
+    /// What the finish uses for calories: the run's average heart rate, the
+    /// Watch's measured active kcal, and how many seconds that figure covers.
+    struct RunEnergy {
+        let averageHeartRate: Double?
+        let watchKilocalories: Double?
+        let watchCoverageSeconds: TimeInterval
+    }
+
+    /// Only for the run in progress: a workout the Watch wasn't asked to
+    /// join (`runStarted` never ran) reads nothing, never a previous run's.
+    var runEnergy: RunEnergy {
+        guard runActive else {
+            return RunEnergy(averageHeartRate: nil, watchKilocalories: nil, watchCoverageSeconds: 0)
+        }
+        let coverage = (energyFirstAt.flatMap { first in energyLastAt.map { $0.timeIntervalSince(first) } }) ?? 0
+        return RunEnergy(
+            averageHeartRate: hrWeightedSeconds >= 60 ? hrWeightedSum / hrWeightedSeconds : nil,
+            watchKilocalories: energyKilocalories,
+            watchCoverageSeconds: max(0, coverage))
+    }
+
     private override init() { super.init() }
 
     private var healthStore: HKHealthStore { HealthKitManager.shared.healthStore }
@@ -120,6 +153,13 @@ final class WatchWorkoutLink: NSObject {
         pendingCommand = nil
         lastHeartRate = nil
         lastHeartRateAt = nil
+        hrWeightedSum = 0
+        hrWeightedSeconds = 0
+        energyOffset = 0
+        lastEnergyRaw = nil
+        energyKilocalories = nil
+        energyFirstAt = nil
+        energyLastAt = nil
         if session != nil {
             // The Watch is already mirrored (a relaunch it reconnected to).
             state = .connected
@@ -284,11 +324,27 @@ final class WatchWorkoutLink: NSObject {
             case .heartRate(let bpm, let at)?:
                 let when = min(at, Date())
                 if when > (lastHeartRateAt ?? .distantPast) {
+                    // Each reading stands for the time since the last one
+                    // (at most 10 s: a gap is no data, not a long reading).
+                    if runActive, bpm > 30, bpm < 240 {
+                        let span = lastHeartRateAt.map { min(max(when.timeIntervalSince($0), 0), 10) } ?? 0
+                        hrWeightedSum += bpm * span
+                        hrWeightedSeconds += span
+                    }
                     lastHeartRate = bpm
                     lastHeartRateAt = when
                 }
             case .motion(let miles, let at)?:
                 if runActive { WorkoutLocationManager.shared.ingestWatchMotion(miles: miles, at: at) }
+            case .energy(let kcal, let at)?:
+                guard runActive, kcal.isFinite, kcal >= 0 else { break }
+                // A reconnected Watch session counts from zero again.
+                if let last = lastEnergyRaw, kcal < last - 1 { energyOffset += last }
+                lastEnergyRaw = kcal
+                energyKilocalories = kcal + energyOffset
+                let when = min(at, Date())
+                if energyFirstAt == nil { energyFirstAt = when }
+                energyLastAt = when
             case .ended?:
                 if runActive, !endRequested { pendingCommand = .end }
             default:

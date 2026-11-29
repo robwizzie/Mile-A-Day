@@ -83,6 +83,7 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
     private let motionPedometer = CMPedometer()
     private var motionStart: Date?
     private var lastMotionQueryAt = Date.distantPast
+    private var lastEnergySentAt = Date.distantPast
     private let motionInterval: TimeInterval = 5
 
     /// The manager whose session is live on this Watch (one at a time).
@@ -289,8 +290,12 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             )
             if isCompanion {
                 // The iPhone measures distance (GPS or treadmill) and saves
-                // the workout: this session collects heart rate only.
-                let phoneOwned: [HKQuantityTypeIdentifier] = [.distanceWalkingRunning, .activeEnergyBurned]
+                // the workout. This session collects heart rate, and active
+                // energy so the phone can write the Watch's MEASURED
+                // calories as the workout's (`WorkoutMirrorMessage.energy`);
+                // Health's totals de-duplicate the Watch's own samples
+                // against the phone's by source priority.
+                let phoneOwned: [HKQuantityTypeIdentifier] = [.distanceWalkingRunning]
                 for identifier in phoneOwned {
                     if let type = HKQuantityType.quantityType(forIdentifier: identifier) {
                         source.disableCollection(for: type)
@@ -393,10 +398,23 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             return
         }
         sendMotionIfDue()
+        sendEnergyIfDue()
         let bpm = currentHeartRate
         guard bpm > 0, let measured = latestHRDate, measured != lastHRSentDate else { return }
         lastHRSentDate = measured
         sendToPhone(.heartRate(bpm: bpm, at: measured))
+    }
+
+    /// Every 5 s on a companion run: the session's active energy so far.
+    private func sendEnergyIfDue() {
+        guard let builder, session?.state == .running || session?.state == .paused else { return }
+        let now = Date()
+        guard now.timeIntervalSince(lastEnergySentAt) >= 5 else { return }
+        guard let type = HKQuantityType.quantityType(forIdentifier: .activeEnergyBurned),
+              let kcal = builder.statistics(for: type)?.sumQuantity()?.doubleValue(for: .kilocalorie()),
+              kcal.isFinite, kcal >= 0 else { return }
+        lastEnergySentAt = now
+        sendToPhone(.energy(kcal: kcal, at: now))
     }
 
     /// Every 5 s on an indoor companion run: the Watch's step distance since
@@ -462,7 +480,7 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         case .ended:
             phoneEnded = true
             if !isEnding { endWorkout { _ in } }
-        case .heartRate, .motion:
+        case .heartRate, .motion, .energy:
             break
         }
     }

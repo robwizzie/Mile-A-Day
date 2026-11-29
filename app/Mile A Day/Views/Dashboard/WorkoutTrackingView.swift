@@ -2947,6 +2947,9 @@ struct WorkoutTrackingView: View {
             showEndWorkoutError = true
             return
         }
+        // Weight and sex for the finish's calorie estimate (only if Health
+        // already allows reading them; never prompts).
+        CalorieInputs.shared.preload()
 
         // A treadmill proven in the start wizard: start where its console
         // is, so the clock and distance match the machine's from the first
@@ -3274,6 +3277,14 @@ struct WorkoutTrackingView: View {
         recapWasIndoor = selectedLocationType == .indoor
         recapUsedTreadmill = locationManager.usedTreadmill
 
+        // Calories, decided once: the Watch's measurement when it was on the
+        // run, else heart rate (Keytel), else the gait equation
+        // (`WorkoutEnergyEstimate`). Read before `runEnded()` below; staged
+        // with the save so a retry writes the same number.
+        let energy = resolvedWorkoutEnergy(miles: finalDistance, activeSeconds: activeSeconds)
+        let energyKilocalories = energy?.kilocalories
+        WorkoutEnergyEstimate.noteFallbackMass(energy?.usedFallbackMass == true)
+
         // Buddy Walk: report the RECONCILED final distance (not the raw live
         // sum) and mark this participant done, so the standings everyone sees
         // match the number this phone is about to save to HealthKit. The
@@ -3337,7 +3348,8 @@ struct WorkoutTrackingView: View {
                 stealth: stealthStamp,
                 routePoints: routeLocations.map { WorkoutRoutePoint(from: $0) },
                 stagedAt: endDate,
-                attempts: 0
+                attempts: 0,
+                activeKilocalories: energyKilocalories
             ))
         }
 
@@ -3543,12 +3555,7 @@ struct WorkoutTrackingView: View {
             // construction.
             if !self.healthManager.isActiveEnergySharingDenied(),
                let energySample = WorkoutEnergyEstimate.sample(
-                   meters: distanceMeters,
-                   activeSeconds: activeSeconds,
-                   // Always the typical-adult fallback: the bodyMass read was
-                   // removed on purpose (asking for weight wasn't worth a more
-                   // personalized calorie line).
-                   bodyMassKilograms: nil,
+                   kilocalories: energyKilocalories,
                    start: startDate,
                    end: endDate
                ) {
@@ -3665,6 +3672,26 @@ struct WorkoutTrackingView: View {
                 addMetadataThenSave()
             }
         }
+    }
+
+    /// The workout's active energy (`WorkoutEnergyEstimate.resolve`). The
+    /// heart rate and the Watch's measured kcal come from `WatchWorkoutLink`
+    /// (a Watch on the run); weight and sex from `CalorieInputs`; age and
+    /// VO₂max from the Run Plans profile when there is one.
+    private func resolvedWorkoutEnergy(miles: Double, activeSeconds: TimeInterval) -> WorkoutEnergyEstimate.Result? {
+        let link = WatchWorkoutLink.shared.runEnergy
+        let inputs = CalorieInputs.shared
+        return WorkoutEnergyEstimate.resolve(WorkoutEnergyEstimate.Inputs(
+            meters: miles * 1609.344,
+            activeSeconds: activeSeconds,
+            gait: WorkoutEnergyEstimate.gait(for: selectedActivityType ?? .walking),
+            bodyMassKilograms: inputs.bodyMassKilograms,
+            ageYears: inputs.ageYears,
+            sex: inputs.sex,
+            averageHeartRate: link.averageHeartRate,
+            vo2max: inputs.vo2max,
+            watchKilocalories: link.watchKilocalories,
+            watchCoverageSeconds: link.watchCoverageSeconds))
     }
 
     /// Force-end a stuck workout without saving to HealthKit.
