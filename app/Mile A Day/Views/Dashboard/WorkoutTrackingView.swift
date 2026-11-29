@@ -2319,18 +2319,18 @@ struct WorkoutTrackingView: View {
                 // Stamp the workout, not just this presentation — see above.
                 InProgressWorkoutStore.markCelebrated(completion: true)
 
-                // Show completion celebration
-                withAnimation {
-                    showCompletion = true
-                }
-
-                // Haptic feedback
-                MADHaptics.success()
-
-                // Hide completion after 3 seconds
-                DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                // Not mid plan run: the runner is reading the plan card, and
+                // the day's mile is beside the point of the session. Marked
+                // shown all the same, so it never fires late.
+                if !PlanRunCoachV2.shared.isActive {
                     withAnimation {
-                        showCompletion = false
+                        showCompletion = true
+                    }
+                    MADHaptics.success()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                        withAnimation {
+                            showCompletion = false
+                        }
                     }
                 }
             }
@@ -2398,6 +2398,20 @@ struct WorkoutTrackingView: View {
                 WorkoutLocationManager.retireOrphanedSession()
                 applyPreselectedActivity()
                 return
+            }
+
+            // A run whose save already landed in Health is over, whatever
+            // the store says (the app froze or was killed between the save
+            // and the cleanup). Resuming it kept a finished plan run "live"
+            // on every launch, with the Watch held recording under it. The
+            // check is async, so the restore below goes ahead and this ends
+            // it a moment later without saving anything again.
+            let restoredSession = saved.workoutUUID
+            Task { @MainActor in
+                guard await PendingWorkoutSaver.healthHasWorkout(sessionId: restoredSession),
+                      InProgressWorkoutStore.load()?.workoutUUID == restoredSession else { return }
+                print("[WorkoutTracking] Restored run \(restoredSession) was already saved; ending it")
+                forceEndWorkout()
             }
 
             // Buddy walk: the room rides the persisted workout. Re-adopt it
@@ -3928,9 +3942,12 @@ struct WorkoutTrackingView: View {
                 // staleDate lets the system dim the activity if the app dies and
                 // stops sending updates, instead of showing confident stale data.
                 let content = ActivityContent(state: updatedState, staleDate: Date().addingTimeInterval(180))
+                let planRunLive = PlanRunCoachV2.shared.isActive
 
                 Task {
-                    if goalJustCompleted {
+                    // A plan run gets no "Mile complete!" alert (sound,
+                    // vibration, a lit-up Watch) mid-session either.
+                    if goalJustCompleted, !planRunLive {
                         await activity.update(
                             content,
                             alertConfiguration: AlertConfiguration(

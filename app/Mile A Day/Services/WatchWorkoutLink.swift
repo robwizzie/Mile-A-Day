@@ -174,7 +174,7 @@ final class WatchWorkoutLink: NSObject {
         send(.run(WorkoutMirrorRun(
             at: Date(), miles: miles, elapsed: elapsed, paused: paused,
             planDate: coach.day?.date, status: coach.status, pace: coach.pace,
-            events: events)))
+            events: events, adjustedPace: coach.adjustedPace)))
     }
 
     /// The phone run ended (Stop, force end, or cleanup). Tells the Watch,

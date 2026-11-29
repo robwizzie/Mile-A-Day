@@ -611,6 +611,15 @@ final class RunPlanV2Store: ObservableObject {
             await refresh()
             RunFitnessAnalyzer.shared.invalidate()
             RunFitnessAnalyzer.shared.refreshIfStale()
+            // The coach's after-run model pass waits until the runner has left
+            // the grade screen (up to 10 minutes): it ran at the exact moment
+            // that screen froze (Nov 28), and nothing on it needs the pass.
+            var waited = 0
+            while RunPlanPostRunView.openCount > 0, waited < 600, !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                waited += 2
+            }
+            guard !Task.isCancelled else { return }
             if coachTier.isAI { await RunPlanCoach.runBackgroundPass(trigger: .afterRun) }
         }
     }

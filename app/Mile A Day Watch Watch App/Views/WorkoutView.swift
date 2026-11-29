@@ -563,7 +563,7 @@ struct WatchPlanPage: View {
     /// change; the phone speaks, the Watch doesn't).
     var body: some View {
         let tint = Self.planTint(status)
-        let note = Self.planPaceNote(status, pace: workoutManager.planPace)
+        let note = Self.planPaceNote(status, pace: workoutManager.planPace, adjusted: workoutManager.planAdjustedPace)
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 4) {
                 Text(Self.planLabel(status))
@@ -707,9 +707,11 @@ struct WatchPlanPage: View {
         return String(format: "%.2fmi", miles)
     }
 
-    private static func planPaceNote(_ status: PlanRunStatus, pace: Double?) -> PlanNote {
+    private static func planPaceNote(_ status: PlanRunStatus, pace: Double?, adjusted: Double? = nil) -> PlanNote {
         let segment = status.segment
         if segment.isRecover { return PlanNote(text: "recovering", color: WatchTheme.success) }
+        // The coach moved the target for heart rate: that's the number to hold.
+        if let adjusted, adjusted > 0 { return PlanNote(text: "aim \(clock(adjusted))", color: WatchTheme.warning) }
         guard let target = segment.quotedPace else {
             return PlanNote(text: "easy effort", color: WatchTheme.textTertiary)
         }

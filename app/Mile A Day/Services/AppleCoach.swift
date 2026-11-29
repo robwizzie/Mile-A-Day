@@ -32,7 +32,11 @@ final class AppleCoach {
     /// still says `.available` and the first prompt is a FATAL ERROR, so it
     /// stays off until the entitlement is on the App ID and in
     /// `Mile A Day.entitlements`. Off = the on-device model does every job.
-    static let privateCloudComputeEntitled = true
+    /// Off again (Nov 29 2026): the capability isn't in `Mile A Day.entitlements`
+    /// yet (Xcode: target → Signing & Capabilities → + Private Cloud Compute),
+    /// and the post-run freeze happened as the first big model pass ran.
+    /// Turn back on in the same commit that adds the entitlement.
+    static let privateCloudComputeEntitled = false
 
     private var running = false
     private var lastPass: [String: Date] = [:]

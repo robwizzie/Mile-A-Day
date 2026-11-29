@@ -8,6 +8,9 @@ import SwiftUI
 /// workout UUID string the run synced as. The grade arrives a few seconds
 /// after the upload (the server grades asynchronously), so this polls.
 struct RunPlanPostRunView: View {
+    /// How many of these are on screen (main actor only).
+    @MainActor static var openCount = 0
+
     let workoutId: String
     var onDone: (() -> Void)? = nil
 
@@ -68,6 +71,9 @@ struct RunPlanPostRunView: View {
         }
         .preferredColorScheme(.dark)
         .task { await load() }
+        // The after-run coach pass waits while this is up (`workoutDidSync`).
+        .onAppear { RunPlanPostRunView.openCount += 1 }
+        .onDisappear { RunPlanPostRunView.openCount = max(0, RunPlanPostRunView.openCount - 1) }
     }
 
     // MARK: Grade

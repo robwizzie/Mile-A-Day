@@ -42,6 +42,8 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
     @Published var planStatus: PlanRunStatus?
     /// Smoothed pace (20 s), seconds per mile (plan runs only).
     @Published var planPace: Double?
+    /// The coach's moved target after a heart-rate call (s/mi), nil = the plan's.
+    @Published var planAdjustedPace: Double?
     /// 15 s average heart rate (plan runs only).
     @Published var planHeartRate: Double?
     /// The coach's last cue, shown for a few seconds (`planCueAt`).
@@ -119,6 +121,7 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         let engine = PlanRunCoachEngine(day: day, fewerCues: false)
         planEngine = engine
         planPace = nil
+        planAdjustedPace = nil
         planHeartRate = nil
         planCue = nil
         planCountingDown = false
@@ -134,6 +137,7 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         planEngine = engine
         if planStatus != engine.status { planStatus = engine.status }
         if planPace != engine.pace { planPace = engine.pace }
+        if planAdjustedPace != engine.adjustedPace { planAdjustedPace = engine.adjustedPace }
         if planHeartRate != engine.heartRate { planHeartRate = engine.heartRate }
         guard let status = engine.status else { return }
         for event in events { cue(event, status: status) }
@@ -449,6 +453,7 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             elapsedTime = run.elapsed
             if planStatus != run.status { planStatus = run.status }
             if planPace != run.pace { planPace = run.pace }
+            if planAdjustedPace != run.adjustedPace { planAdjustedPace = run.adjustedPace }
             // Taps for what's happening now; a batch delivered late (this app
             // was suspended) only updates the screen.
             if let status = run.status, Date().timeIntervalSince(run.at) < 10 {

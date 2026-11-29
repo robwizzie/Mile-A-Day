@@ -294,7 +294,10 @@ struct PlanRunLiveCard: View {
     private func bigTargets(_ status: PlanRunStatus) -> some View {
         if !status.finished {
             let segment = coach.countingDownTo ?? status.segment
-            let pace = bigTarget(segment)
+            // After a heart-rate call the coach's moved target replaces the
+            // plan's, so the screen says what the voice just said.
+            let moved = coach.countingDownTo == nil ? coach.adjustedPace : nil
+            let pace = bigTarget(segment, moved: moved)
             let hr = bigHeartRate(segment)
             if pace != nil || hr != nil {
                 let soon = coach.countingDownTo != nil
@@ -314,6 +317,13 @@ struct PlanRunLiveCard: View {
                     }
                 }
                 .padding(.top, 2)
+                if let moved, let plan = bigTarget(segment, moved: nil) {
+                    Text("\(moved > (segment.quotedPace ?? moved) ? "Eased" : "Raised") for heart rate · plan \(plan.value) \(plan.unit)")
+                        .madFont(size: 12, weight: .heavy, design: .rounded, maxScale: 1.4)
+                        .foregroundColor(PlanRunPalette.gold)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
             }
         }
     }
@@ -334,7 +344,13 @@ struct PlanRunLiveCard: View {
         let unit: String
     }
 
-    private func bigTarget(_ segment: PlanRunSegment) -> BigTarget? {
+    private func bigTarget(_ segment: PlanRunSegment, moved: Double? = nil) -> BigTarget? {
+        if let moved, moved > 0 {
+            if coach.onTreadmill {
+                return BigTarget(title: "SPEED", value: PlanRunLines.speedNumber(3600 / moved), unit: PlanRunLines.speedUnit)
+            }
+            return BigTarget(title: "PACE", value: PlanRunLines.paceClock(moved), unit: DistanceUnits.current.paceSuffix)
+        }
         if coach.onTreadmill, let mph = PlanRunLines.speed(of: segment) {
             return BigTarget(title: "SPEED", value: PlanRunLines.speedNumber(mph), unit: PlanRunLines.speedUnit)
         }
@@ -402,7 +418,9 @@ struct PlanRunLiveCard: View {
     }
 
     private func beltTile(_ status: PlanRunStatus) -> some View {
-        let target = PlanRunLines.speed(of: coach.countingDownTo ?? status.segment)
+        // The coach's moved target when a heart-rate call moved it.
+        let moved = coach.countingDownTo == nil ? coach.adjustedPace.map { (3600 / $0 * 10).rounded() / 10 } : nil
+        let target = moved ?? PlanRunLines.speed(of: coach.countingDownTo ?? status.segment)
         let note = target.map { "Set \(PlanRunLines.speedNumber($0))" + (coach.countingDownTo != nil ? " at go" : "") }
             ?? "From the treadmill"
         return tile(title: "BELT SPEED",
@@ -429,13 +447,12 @@ struct PlanRunLiveCard: View {
 
     @ViewBuilder
     private func heartTile(_ status: PlanRunStatus) -> some View {
-        if let bpm = coach.heartRate {
-            let ceiling = status.segment.hrHigh
-            let over = ceiling.map { bpm > $0 + 2 } ?? false
-            let near = !over && (ceiling.map { bpm >= $0 - 5 } ?? false)
+        // Shows the Watch's newest reading (same as the wrist); the coach
+        // decides on its 15 s average.
+        if let bpm = coach.latestHeartRate ?? coach.heartRate {
+            let note = heartNote(bpm, segment: status.segment)
             tile(title: "HEART RATE", value: "\(Int(bpm.rounded()))", unit: "bpm",
-                 note: ceiling.map { over ? "Over \(Int($0)) · ease off" : near ? "Near \(Int($0))" : "Under \(Int($0))" } ?? "Apple Watch",
-                 noteColor: over ? PlanRunPalette.orange : near ? PlanRunPalette.gold : PlanRunPalette.green)
+                 note: note.text, noteColor: note.color)
         } else {
             VStack(alignment: .leading, spacing: 3) {
                 Label("HEART RATE", systemImage: "heart.slash")
@@ -460,6 +477,25 @@ struct PlanRunLiveCard: View {
             )
             .accessibilityElement(children: .combine)
         }
+    }
+
+    /// Where the heart rate sits against the block's zone: over / near the
+    /// top, below the floor (zone 2 has one: walking isn't zone 2), in zone.
+    private func heartNote(_ bpm: Double, segment: PlanRunSegment) -> Note {
+        let ceiling = segment.hrHigh
+        let floor = segment.hrLow
+        if let ceiling, bpm > ceiling + 2 {
+            return Note(text: "Over \(Int(ceiling)) · ease off", color: PlanRunPalette.orange)
+        }
+        if let ceiling, bpm >= ceiling - 5 {
+            return Note(text: "Near \(Int(ceiling))", color: PlanRunPalette.gold)
+        }
+        if let floor, bpm < floor - 3 {
+            return Note(text: "Below \(Int(floor)) · pick it up", color: PlanRunPalette.blue)
+        }
+        if let floor, let ceiling { return Note(text: "In zone \(Int(floor))–\(Int(ceiling))", color: PlanRunPalette.green) }
+        if let ceiling { return Note(text: "Under \(Int(ceiling))", color: PlanRunPalette.green) }
+        return Note(text: "Apple Watch", color: PlanRunPalette.green)
     }
 
     private func nextTile(_ status: PlanRunStatus) -> some View {

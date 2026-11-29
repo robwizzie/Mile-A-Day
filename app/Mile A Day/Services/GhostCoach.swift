@@ -441,7 +441,10 @@ final class GhostCoach: NSObject, ObservableObject, AVSpeechSynthesizerDelegate 
 
         // Fractions of the TARGET, not of a mile — over a 5K the useful
         // halfway is 1.55 miles, and it's the one a there-and-back turns on.
-        if let milestoneLine = milestoneLine(sample) {
+        // Not on a plan run: "Half way" / "Last stretch" measure the DAY's
+        // goal, which means nothing in the middle of the plan's session (the
+        // plan card shows the session's own progress).
+        if !planModeActive, let milestoneLine = milestoneLine(sample) {
             hold(milestoneLine, urgency: .high)
             return
         }

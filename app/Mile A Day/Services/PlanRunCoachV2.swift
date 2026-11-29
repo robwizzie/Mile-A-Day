@@ -50,7 +50,11 @@ final class PlanRunCoachV2 {
     /// Pace the coach judged (smoothed, or the belt's), seconds per mile.
     private(set) var pace: Double?
     /// 15 s average bpm from the Watch (`WatchWorkoutLink`); nil without one.
+    /// What the coach DECIDES on (single optical readings are noisy).
     private(set) var heartRate: Double?
+    /// The Watch's newest reading, what the card SHOWS, so the phone and
+    /// the wrist show the same number (the average trailed it ~8 s).
+    private(set) var latestHeartRate: Double?
     /// The plan's last line.
     private(set) var line: String?
     /// False when the line was only shown (voice muted or coach mode off).
@@ -61,6 +65,10 @@ final class PlanRunCoachV2 {
     private(set) var onTreadmill = false
     /// The belt's speed, mph.
     private(set) var beltMph: Double?
+    /// The target the coach moved this block to after a heart-rate call
+    /// (s/mi; `PlanRunCoachEngine.adjustedPace`). The card shows it as the
+    /// target; nil = the plan's.
+    private(set) var adjustedPace: Double?
 
     // MARK: Post-run
 
@@ -269,11 +277,13 @@ final class PlanRunCoachV2 {
         day = nil
         pace = nil
         heartRate = nil
+        latestHeartRate = nil
         line = nil
         lineWasSpoken = false
         countingDownTo = nil
         onTreadmill = false
         beltMph = nil
+        adjustedPace = nil
     }
 
     // MARK: Tick
@@ -296,6 +306,9 @@ final class PlanRunCoachV2 {
         if status != fresh { status = fresh }
         if pace != walker.pace { pace = walker.pace }
         if heartRate != walker.heartRate { heartRate = walker.heartRate }
+        let shownBpm = bpm.map { $0.rounded() }
+        if latestHeartRate != shownBpm { latestHeartRate = shownBpm }
+        if adjustedPace != walker.adjustedPace { adjustedPace = walker.adjustedPace }
         if onTreadmill != link.isConnected { onTreadmill = link.isConnected }
         let roundedBelt = belt.map { ($0 * 10).rounded() / 10 }
         if beltMph != roundedBelt { beltMph = roundedBelt }
@@ -307,7 +320,7 @@ final class PlanRunCoachV2 {
 
     private func handle(_ event: PlanRunEvent, status: PlanRunStatus) {
         let words = PlanRunLines(status: status, treadmill: onTreadmill, hasHeartRate: heartRate != nil,
-                                 day: day, pace: pace, beltMph: beltMph)
+                                 day: day, pace: pace, beltMph: beltMph, adjustedPace: adjustedPace)
         switch event {
         case .began:
             countingDownTo = nil
@@ -567,6 +580,8 @@ struct PlanRunLines {
     let day: PlanRunDay?
     let pace: Double?
     let beltMph: Double?
+    /// The block's coach-moved target (s/mi), when a heart-rate call moved it.
+    var adjustedPace: Double? = nil
 
     private var segment: PlanRunSegment { status.segment }
 
@@ -689,13 +704,22 @@ struct PlanRunLines {
             return "Heart rate's \(bpm), over \(ceiling). Ease off\(beltHint)."
         case .rising(let bpm, let ceiling):
             return "Heart rate's \(bpm) and climbing. Ease off now\(beltHint) to stay under \(ceiling)."
-        case .low(let bpm, _):
-            return "Heart rate's only \(bpm). You can push a bit harder."
+        case .low(let bpm, let floor):
+            if status.segment.isWork {
+                return "Heart rate's only \(bpm). You can push a bit harder."
+            }
+            return "Heart rate's \(bpm), under \(floor). Pick it up\(beltHint) to stay in \(status.segment.zone.map { "zone \($0)" } ?? "the zone")."
         }
     }
 
-    /// On a treadmill: a belt speed to drop to (0.3 mph under the current one).
+    /// The speed or pace to go to: the coach's moved target
+    /// (`adjustedPace`, the same number the card shows), else 0.3 mph under
+    /// the belt.
     private var beltHint: String {
+        if let target = adjustedPace, target > 0 {
+            if treadmill { return ": belt to about \(Self.speedNumber(3600 / target))" }
+            return " to about \(Self.paceClock(target)) a mile"
+        }
         guard treadmill, let mph = beltMph, mph > 1 else { return " a little" }
         return ": belt to about \(Self.speedNumber(max(1, mph - 0.3)))"
     }
