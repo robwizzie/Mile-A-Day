@@ -455,6 +455,14 @@ The Dashboard and Feed had been through the "say each fact once, one flat surfac
 - **After the run.** `end` freezes the segment stats before `stopTracking()`; `workoutSaved` saves the plan's shoe as the workout's pick (the recap's own `PUT /workout-shoes/:id`, which wins over the sync's default stamp) and uploads `POST /run-plans/grades` on the next `MAD_WorkoutsUploaded` (plus timed retries, 6 tries, persisted for 24 h). The recap's `PlanRunRecapCard` opens `RunPlanPostRunView(workoutId:)` once the grade lands. Watch plan runs are graded by the server from the synced workout (`source: "server"`).
 
 
+#### Run Plans v3 (Nov 29 2026 audit)
+
+After a six-reviewer audit (/p/mad-run-plans-audit; contract /p/mad-run-plans-v3-contract), four iOS builders worked in parallel and were merged.
+- **Analyzer:** chronic load, an `intermediate` level, an all-history totals pass (334 runs / 563 mi instead of the 100-run window), `all_out` best efforts no longer dropped (David's 6:49/6:51 treadmill miles were real tests), HR-clamped zone-2 speed, LTHR, cadence, 60-day resting-HR/HRV baselines, and a versioned Health ask for VO2max, running dynamics, sleep, respiratory rate, wrist temperature, effort score, weight and sex.
+- **Live coach:** the old controller only ever slowed the target, 4% at a time, and never came back (a likely part of his 5.0 → 3.5 mph slide). It's now dead-time aware with unwind and walk breaks, strides are scored properly, and the per-run series and derived block go up with each grade, which is what lets the plan learn HR-vs-speed through a run.
+- **AI coach:** sees level, zones, efforts and per-run evidence, is no longer told it may never change the hard-day count, and builds the plan per week inside a token budget with a visible fallback.
+- **Calories:** Watch energy, else Keytel 2005 from heart rate, else ACSM chosen by gait (a 4 mph jog was being costed as walking: 178 vs about 290 kcal).
+
 #### Long-run feedback, Nov 29 2026
 
 David's 2.57 mi long run (zone 2, `score_by: "hr"`) showed what was still wrong:
