@@ -262,15 +262,101 @@ console.log("\n— zone 2: floor and easy pace from heart rate (Nov 29 2026)");
   check("two fast easy runs well under the ceiling → 3% quicker", fz?.changes[0].after.spec.pace_factor, 0.97);
 }
 
+console.log("\n— learning loop: grades, decoupling, zone-2 speed, strides, fatigue (Nov 29 2026)");
+{
+  const ez = mk({ kind: "easy", distance_mi: 3, strides: true });
+  const steadyT = ez.segments[0].target_pace_s;
+  const sTgt = ez.segments[1].target_pace_s;
+  const noData = E.gradeSession(ez, { actual_distance_mi: 3, segments: [{ index: 0, scored_s: 0, in_band_s: 0 }] });
+  check("0 s scored → on target null (not a free 100), score rescaled over what exists", [noData.on_target, noData.consistency, noData.score], [null, null, 100]);
+  const short = E.gradeSession(ez, { actual_distance_mi: 1.2, segments: [{ index: 0, scored_s: 0, in_band_s: 0 }] });
+  check("…a short run with no data scores on completion alone", short.score, short.completion);
+  const withStrides = E.gradeSession(ez, { actual_distance_mi: 3, segments: [{ index: 0, scored_s: 1500, in_band_s: 1500, avg_pace_s: steadyT }, { index: 1, scored_s: 5, in_band_s: 0, avg_pace_s: sTgt * 1.5 }] });
+  const noStrides = E.gradeSession(ez, { actual_distance_mi: 3, segments: [{ index: 0, scored_s: 1500, in_band_s: 1500, avg_pace_s: steadyT }] });
+  check("skipped/slow strides don't move the easy pace_delta (steady block only)", [withStrides.pace_delta, noStrides.pace_delta], [0, 0]);
+  check("…they show as stride_delta", [withStrides.stride_delta, noStrides.stride_delta], [0.5, null]);
+  check("settled HR (after the warm-up grace) sets the easy hr_delta", E.gradeSession(ez, { actual_distance_mi: 3, segments: [{ index: 0, scored_s: 1500, in_band_s: 1500, avg_pace_s: steadyT, avg_hr: 120 }], derived: E.normalizeDerived({ avg_hr_settled: ez.segments[0].hr_high - 4 }) }).hr_delta, -4);
+  const tDay = mk({ kind: "tempo", distance_mi: 4 });
+  const wi = tDay.segments.findIndex((x) => x.kind === "work");
+  const tg = E.gradeSession(tDay, { actual_distance_mi: 4, segments: [{ index: wi, scored_s: 600, in_band_s: 600, avg_pace_s: tDay.segments[wi].target_pace_s, avg_hr: tDay.segments[wi].hr_low - 6 }] });
+  check("hard day: HR under the work band's floor → hr_low_delta < 0", tg.hr_low_delta, -6);
+  // David's 11/28 long run: 5.0 mph for the first 6 min, then easing to 3.5 mph, HR flat ~146.
+  const rows = [];
+  for (let t = 0; t <= 2310; t += 15) {
+    const mph = t < 360 ? 5.0 : 4.5 - (1.0 * (t - 360)) / (2310 - 360);
+    const hr = t < 240 ? 110 + t / 8 : 146 + ((t / 15) % 3) - 1;
+    rows.push([t, Math.round(hr), 1, Math.round((mph / 2.236936) * 1000) / 1000, "ftms", 1.0, 158, 0, 834, null, null]);
+  }
+  const series = { v: 1, step_s: 15, cols: ["t_s", "hr", "hr_age_s", "speed_mps", "speed_src", "incline_pct", "cadence_spm", "seg", "target_pace_s", "adjusted_pace_s", "cue"], rows };
+  const dec = E.seriesDecoupling(series);
+  check("David's fading long run at flat HR decouples > 10% (speed/HR, first vs second half)", [dec.decoupling_pct > 10, dec.decoupling_pct < 30, dec.avg_hr_settled], [true, true, 146]);
+  const longDay = mk({ kind: "long", distance_mi: 2.57 });
+  const lg = E.gradeSession(longDay, { actual_distance_mi: 2.57, segments: [{ index: 0, scored_s: 2120, in_band_s: 2120, avg_pace_s: 898, avg_hr: 146 }], derived: E.normalizeDerived({ decoupling_pct: dec.decoupling_pct }) });
+  check("HR-governed long run: decoupling kept as data, never marked against the run", [lg.decoupling_pct, lg.consistency, lg.score], [dec.decoupling_pct, null, 100]);
+  const lday = new Map([[E.addDays(D0, 5), mk({ kind: "long", distance_mi: 4 })]]);
+  const lgr = (dc) => ({ local_date: E.addDays(D0, -1), kind: "long", score: 100, on_target: 100, pace_delta: 0.24, hr_delta: -6, distance_confidence: "high", decoupling_pct: dc, distance_mi: 2.57 });
+  const hold = E.longRunHoldProposal(actx({ days: lday, today: D0, grades: [lgr(dec.decoupling_pct)] }));
+  check("long run decoupled > 10% → next long run held at that length", [hold?.kind, hold?.changes[0].local_date, hold?.changes[0].after.distance_mi], ["adjust", E.addDays(D0, 5), 2.5]);
+  check("…decoupling under 10% → the long run grows as planned", E.longRunHoldProposal(actx({ days: lday, today: D0, grades: [lgr(4)] })), null);
+  // Zone-2 speed: measured vs the easy target.
+  const zdays = new Map([[E.addDays(D0, 3), mk({ kind: "easy", distance_mi: 3 })], [E.addDays(D0, 4), mk({ kind: "tempo", distance_mi: 4 })], [E.addDays(D0, 5), mk({ kind: "long", distance_mi: 5 })]]);
+  const easyT = zdays.get(E.addDays(D0, 3)).segments[0].target_pace_s;
+  const zg = (d, pace, conf = "high", pd = 0.24) => ({ local_date: d, kind: "easy", score: 100, on_target: 100, pace_delta: pd, hr_delta: -5, distance_confidence: conf, z2_speed_mps: 1609.344 / pace });
+  const zp = E.zone2SpeedProposal(actx({ days: zdays, today: D0, grades: [zg(E.addDays(D0, -3), easyT * 1.1), zg(E.addDays(D0, -1), easyT * 1.1)] }));
+  check("measured zone-2 speed 10% under the easy target → easy + long move to it, hard untouched", [zp?.kind, zp?.changes.map((c) => c.after.kind).sort(), zp?.changes[0].after.spec.pace_factor], ["pace_update", ["easy", "long"], 1.1]);
+  check("…within 3% → no change, and the coach-slowed pace gap (+24%) is NOT chased", E.easyPaceProposal(actx({ days: zdays, today: D0, grades: [zg(E.addDays(D0, -3), easyT * 1.01), zg(E.addDays(D0, -1), easyT * 1.02)] })), null);
+  check("…phone-only runs don't count", E.zone2SpeedProposal(actx({ days: zdays, today: D0, grades: [zg(E.addDays(D0, -3), easyT * 1.1, "low"), zg(E.addDays(D0, -1), easyT * 1.1, "low")] })), null);
+  check("…a zone-2 speed in the profile alone (≥ 3% off) moves easy paces too", E.zone2SpeedProposal(actx({ days: zdays, today: D0, profile: { ...PROFILE, zone2_speed_mps: 1609.344 / (easyT * 0.94) } }))?.changes[0].after.spec.pace_factor, 0.94);
+  // Strides adapt fast.
+  const sdays = new Map([[E.addDays(D0, 2), mk({ kind: "easy", distance_mi: 3, strides: true })], [E.addDays(D0, 4), mk({ kind: "easy", distance_mi: 3 })]]);
+  const sg = (d, sd, rpe = null) => ({ local_date: d, kind: "easy", score: 100, on_target: 100, pace_delta: 0, hr_delta: -5, distance_confidence: "high", stride_delta: sd, rpe });
+  const sp = E.strideProposal(actx({ days: sdays, today: D0, grades: [sg(E.addDays(D0, -4), -0.05, 3), sg(E.addDays(D0, -1), -0.04, 4)] }));
+  check("2 stride sessions ≥ 3% quick and not hard → strides 3% quicker, stride days only", [sp?.title, sp?.changes.map((c) => c.local_date), sp?.changes[0].after.spec.stride_pace_factor], ["Quicker strides", [E.addDays(D0, 2)], 0.97]);
+  check("…the stride target pace follows the factor", sp.changes[0].after.segments.find((x) => x.kind === "work").target_pace_s < sdays.get(E.addDays(D0, 2)).segments.find((x) => x.kind === "work").target_pace_s, true);
+  check("…the last one felt 9/10 → held", E.strideProposal(actx({ days: sdays, today: D0, grades: [sg(E.addDays(D0, -4), -0.05, 3), sg(E.addDays(D0, -1), -0.04, 9)] })), null);
+  // Hard progression from internal load.
+  const hdays = new Map([[E.addDays(D0, 3), mk({ kind: "tempo", distance_mi: 4 })], [E.addDays(D0, 4), mk({ kind: "easy", distance_mi: 3 })]]);
+  const hg = (d, o = {}) => ({ local_date: d, kind: "tempo", score: 95, on_target: 90, pace_delta: 0, hr_delta: -8, distance_confidence: "high", hr_low_delta: -6, ...o });
+  const hp = E.paceUpdateProposal(actx({ days: hdays, today: D0, grades: [hg(E.addDays(D0, -6)), hg(E.addDays(D0, -2))] }));
+  check("2 hard sessions on pace with HR under the work zone → hard paces 2% faster, easy untouched", hp?.changes.map((c) => [c.local_date, c.after.spec.pace_factor]), [[E.addDays(D0, 3), 0.98]]);
+  check("…or on pace at an RPE 2+ under the target", E.paceUpdateProposal(actx({ days: hdays, today: D0, grades: [hg(E.addDays(D0, -6), { hr_low_delta: null, rpe: 5, target_rpe: 7 }), hg(E.addDays(D0, -2), { hr_low_delta: null, rpe: 4, target_rpe: 7 })] }))?.changes[0].after.spec.pace_factor, 0.98);
+  check("…held when the last session's reps faded > 4%", E.paceUpdateProposal(actx({ days: hdays, today: D0, grades: [hg(E.addDays(D0, -6)), hg(E.addDays(D0, -2), { rep_fade_pct: 6 })] })), null);
+  check("…held when it felt 9+/10", E.paceUpdateProposal(actx({ days: hdays, today: D0, grades: [hg(E.addDays(D0, -6)), hg(E.addDays(D0, -2), { rpe: 9, target_rpe: 7 })] })), null);
+  // Fatigue against a 60-day baseline.
+  const f60 = E.fatigueSignals({ ...actx(), today: D0, profile: { ...PROFILE, resting_hr: 72, resting_hr_7d: [65, 65, 65, 72, 72, 72, 72], resting_hr_60d: { mean: 65, sd: 2 } } });
+  check("resting HR 65,65,65,72,72,72,72 vs a 60-day baseline of 65 → flag", [f60.resting_hr_acute, f60.fatigue_flag], [true, true]);
+  const fOld = E.fatigueSignals({ ...actx(), today: D0, profile: { ...PROFILE, resting_hr: 72, resting_hr_7d: [65, 65, 65, 72, 72, 72, 72] } });
+  check("…without it, the 7-day median (72) hid the rise", fOld.fatigue_flag, false);
+  const fSpike = E.fatigueSignals({ ...actx(), today: D0, profile: { ...PROFILE, resting_hr_7d: [60, 60, 60, 60, 60, 60, 71], resting_hr_60d: { mean: 60, sd: 2 } } });
+  check("…one +11 morning is an acute flag", fSpike.fatigue_flag, true);
+  const fHrv = E.fatigueSignals({ ...actx(), today: D0, profile: { ...PROFILE, hrv_7d_ms: [60, 60, 60, 60, 60, 50, 52], hrv_60d: { mean: 60, sd: 5 } } });
+  check("HRV below the 60-day mean − 1 SD → flag", fHrv.hrv_below_baseline, true);
+  // Safety before pace (#22).
+  const pp = E.walkDayProposals({ ...actx({ days: mwk2, profile: { ...PROFILE, resting_hr_7d: [58, 58, 58, 58, 64, 65, 65], resting_hr: 58 }, pendingDates: new Set([D0]), pacePendingDates: new Set([D0]) }), today: D0 });
+  check("an unanswered pace proposal doesn't block 'easy instead of tempo'", pp.map((p) => p.kind), ["adjust"]);
+  const pp2 = E.walkDayProposals({ ...actx({ days: mwk2, profile: { ...PROFILE, resting_hr_7d: [58, 58, 58, 58, 64, 65, 65], resting_hr: 58 }, pendingDates: new Set([D0]) }), today: D0 });
+  check("…another kind of pending proposal still does", pp2.length, 0);
+  // Zones flow to stored days at serve time.
+  const zs = mk({ kind: "easy", distance_mi: 3 });
+  const newHr = { ...bctx.hr, easy_ceiling: bctx.hr.easy_ceiling + 4, easy_floor: bctx.hr.easy_floor + 3 };
+  const served = E.withEasyFloor(zs, newHr);
+  check("zones changed → a stored easy day is served with the new ceiling and floor", [served.segments[0].hr_high, served.segments[0].hr_low], [newHr.easy_ceiling, newHr.easy_floor]);
+  const rec = { ...zs, segments: zs.segments.map((x) => ({ ...x, hr_low: null })) };
+  check("…a recovery day (after a hard day) gets no floor added", E.withEasyFloor(rec, bctx.hr, { recovery: true }).segments[0].hr_low, null);
+  check("derived: out-of-range values dropped, never thrown", [E.normalizeDerived({ decoupling_pct: 999, z2_speed_settled_mps: 1.9, cues: [{ kind: "bogus" }, { kind: "high", t_s: 600 }] }).decoupling_pct, E.normalizeDerived({ z2_speed_settled_mps: 1.9 }).z2_speed_settled_mps, E.normalizeDerived({ cues: [{ kind: "bogus" }, { kind: "high", t_s: 600 }] }).cues.length], [null, 1.9, 1]);
+}
+
 console.log("\n— pace updates (rule 20)");
 const g = (d, delta, hrd = -2) => ({ local_date: d, kind: "intervals", score: 90, on_target: 80, pace_delta: delta, hr_delta: hrd });
-const up = E.paceUpdateProposal(actx({ grades: [g("2026-11-10", -0.04), g("2026-11-14", -0.035), g("2026-11-18", -0.045)] }));
-check("3 sessions 3–5% fast at ≤ HR → faster paces (step 4%)", [up?.kind, up?.plan_patch?.pace_factor], ["pace_update", 0.96]);
+// Hard days in the horizon (pace updates touch hard days only since Nov 29 2026).
+const pwk = new Map([[E.addDays(D0, 3), mk({ kind: "intervals", reps: 5, rep_mi: 0.5 })], [E.addDays(D0, 4), mk({ kind: "easy", distance_mi: 3 })], [E.addDays(D0, 6), mk({ kind: "tempo", distance_mi: 4 })]]);
+const up = E.paceUpdateProposal(actx({ days: pwk, grades: [g("2026-11-10", -0.04), g("2026-11-14", -0.035), g("2026-11-18", -0.045)] }));
+check("3 sessions 3–5% fast at ≤ HR → faster paces (step 4%) on HARD days only, no plan-wide factor", [up?.kind, up?.changes.map((c) => c.after.spec.pace_factor), up?.changes.every((c) => c.after.is_hard), up?.plan_patch ?? null], ["pace_update", [0.96, 0.96], true, null]);
 check("distance confidence: treadmill high, GPS/Watch medium, phone-only low, unknown medium", ["treadmill", "gps", "watch_motion", "phone_motion", undefined].map(E.distanceConfidence), ["high", "medium", "medium", "low", "medium"]);
 check("…only 2 fast sessions → nothing", E.paceUpdateProposal(actx({ grades: [g("2026-11-14", -0.04), g("2026-11-18", -0.04)] })), null);
 check("…fast but HR higher → nothing", E.paceUpdateProposal(actx({ grades: [g("2026-11-10", -0.04, 5), g("2026-11-14", -0.04, 5), g("2026-11-18", -0.04, 5)] })), null);
-const down = E.paceUpdateProposal(actx({ grades: [g("2026-11-14", 0.07), g("2026-11-18", 0.06)] }));
-check("2 sessions > 5% slow → gentler paces", down?.plan_patch?.pace_factor, 1.05);
+const down = E.paceUpdateProposal(actx({ days: pwk, grades: [g("2026-11-14", 0.07), g("2026-11-18", 0.06)] }));
+check("2 sessions > 5% slow → gentler hard paces", down?.changes.map((c) => c.after.spec.pace_factor), [1.05, 1.05]);
 check("goal impact carries a computed 5K estimate", typeof up?.goal_impact?.before_s === "number" && up.goal_impact.after_s < up.goal_impact.before_s, true);
 
 console.log("\n— flexible walk days: earned / overdoing it");
@@ -421,7 +507,10 @@ console.log("\n— effort guess (RPE) calibration and signals (spec §9)");
   const r = (g, u, t = "easy") => ({ workout_id: `x${g}${u}`, local_date: D0, effort_type: t, guess: g, user_rating: u });
   check("3 of the last 4 rated ≥ 2 below → progression signal", [E.progressionSignal([r(6, 4), r(6, 6), r(6, 3), r(5, 3)], "easy"), E.progressionSignal([r(6, 4), r(6, 6), r(6, 5), r(5, 3)], "easy"), E.progressionSignal([r(6, 4), r(6, 4), r(6, 4)], "long")], [true, false, false]);
   const prog = E.effortProgressionProposal(actx({ days: mwk2, today: E.addDays(D0, -1) }), "easy", "w9");
-  check("progression → paces 3% faster for the coming days (rule 20 step)", [prog?.kind, prog?.plan_patch?.pace_factor, prog?.changes.every((c) => c.after.spec.pace_factor === 0.97)], ["effort_progression", 0.97, true]);
+  check("progression → that type's paces 3% faster for the coming days, no plan-wide factor", [prog?.kind, prog?.plan_patch ?? null, prog?.changes.every((c) => c.after.spec.pace_factor === 0.97 && c.after.kind === "easy")], ["effort_progression", null, true]);
+  const rt = (u, t) => ({ workout_id: `t${u}${t}`, local_date: D0, effort_type: E.effortTypeFor(t), guess: u, user_rating: u, run_type: t });
+  check("RPE is judged against the run type's TARGET (easy 3), not the calibrated guess", [E.progressionSignal([rt(1, "easy"), rt(1, "easy"), rt(1, "easy")], "easy"), E.progressionSignal([rt(3, "easy"), rt(3, "easy"), rt(3, "easy")], "easy")], [true, false]);
+  check("…an easy run rated 5/10 (target 3) is a fatigue signal even when the guess said 5", E.effortFatigueProposal(ectx, { ...rt(5, "easy"), guess: 5 })?.kind, "effort_fatigue");
 }
 
 // ─── E2. Plan-build audit fixes (Nov 29 2026, /p/mad-run-plans-audit) ────
@@ -980,14 +1069,29 @@ async function main() {
   check("a phone-only indoor grade is served low confidence", gLow.grade.distance_confidence, "low");
   const gOdd = await S.submitGrade(GOAL, { local_date: yday, workout_id: "rp2-g-y2", actual_distance_mi: 3, distance_source: "teleport" }, today);
   check("…an unknown source is dropped (medium)", gOdd.grade.distance_confidence, "medium");
+  {
+    const rows = [];
+    for (let t = 0; t <= 2310; t += 15) {
+      const mph = t < 360 ? 5.0 : 4.5 - (1.0 * (t - 360)) / (2310 - 360);
+      rows.push([t, t < 240 ? 120 : 146, 1, Math.round((mph / 2.236936) * 1000) / 1000, "ftms", 1, 158, 0, 834, null, t === 600 ? "high" : null]);
+    }
+    const cols = ["t_s", "hr", "hr_age_s", "speed_mps", "speed_src", "incline_pct", "cadence_spm", "seg", "target_pace_s", "adjusted_pace_s", "cue"];
+    const gs = await S.submitGrade(GOAL, { local_date: yday, workout_id: "rp2-g-ser", actual_distance_mi: 3, series: { v: 1, step_s: 15, cols, rows }, derived: { z2_speed_settled_mps: 1.9 }, prescription_version: 3 }, today);
+    const stored = await db.query(`SELECT jsonb_array_length(series->'rows') AS n, (derived->>'decoupling_pct')::float AS dec, prescription_version FROM run_plan_run_series s JOIN run_plans p ON p.plan_id = s.plan_id WHERE p.user_id = $1 AND s.local_date = $2::date`, [GOAL, yday]);
+    check("POST /grades with a series → stored (rows, prescription version), decoupling derived server-side", [stored[0]?.n, stored[0]?.dec > 10, stored[0]?.prescription_version, gs.grade.decoupling_pct > 10], [rows.length, true, 3, true]);
+    await rejects("a series over 960 rows → invalid_series", () => S.submitGrade(GOAL, { local_date: yday, workout_id: "rp2-g-ser", actual_distance_mi: 3, series: { v: 1, step_s: 15, cols, rows: Array.from({ length: 961 }, (_, i) => [i * 15, 140, 1, 2, "ftms", 0, 160, 0, 834, null, null]) } }, today), "invalid_series");
+    await rejects("…unknown columns → invalid_series", () => S.submitGrade(GOAL, { local_date: yday, actual_distance_mi: 3, series: { v: 1, step_s: 15, cols: ["t"], rows: [] } }, today), "invalid_series");
+    const ctxD = await S.getCoachContext(GOAL, today);
+    check("coach context carries experience, zones, best efforts, resting/max HR, hard-cap reason and per-run evidence", [typeof ctxD.hard_cap_reason, Array.isArray(ctxD.zones), Array.isArray(ctxD.best_efforts), "resting_hr" in ctxD, "max_hr" in ctxD, "experience" in ctxD, ctxD.recent_runs.some((r) => r.decoupling_pct > 10), ctxD.target_rpe.intervals], ["string", true, true, true, true, true, true, 8]);
+  }
   check("POST /grades with effort → grade + effort for that workout", [typeof g.grade.score, g.effort?.workout_id, g.effort?.guess, g.effort?.reason], ["number", "rp2-g-y2", 5, "No heart rate, so this is from pace and time."]);
   // Easy runs repeatedly rated 2+ easier than guessed → progression proposal.
   const progs = [];
   for (const [i, raw] of [[3, 6], [4, 6], [5, 6]]) {
     await S.submitEffort(GOAL, { local_date: yday, workout_id: `rp2-g-e${i}`, run_type: "easy", raw_guess: raw }, today);
-    progs.push(...(await S.rateEffort(GOAL, `rp2-g-e${i}`, { rating: 3 }, today)).proposals);
+    progs.push(...(await S.rateEffort(GOAL, `rp2-g-e${i}`, { rating: 1 }, today)).proposals);
   }
-  check("3 of the last 4 easy runs rated ≥ 2 below → one effort_progression proposal (paces 3% faster)", [progs.map((p) => p.kind), progs[0]?.plan_patch?.pace_factor], [["effort_progression"], 0.97]);
+  check("3 of the last 4 easy runs rated ≥ 2 under the easy target (3) → one effort_progression proposal (easy paces 3% faster)", [progs.map((p) => p.kind), progs[0]?.changes.every((c) => c.after.spec.pace_factor === 0.97)], [["effort_progression"], true]);
   const cals = await S.effortCalibration(GOAL);
   const easyCal = cals.find((c) => c.effort_type === "easy");
   check("easy calibration now applied and negative", [easyCal.applied, easyCal.offset < -1, easyCal.samples], [true, true, 4]);

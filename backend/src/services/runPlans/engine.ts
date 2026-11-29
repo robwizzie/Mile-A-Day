@@ -71,7 +71,9 @@ export function formatDuration(seconds: number): string {
 const median = (xs: number[]) => {
   if (!xs.length) return null;
   const s = [...xs].sort((a, b) => a - b);
-  return s[Math.floor(s.length / 2)];
+  const m = Math.floor(s.length / 2);
+  // Even length: the mean of the two middle values (was the upper one).
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
 };
 
 export class EngineError extends Error {
@@ -491,15 +493,28 @@ export function zone2Paces(paces: Paces, p: FitnessProfile | null, hr: HrBands):
  * A served zone-2 block without a floor (days stored before `easy_floor`)
  * gets the current one. Read-only: stored days are never rewritten for it.
  */
-export function withEasyFloor<T extends { segments: Segment[] }>(day: T, hr: HrBands): T {
+export function withEasyFloor<T extends { segments: Segment[] }>(day: T, hr: HrBands, opts: { recovery?: boolean } = {}): T {
   const floor = hr.easy_floor;
-  if (floor == null || !day.segments.some((s) => s.kind === "steady" && s.zone === 2 && s.score_by === "hr" && s.hr_low == null)) return day;
-  return {
-    ...day,
-    segments: day.segments.map((s) =>
-      s.kind === "steady" && s.zone === 2 && s.score_by === "hr" && s.hr_low == null && (s.hr_high == null || floor < s.hr_high) ? { ...s, hr_low: floor } : s,
-    ),
-  };
+  const ceiling = hr.easy_ceiling;
+  const tempo = hr.tempo;
+  let changed = false;
+  const segments = day.segments.map((s) => {
+    if (s.score_by !== "hr" && s.score_by !== "pace_and_hr") return s;
+    let out = s;
+    // Zone 2 blocks follow the CURRENT zones (Nov 29 2026): the ceiling and floor were frozen at
+    // build, so a zone change never reached days already in the plan.
+    if (s.zone === 2 && ceiling != null && s.hr_high != null && s.hr_high !== ceiling) out = { ...out, hr_high: ceiling };
+    if (s.zone === 2 && s.kind === "steady" && floor != null && floor < (out.hr_high ?? Infinity)) {
+      // A floor already there follows the zones; a missing one is added except on a recovery day
+      // (the day after a hard one: easy, no floor).
+      if (out.hr_low != null && out.hr_low !== floor) out = { ...out, hr_low: floor };
+      else if (out.hr_low == null && !opts.recovery) out = { ...out, hr_low: floor };
+    }
+    if (s.zone === 4 && tempo && s.hr_low != null && s.hr_high != null && (s.hr_low !== tempo[0] || s.hr_high !== tempo[1])) out = { ...out, hr_low: tempo[0], hr_high: tempo[1] };
+    if (out !== s) changed = true;
+    return out;
+  });
+  return changed ? { ...day, segments } : day;
 }
 
 // ─── Segments / days ──────────────────────────────────────────────────────
@@ -533,6 +548,8 @@ export interface DaySpec {
   recover_s?: number | null;
   pace_factor?: number | null;
   strides?: boolean | null;
+  /** Stride pace vs the plan's R pace (< 1 = quicker), learned from `stride_delta` (`strideProposal`). */
+  stride_pace_factor?: number | null;
   /** "secondary" = the week's one session for the secondary goal (informational). */
   for_goal?: GoalRole | null;
   note?: string | null;
@@ -697,6 +714,7 @@ function validSpec(spec: DaySpec): DaySpec {
     recover_s: n(spec.recover_s, 0, 600, "recover_s"),
     pace_factor: n(spec.pace_factor, 0.85, 1.15, "pace_factor"),
     strides: spec.strides == null ? null : Boolean(spec.strides),
+    stride_pace_factor: n(spec.stride_pace_factor, 0.85, 1.1, "stride_pace_factor"),
     for_goal: spec.for_goal === "primary" || spec.for_goal === "secondary" ? spec.for_goal : null,
     note: typeof spec.note === "string" ? spec.note.slice(0, 600) : null,
     ...(spec.recovery ? { recovery: true } : {}),
@@ -736,10 +754,12 @@ export function buildDay(
       if (spec.strides) {
         // Strides at R pace: 20 s outdoors. Treadmill belts take several
         // seconds to reach speed, so the phone scores from 95% of target
-        // (audit #11); 6 reps at difficulty 3+.
+        // (audit #11); 6 reps at difficulty 3+. `stride_pace_factor` is the
+        // learned stride progression (strideProposal).
         const n = spec.stride_reps ?? 4;
+        const sf = f * (spec.stride_pace_factor ?? 1);
         for (let r = 1; r <= n; r++) {
-          segs.push(seg("work", { duration_s: 20 }, { target: p.rep_s * f, low: p.rep_s * f * 0.96, high: p.rep_s * f * 1.04 }, {}, "pace", "Quick and relaxed, not a sprint.", { rep: r, reps: n }));
+          segs.push(seg("work", { duration_s: 20 }, { target: p.rep_s * sf, low: p.rep_s * sf * 0.96, high: p.rep_s * sf * 1.04 }, {}, "pace", "Quick and relaxed, not a sprint.", { rep: r, reps: n }));
           if (r < n) segs.push(seg("recover", { duration_s: 60 }, { target: null }, {}, null, FEEL.recover, { rep: r, reps: n }));
         }
       }
@@ -1820,19 +1840,48 @@ export interface AdaptContext extends ValidationContext {
   grades: GradeRecord[];
   /** Dates (≥ today) already touched by a pending proposal. */
   pendingDates: Set<string>;
+  /** Of those, dates touched ONLY by pending pace proposals: safety drafts may take them (they supersede). */
+  pacePendingDates?: Set<string>;
 }
+
+/** A safety draft (fatigue, overdoing it) is not blocked by an unanswered pace proposal. */
+const safetyBlocked = (ctx: AdaptContext, d: string) => ctx.pendingDates.has(d) && !ctx.pacePendingDates?.has(d);
 
 export interface GradeRecord {
   local_date: string;
   kind: DayKind;
   score: number;
-  on_target: number;
+  /** null = not enough data to judge time in band. */
+  on_target: number | null;
   /** Avg work pace vs target (actual/target − 1; negative = faster). */
   pace_delta: number | null;
   /** Avg HR minus the band's high end (≤ 0 = at or under). */
   hr_delta: number | null;
   /** How sure the run's distance (so its pace) is. `pace_delta` is null when low. */
   distance_confidence: DistanceConfidence;
+  /** Hard days: avg work HR minus the band's floor (< 0 = under the band: the rep was easier than meant). */
+  hr_low_delta?: number | null;
+  /** Easy days: stride pace vs target − 1 (< 0 = quicker than target). */
+  stride_delta?: number | null;
+  /** Steady running: speed/HR decoupling first vs second half, % (Friel Pa:HR; Maunder 2021). */
+  decoupling_pct?: number | null;
+  /** Median speed in zone 2 once warmed up, coach-cued minutes excluded (m/s). */
+  z2_speed_mps?: number | null;
+  /** HR after the warm-up grace. */
+  avg_hr_settled?: number | null;
+  /** Last rep vs first, % slower (intervals). */
+  rep_fade_pct?: number | null;
+  /** The runner's post-run RPE (1-10) and the target for this run type (`targetRpe`). */
+  rpe?: number | null;
+  target_rpe?: number | null;
+  /** The day's planned distance (long-run hold). */
+  distance_mi?: number | null;
+}
+
+/** Contract §5: the RPE each run type is meant to feel like (Foster 2001 session RPE; Seiler 2010 zones). */
+export const TARGET_RPE: Record<string, number> = { easy: 3, long: 4, recovery: 2, tempo: 7, intervals: 8, strides: 4, race: 9, calibration: 9 };
+export function targetRpe(runType: string | null | undefined): number | null {
+  return runType ? TARGET_RPE[runType] ?? null : null;
 }
 
 const runsOn = (runs: ActualRun[], d: string) => runs.filter((r) => r.local_date === d);
@@ -1939,19 +1988,35 @@ export function returnFromBreakProposal(ctx: AdaptContext): ProposalDraft | null
 }
 
 /**
- * Rule 20: pace up after 3+ sessions 3–5% fast at the same or lower HR; down after 2+ sessions > 5% slow.
- * Low-confidence runs (phone-only indoors) carry no `pace_delta`, so they never move paces.
+ * Rule 20 for HARD sessions only (easy and long days follow zone 2, `easyPaceProposal`).
+ * Faster: 3+ sessions 3–5% fast at the same or lower HR, or (Nov 29 2026) the last 2 on pace with the
+ * heart rate under the work band's floor or an RPE 2+ under the target (Impellizzeri 2019: internal load
+ * below the external dose = the dose is too easy). Held when the last session's reps faded > 4% or it
+ * felt 9+/10. Slower: 2+ sessions > 5% slow. Per day over the horizon; no plan-wide factor, which
+ * would move the easy days too. Low-confidence runs carry no `pace_delta`, so they never move paces.
  */
 export function paceUpdateProposal(ctx: AdaptContext, horizonDays = 14): ProposalDraft | null {
   const hard = ctx.grades.filter((g) => isHard(g.kind) && g.pace_delta != null && g.local_date < ctx.today).sort((a, b) => a.local_date.localeCompare(b.local_date));
   const last3 = hard.slice(-3);
   const last2 = hard.slice(-2);
+  const latest = hard[hard.length - 1];
+  const held = latest != null && ((latest.rep_fade_pct ?? 0) > 4 || (latest.rpe ?? 0) >= 9);
   let step = 0;
   let reason = "";
-  if (last3.length === 3 && last3.every((g) => g.pace_delta! <= -0.03 && (g.hr_delta == null || g.hr_delta <= 0))) {
+  if (!held && last3.length === 3 && last3.every((g) => g.pace_delta! <= -0.03 && (g.hr_delta == null || g.hr_delta <= 0))) {
     const m = median(last3.map((g) => -g.pace_delta!))!;
     step = -clamp(m, 0.03, 0.05);
     reason = `You beat your target pace ${last3.length} hard runs in a row${last3.some((g) => g.hr_delta != null) ? " at the same heart rate" : ""}.`;
+  } else if (
+    !held &&
+    last2.length === 2 &&
+    last2.every((g) => (g.on_target ?? 0) >= 80 && g.pace_delta! <= 0.01 && ((g.hr_low_delta != null && g.hr_low_delta <= -3) || (g.rpe != null && g.target_rpe != null && g.rpe <= g.target_rpe - 2)))
+  ) {
+    step = -0.02;
+    const byHr = last2.every((g) => g.hr_low_delta != null && g.hr_low_delta <= -3);
+    reason = byHr
+      ? "Your last two hard sessions were on pace with your heart rate under the work zone. They're easier than they should be, so the hard paces step up 2%."
+      : "Your last two hard sessions were on pace and felt well under how hard they're meant to feel. The hard paces step up 2%.";
   } else if (last2.length === 2 && last2.every((g) => g.pace_delta! > 0.05)) {
     const m = median(last2.map((g) => g.pace_delta!))!;
     step = clamp(m, 0.03, 0.05);
@@ -1961,8 +2026,9 @@ export function paceUpdateProposal(ctx: AdaptContext, horizonDays = 14): Proposa
   const changes: ProposedChange[] = [];
   for (const d of dateRange(ctx.today, addDays(ctx.today, horizonDays))) {
     const day = ctx.days.get(d);
-    if (!day || day.kind === "walk" || day.kind === "race" || ctx.pendingDates.has(d)) continue;
+    if (!day || !day.is_hard || day.kind === "race" || ctx.pendingDates.has(d)) continue;
     const pf = clamp(round2((day.spec.pace_factor ?? 1) * (1 + step)), 0.85, 1.15);
+    if (pf === (day.spec.pace_factor ?? 1)) continue;
     changes.push({ local_date: d, after: rebuild(day, { pace_factor: pf }, ctx.bctx) });
   }
   if (!changes.length) return null;
@@ -1970,13 +2036,12 @@ export function paceUpdateProposal(ctx: AdaptContext, horizonDays = 14): Proposa
   const est2 = Math.round(est * (1 + step));
   return {
     kind: "pace_update",
-    title: step < 0 ? "Faster paces" : "Gentler paces",
+    title: step < 0 ? "Faster paces for hard sessions" : "Gentler paces for hard sessions",
     reason,
     changes,
     goal_impact: { label: "5K estimate", before_s: est, after_s: est2 },
     deviation_reason: null,
-    dedupe_key: `pace:${hard[hard.length - 1].local_date}`,
-    plan_patch: { pace_factor: round2((ctx.settings.pace_factor ?? 1) * (1 + step)) },
+    dedupe_key: `pace:${latest.local_date}:${step}`,
   };
 }
 
@@ -1990,6 +2055,9 @@ export function paceUpdateProposal(ctx: AdaptContext, horizonDays = 14): Proposa
  */
 export function easyPaceProposal(ctx: AdaptContext, horizonDays = 14): ProposalDraft | null {
   if (!ctx.bctx.hr.has_hr) return null;
+  // A MEASURED zone-2 speed wins: the pace gap below includes minutes the coach itself slowed the
+  // runner, so it would chase its own cues. With a measurement, only it decides.
+  if (measuredZone2Speed(ctx) != null) return zone2SpeedProposal(ctx, horizonDays);
   const easy = ctx.grades
     .filter((g) => (g.kind === "easy" || g.kind === "long") && g.pace_delta != null && g.distance_confidence !== "low" && g.local_date < ctx.today)
     .sort((a, b) => a.local_date.localeCompare(b.local_date));
@@ -1999,11 +2067,11 @@ export function easyPaceProposal(ctx: AdaptContext, horizonDays = 14): ProposalD
   let title = "";
   let reason = "";
   const hrNote = (g: GradeRecord) => (g.hr_delta != null && ctx.bctx.hr.easy_ceiling ? `${ctx.bctx.hr.easy_ceiling + g.hr_delta} bpm` : "zone 2");
-  if (last2.every((g) => g.on_target >= 85 && g.pace_delta! >= 0.08)) {
+  if (last2.every((g) => (g.on_target ?? 0) >= 85 && g.pace_delta! >= 0.08)) {
     factor = clamp(round2(median(last2.map((g) => 1 + g.pace_delta!))!), 1, 1.15);
     title = "Easy pace to match your zone 2";
     reason = `Your last two easy runs stayed in zone 2 (about ${hrNote(last2[1])}) at a pace ${Math.round((factor - 1) * 100)}% slower than planned. Easy days should feel like that, so their target slows to match.`;
-  } else if (last2.every((g) => g.on_target >= 85 && g.pace_delta! <= -0.05 && g.hr_delta != null && g.hr_delta <= -8)) {
+  } else if (last2.every((g) => (g.on_target ?? 0) >= 85 && g.pace_delta! <= -0.05 && g.hr_delta != null && g.hr_delta <= -8)) {
     factor = 0.97;
     title = "Easy pace a little quicker";
     reason = "Your last two easy runs were faster than planned and still well under the zone 2 ceiling.";
@@ -2029,6 +2097,129 @@ export function easyPaceProposal(ctx: AdaptContext, horizonDays = 14): ProposalD
   };
 }
 
+/**
+ * The measured zone-2 SPEED (Nov 29 2026): the phone's HR-clamped median speed once warmed up, with the
+ * minutes after a coach cue left out (`derived.z2_speed_settled_mps`; else the profile's
+ * `zone2_speed_mps`). When it is ≥ 3% off the easy target the plan carries, easy and long days move to
+ * it, slower or faster (Seiler 2010: easy = below VT1, set by HR, not by a race-derived pace).
+ */
+function zone2Runs(ctx: AdaptContext): GradeRecord[] {
+  return ctx.grades
+    .filter((g) => (g.kind === "easy" || g.kind === "long") && g.z2_speed_mps != null && g.distance_confidence !== "low" && g.local_date < ctx.today)
+    .sort((a, b) => a.local_date.localeCompare(b.local_date))
+    .slice(-3);
+}
+/** Zone-2 speed from the last 2-3 easy/long runs, else the profile's; null when unmeasured (m/s). */
+export function measuredZone2Speed(ctx: AdaptContext): number | null {
+  const recent = zone2Runs(ctx);
+  const fromRuns = recent.length >= 2 ? median(recent.map((g) => g.z2_speed_mps!)) : null;
+  const prof = Number((ctx.profile as Record<string, unknown> | null)?.zone2_speed_mps);
+  return fromRuns ?? (Number.isFinite(prof) && prof > 0.5 && prof < 8 ? prof : null);
+}
+export function zone2SpeedProposal(ctx: AdaptContext, horizonDays = 14): ProposalDraft | null {
+  const recent = zone2Runs(ctx);
+  const fromRuns = recent.length >= 2 ? median(recent.map((g) => g.z2_speed_mps!)) : null;
+  const mps = measuredZone2Speed(ctx);
+  if (mps == null) return null;
+  const measuredPace = M_PER_MI / mps;
+  const next = dateRange(ctx.today, addDays(ctx.today, horizonDays))
+    .map((d) => ctx.days.get(d))
+    .find((day) => day && (day.kind === "easy" || day.kind === "long"));
+  const target = next?.segments.find((x) => x.kind === "steady")?.target_pace_s ?? null;
+  if (!target) return null;
+  const ratio = measuredPace / target;
+  if (Math.abs(ratio - 1) < 0.03) return null;
+  const changes: ProposedChange[] = [];
+  for (const d of dateRange(ctx.today, addDays(ctx.today, horizonDays))) {
+    const day = ctx.days.get(d);
+    if (!day || (day.kind !== "easy" && day.kind !== "long") || ctx.pendingDates.has(d)) continue;
+    const now = day.spec.pace_factor ?? 1;
+    const pf = clamp(round2(now * ratio), 0.85, 1.15);
+    if (pf === now) continue;
+    changes.push({ local_date: d, after: rebuild(day, { pace_factor: pf }, ctx.bctx) });
+  }
+  if (!changes.length) return null;
+  const mph = round1(mps * 2.236936);
+  const slower = ratio > 1;
+  return {
+    kind: "pace_update",
+    title: slower ? "Easy pace to match your zone 2" : "Easy pace a little quicker",
+    reason: `${fromRuns != null ? `Your last ${recent.length} easy runs` : "Your recent runs"} held zone 2 at about ${mph} mph (${formatPace(measuredPace)}/mi) once you were warmed up. Easy and long days move to that${slower ? "" : ", since zone 2 now comes at a faster speed"}.`,
+    changes,
+    goal_impact: null,
+    deviation_reason: null,
+    dedupe_key: `easy-z2:${Math.round(measuredPace / 5) * 5}`,
+  };
+}
+
+/**
+ * Durability gate (Nov 29 2026): the last long run decoupled > 10% (speed/HR, first vs second half:
+ * Friel's Pa:HR, Maunder 2021 durability) → the next long run doesn't grow past it until a long run
+ * holds together (< 10%). Aerobic durability before more duration.
+ */
+export function longRunHoldProposal(ctx: AdaptContext, horizonDays = 10): ProposalDraft | null {
+  const last = ctx.grades
+    .filter((g) => g.kind === "long" && g.local_date < ctx.today && g.local_date >= addDays(ctx.today, -14))
+    .sort((a, b) => a.local_date.localeCompare(b.local_date))
+    .pop();
+  if (!last || last.decoupling_pct == null || last.decoupling_pct <= 10) return null;
+  const lastMi = last.distance_mi ?? ctx.days.get(last.local_date)?.distance_mi ?? null;
+  if (!lastMi) return null;
+  const d = dateRange(ctx.today, addDays(ctx.today, horizonDays)).find((x) => ctx.days.get(x)?.kind === "long");
+  if (!d || ctx.pendingDates.has(d)) return null;
+  const day = ctx.days.get(d)!;
+  if (day.distance_mi <= lastMi + 0.05) return null;
+  const after = rebuild(day, { distance_mi: Math.max(MIN_RUN_MI, round05(lastMi)) }, ctx.bctx);
+  return {
+    kind: "adjust",
+    title: `Hold the long run at ${fmtMi(after.distance_mi)} mi`,
+    reason: `Your last long run's heart rate drifted ${Math.round(last.decoupling_pct)}% against your speed by the end (under 5% is solid, over 10% means the distance is still a stretch). One more long run at this length before it grows.`,
+    changes: [{ local_date: d, after }],
+    goal_impact: null,
+    deviation_reason: "Durability first: long-run decoupling over 10% (Friel; Maunder 2021).",
+    dedupe_key: `long_hold:${last.local_date}`,
+  };
+}
+
+/**
+ * Strides learn fast (David asked for it): the last 2 stride sessions ≥ 3% quicker than target and not
+ * hard (RPE ≤ the strides-day target) → strides 3% quicker; 2 sessions ≥ 5% slower → 3% gentler. Held
+ * when the last one felt 9+/10. Applies per day through `stride_pace_factor`.
+ */
+export function strideProposal(ctx: AdaptContext, horizonDays = 14): ProposalDraft | null {
+  const st = ctx.grades
+    .filter((g) => !isHard(g.kind) && g.stride_delta != null && g.distance_confidence !== "low" && g.local_date < ctx.today)
+    .sort((a, b) => a.local_date.localeCompare(b.local_date))
+    .slice(-2);
+  if (st.length < 2 || (st[1].rpe ?? 0) >= 9) return null;
+  const tgt = TARGET_RPE.strides;
+  let step = 0;
+  if (st.every((g) => g.stride_delta! <= -0.03 && (g.rpe == null || g.rpe <= tgt))) step = -0.03;
+  else if (st.every((g) => g.stride_delta! >= 0.05)) step = 0.03;
+  if (!step) return null;
+  const changes: ProposedChange[] = [];
+  for (const d of dateRange(ctx.today, addDays(ctx.today, horizonDays))) {
+    const day = ctx.days.get(d);
+    if (!day || !day.spec.strides || ctx.pendingDates.has(d)) continue;
+    const now = day.spec.stride_pace_factor ?? 1;
+    const f = clamp(round2(now * (1 + step)), 0.85, 1.1);
+    if (f === now) continue;
+    changes.push({ local_date: d, after: rebuild(day, { stride_pace_factor: f }, ctx.bctx) });
+  }
+  if (!changes.length) return null;
+  return {
+    kind: "pace_update",
+    title: step < 0 ? "Quicker strides" : "Strides a touch gentler",
+    reason: step < 0
+      ? `Your last two stride sessions came in about ${Math.round(-median(st.map((g) => g.stride_delta!))! * 100)}% quicker than the target without feeling hard. The next strides step up 3%.`
+      : "Your last two stride sessions came in more than 5% slower than the target. The next ones ease 3% so they stay quick but relaxed.",
+    changes,
+    goal_impact: null,
+    deviation_reason: null,
+    dedupe_key: `strides:${st[1].local_date}:${step}`,
+  };
+}
+
 export function estimateFor(vdot: number, distanceMi: number): number {
   return raceTimeFor(vdot, distanceMi);
 }
@@ -2037,6 +2228,8 @@ export interface FatigueSignals {
   hard_efforts_last_6d: number;
   resting_hr_delta: number | null;
   resting_hr_up_3d: boolean;
+  /** vs the 60-day baseline: ≥ +10 today, or ≥ +7 on 2 of the last 3 days. */
+  resting_hr_acute: boolean;
   hrv_below_baseline: boolean;
   acwr: number | null;
   fatigue_flag: boolean;
@@ -2059,11 +2252,20 @@ export function fatigueSignals(ctx: Pick<AdaptContext, "today" | "days" | "runs"
   }
   const p = ctx.profile;
   const rhr = (p?.resting_hr_7d ?? []).filter((x): x is number => x != null);
-  const base = p?.resting_hr ?? null;
+  // The 60-day baseline (mean, SD) when the phone sends it: `resting_hr` is the median of the same 7
+  // days, so a rise that lasts 4+ days used to become the baseline and clear its own flag (Buchheit
+  // 2014; Plews 2013: judge against a long, clean baseline and its SD).
+  const rhr60 = stat60((p as Record<string, unknown> | null)?.resting_hr_60d, 30, 120);
+  const base = rhr60?.mean ?? p?.resting_hr ?? null;
   const last3 = rhr.slice(-3);
   const up3 = base != null && last3.length === 3 && last3.every((x) => x >= base + 5);
+  const rhrAcute = base != null && rhr.length > 0 && (rhr[rhr.length - 1] >= base + 10 || last3.filter((x) => x >= base + 7).length >= 2);
   const hrv = (p?.hrv_7d_ms ?? []).filter((x): x is number => x != null);
-  const hrvLow = hrv.length >= 3 && p?.hrv_baseline_ms != null && hrv.reduce((a, b) => a + b, 0) / hrv.length < p.hrv_baseline_ms * 0.93;
+  const hrv60 = stat60((p as Record<string, unknown> | null)?.hrv_60d, 5, 300);
+  const hrv3 = hrv.slice(-3);
+  const hrvLow = hrv60 && hrv60.sd > 0
+    ? hrv3.length >= 2 && hrv3.reduce((a, b) => a + b, 0) / hrv3.length < hrv60.mean - hrv60.sd
+    : hrv.length >= 3 && p?.hrv_baseline_ms != null && hrv.reduce((a, b) => a + b, 0) / hrv.length < p.hrv_baseline_ms * 0.93;
   const acute = ctx.runs.filter((r) => dayDiff(r.local_date, ctx.today) >= 1 && dayDiff(r.local_date, ctx.today) <= 7).reduce((a, r) => a + r.distance_mi, 0);
   const chronic = ctx.runs.filter((r) => dayDiff(r.local_date, ctx.today) >= 1 && dayDiff(r.local_date, ctx.today) <= 28).reduce((a, r) => a + r.distance_mi, 0) / 4;
   const acwr = chronic > 0 ? round2(acute / chronic) : null;
@@ -2071,10 +2273,18 @@ export function fatigueSignals(ctx: Pick<AdaptContext, "today" | "days" | "runs"
     hard_efforts_last_6d: hard,
     resting_hr_delta: base != null && rhr.length ? Math.round(rhr[rhr.length - 1] - base) : null,
     resting_hr_up_3d: up3,
+    resting_hr_acute: rhrAcute,
     hrv_below_baseline: hrvLow,
     acwr,
-    fatigue_flag: up3 || hrvLow,
+    fatigue_flag: up3 || rhrAcute || hrvLow,
   };
+}
+
+/** A `{ mean, sd }` baseline from the profile, range-checked; null when absent or malformed. */
+function stat60(v: unknown, lo: number, hi: number): { mean: number; sd: number } | null {
+  if (!v || typeof v !== "object") return null;
+  const m = Number((v as any).mean), sd = Number((v as any).sd ?? 0);
+  return Number.isFinite(m) && m >= lo && m <= hi && Number.isFinite(sd) && sd >= 0 && sd < hi ? { mean: m, sd } : null;
 }
 
 /** Flexible walk days: "you've earned one" (today) and "you're overdoing it" (tomorrow). Fatigue elsewhere: next hard → easy. */
@@ -2089,15 +2299,17 @@ export function walkDayProposals(ctx: AdaptContext): ProposalDraft[] {
         ? `${sig.hard_efforts_last_6d} hard efforts in 6 days${sig.resting_hr_up_3d && sig.resting_hr_delta ? `, and your resting heart rate is up ${sig.resting_hr_delta} bpm` : ""}.`
         : sig.resting_hr_up_3d
           ? `Your resting heart rate has been up ${sig.resting_hr_delta ?? 5}+ bpm for 3 days.`
-          : "Your heart-rate variability is below your usual for the week.";
+          : sig.resting_hr_acute
+            ? `Your resting heart rate is up ${sig.resting_hr_delta ?? 7}+ bpm on your usual.`
+            : "Your heart-rate variability is below your usual.";
     if (flexible) {
       const tm = addDays(ctx.today, 1);
       const day = ctx.days.get(tm);
-      if (day && day.kind !== "walk" && day.kind !== "race" && !ctx.pendingDates.has(tm))
+      if (day && day.kind !== "walk" && day.kind !== "race" && !safetyBlocked(ctx, tm))
         out.push({ kind: "walk_day_needed", title: "Walk day tomorrow?", reason: `${why} A walk day lets it settle.`, changes: [{ local_date: tm, after: buildDay({ kind: "walk" }, ctx.bctx, { phase: day.phase, week_index: day.week_index }) }], goal_impact: null, deviation_reason: null, dedupe_key: `needed:${tm}` });
     } else {
       const next = dateRange(ctx.today, addDays(ctx.today, 6)).find((d) => ctx.days.get(d)?.is_hard && ctx.days.get(d)?.kind !== "race");
-      if (next && !ctx.pendingDates.has(next)) {
+      if (next && !safetyBlocked(ctx, next)) {
         const day = ctx.days.get(next)!;
         const after = rebuild(day, { kind: "easy", distance_mi: Math.max(MIN_RUN_MI, round05(day.distance_mi)), reps: null, rep_mi: null, work_mi: null }, ctx.bctx);
         out.push({ kind: "adjust", title: `Easy run instead of ${day.title}`, reason: `${why} Your next hard session becomes easy.`, changes: [{ local_date: next, after }], goal_impact: null, deviation_reason: next === ctx.today ? "Fatigue signals (research rule 21)." : null, dedupe_key: `fatigue:${next}` });
@@ -2184,6 +2396,95 @@ export interface GradeInputs {
   split_paces_s?: number[];
   /** Phone grades: where the run's distance came from (see `distanceConfidence`). */
   distance_source?: DistanceSource | null;
+  /** Contract v3 §2: what the phone derived from the run's 15 s series (the series itself is in `run_plan_run_series`). */
+  derived?: RunDerived | null;
+  prescription_version?: number | null;
+}
+
+/** The phone's per-run derived metrics (contract v3 §2). Every field optional. */
+export interface RunDerived {
+  hr_coverage_pct?: number | null;
+  speed_coverage_pct?: number | null;
+  source?: string | null;
+  indoor?: boolean | null;
+  warmup_end_s?: number | null;
+  z2_speed_settled_mps?: number | null;
+  z2_speed_end_mps?: number | null;
+  speed_fade_pct_at_z2?: number | null;
+  speed_at_ref_hr_mps?: number | null;
+  ref_hr?: number | null;
+  hr_per_mps?: number | null;
+  decoupling_pct?: number | null;
+  hr_slope_bpm_per_10min?: number | null;
+  efficiency_factor?: number | null;
+  avg_hr_settled?: number | null;
+  time_in_zone_s?: number[] | null;
+  above_ceiling_s?: number | null;
+  walk_s?: number | null;
+  reps?: { seg?: number | null; target_pace_s?: number | null; pace_s?: number | null; peak_speed_mps?: number | null; hr_peak?: number | null; hr_end?: number | null; hrr60?: number | null; cadence?: number | null; s_at_or_above_z5_low?: number | null }[] | null;
+  stride_delta?: number | null;
+  stride_reps_done?: number | null;
+  cues?: { t_s?: number | null; kind?: string | null; target_before?: number | null; target_after?: number | null; obeyed_after_s?: number | null }[] | null;
+  [k: string]: unknown;
+}
+
+const CUE_KINDS = ["none", "high", "rising", "low", "walk", "unwind", "pace_fast", "pace_slow"];
+
+/**
+ * Server-side fallback when the phone sent a series but no decoupling: speed/HR efficiency of the first
+ * vs second half of the settled running (after 5:00, HR and speed present, walking excluded), Friel's
+ * Pa:HR. `rows` columns follow contract v3 §2 (t_s 0, hr 1, speed_mps 3). Needs 10+ settled minutes.
+ */
+export function seriesDecoupling(series: { step_s: number; rows: unknown[][] } | null): { decoupling_pct: number; avg_hr_settled: number } | null {
+  if (!series) return null;
+  const pts = series.rows
+    .map((r) => ({ t: Number(r[0]), hr: r[1] == null ? NaN : Number(r[1]), v: r[3] == null ? NaN : Number(r[3]) }))
+    .filter((p) => p.t >= 300 && Number.isFinite(p.hr) && Number.isFinite(p.v) && p.v > 1.4 && p.hr > 0)
+    .sort((a, b) => a.t - b.t);
+  if (pts.length * series.step_s < 600) return null;
+  const mid = pts[0].t + (pts[pts.length - 1].t - pts[0].t) / 2;
+  const ef = (xs: typeof pts) => xs.reduce((a, p) => a + p.v, 0) / xs.reduce((a, p) => a + p.hr, 0);
+  const first = pts.filter((p) => p.t < mid), second = pts.filter((p) => p.t >= mid);
+  if (!first.length || !second.length) return null;
+  const e1 = ef(first), e2 = ef(second);
+  return { decoupling_pct: Math.round(((e1 - e2) / e1) * 1000) / 10, avg_hr_settled: Math.round(pts.reduce((a, p) => a + p.hr, 0) / pts.length) };
+}
+/** Range-checks `derived` (unknown fields dropped, out-of-range numbers nulled, never thrown: it's advisory). */
+export function normalizeDerived(raw: unknown): RunDerived | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const r = raw as Record<string, any>;
+  const x = (v: unknown, lo: number, hi: number) => (v == null || !Number.isFinite(Number(v)) || Number(v) < lo || Number(v) > hi ? null : Number(v));
+  const tiz = Array.isArray(r.time_in_zone_s) && r.time_in_zone_s.length <= 7 ? r.time_in_zone_s.map((v: unknown) => x(v, 0, 86400) ?? 0) : null;
+  const reps = Array.isArray(r.reps)
+    ? r.reps.slice(0, 40).map((q: any) => ({ seg: x(q?.seg, 0, 200), target_pace_s: x(q?.target_pace_s, 120, 2400), pace_s: x(q?.pace_s, 120, 2400), peak_speed_mps: x(q?.peak_speed_mps, 0, 12), hr_peak: x(q?.hr_peak, 40, 230), hr_end: x(q?.hr_end, 40, 230), hrr60: x(q?.hrr60, -20, 120), cadence: x(q?.cadence, 60, 260), s_at_or_above_z5_low: x(q?.s_at_or_above_z5_low, 0, 3600) }))
+    : null;
+  const cues = Array.isArray(r.cues)
+    ? r.cues.slice(0, 120).filter((c: any) => CUE_KINDS.includes(c?.kind)).map((c: any) => ({ t_s: x(c.t_s, 0, 86400), kind: c.kind as string, target_before: x(c.target_before, 120, 2400), target_after: x(c.target_after, 120, 2400), obeyed_after_s: x(c.obeyed_after_s, 0, 3600) }))
+    : null;
+  return {
+    hr_coverage_pct: x(r.hr_coverage_pct, 0, 100),
+    speed_coverage_pct: x(r.speed_coverage_pct, 0, 100),
+    source: typeof r.source === "string" ? r.source.slice(0, 20) : null,
+    indoor: r.indoor == null ? null : Boolean(r.indoor),
+    warmup_end_s: x(r.warmup_end_s, 0, 86400),
+    z2_speed_settled_mps: x(r.z2_speed_settled_mps, 0.5, 8),
+    z2_speed_end_mps: x(r.z2_speed_end_mps, 0.5, 8),
+    speed_fade_pct_at_z2: x(r.speed_fade_pct_at_z2, -100, 100),
+    speed_at_ref_hr_mps: x(r.speed_at_ref_hr_mps, 0.5, 8),
+    ref_hr: x(r.ref_hr, 60, 220),
+    hr_per_mps: x(r.hr_per_mps, -200, 200),
+    decoupling_pct: x(r.decoupling_pct, -100, 200),
+    hr_slope_bpm_per_10min: x(r.hr_slope_bpm_per_10min, -60, 60),
+    efficiency_factor: x(r.efficiency_factor, 0, 10),
+    avg_hr_settled: x(r.avg_hr_settled, 40, 230),
+    time_in_zone_s: tiz,
+    above_ceiling_s: x(r.above_ceiling_s, 0, 86400),
+    walk_s: x(r.walk_s, 0, 86400),
+    reps,
+    stride_delta: x(r.stride_delta, -0.5, 0.5),
+    stride_reps_done: x(r.stride_reps_done, 0, 40),
+    cues,
+  };
 }
 
 /** How the phone measured a run's distance. */
@@ -2205,10 +2506,15 @@ export function distanceConfidence(source: string | null | undefined): DistanceC
 export interface Grade {
   score: number;
   completion: number;
-  on_target: number;
-  consistency: number;
+  /** null = no time was judged (no pace or HR to score): "not enough data", never a free 100. */
+  on_target: number | null;
+  /** null = nothing to judge consistency by. */
+  consistency: number | null;
   pace_delta: number | null;
   hr_delta: number | null;
+  hr_low_delta: number | null;
+  stride_delta: number | null;
+  decoupling_pct: number | null;
 }
 
 export function completionScore(planned: number, actual: number): number {
@@ -2235,27 +2541,46 @@ export function driftConsistency(pct: number): number {
   return Math.round(((10 - pct) / 5) * 100);
 }
 
-/** 40% completion, 40% time in band (rule 16 exclusions already applied by the phone), 20% consistency. */
+/**
+ * 40% completion, 40% time in band (rule 16 exclusions already applied by the phone), 20% consistency.
+ * A part with no evidence is null and the weights rescale over the parts that exist (Nov 29 2026: missing
+ * data used to score 100). Easy days learn pace from the steady block only (strides are their own
+ * `stride_delta`); hard days from the work reps.
+ */
 export function gradeSession(day: Day, i: GradeInputs): Grade {
   const completion = completionScore(day.distance_mi, i.actual_distance_mi);
-  let onTarget: number;
+  let onTarget: number | null = null;
   let paceDelta: number | null = null;
   let hrDelta: number | null = null;
+  let hrLowDelta: number | null = null;
+  let strideDelta: number | null = null;
+  const d = i.derived ?? null;
+  const mean = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length;
   const work = day.segments.filter((s) => s.kind === "work" || s.kind === "steady");
   const workTarget = work.find((s) => s.target_pace_s)?.target_pace_s ?? null;
   if (i.segments && i.segments.length) {
     const scored = i.segments.reduce((a, s) => a + Math.max(0, s.scored_s), 0);
     const inBand = i.segments.reduce((a, s) => a + Math.max(0, Math.min(s.in_band_s, s.scored_s)), 0);
-    onTarget = scored > 0 ? Math.round((inBand / scored) * 100) : 100;
-    const workSegs = i.segments.filter((s) => {
+    onTarget = scored > 0 ? Math.round((inBand / scored) * 100) : null;
+    const withPace = (s: NonNullable<GradeInputs["segments"]>[number]) => {
       const seg = day.segments[s.index];
-      return seg && (seg.kind === "work" || (seg.kind === "steady" && !day.is_hard)) && s.avg_pace_s && seg.target_pace_s;
+      return seg && s.avg_pace_s && seg.target_pace_s ? seg : null;
+    };
+    const learn = i.segments.filter((s) => {
+      const seg = withPace(s);
+      return seg && (day.is_hard ? seg.kind === "work" : seg.kind === "steady");
     });
-    if (workSegs.length) {
-      const deltas = workSegs.map((s) => s.avg_pace_s! / day.segments[s.index].target_pace_s! - 1);
-      paceDelta = round2(deltas.reduce((a, b) => a + b, 0) / deltas.length * 1000) / 1000;
-      const hrs = workSegs.filter((s) => s.avg_hr != null && day.segments[s.index].hr_high != null).map((s) => s.avg_hr! - day.segments[s.index].hr_high!);
-      hrDelta = hrs.length ? Math.round(hrs.reduce((a, b) => a + b, 0) / hrs.length) : null;
+    if (learn.length) {
+      const deltas = learn.map((s) => s.avg_pace_s! / day.segments[s.index].target_pace_s! - 1);
+      paceDelta = Math.round(mean(deltas) * 1000) / 1000;
+      const hrs = learn.filter((s) => s.avg_hr != null && day.segments[s.index].hr_high != null).map((s) => s.avg_hr! - day.segments[s.index].hr_high!);
+      hrDelta = hrs.length ? Math.round(mean(hrs)) : null;
+      const lows = learn.filter((s) => s.avg_hr != null && day.segments[s.index].hr_low != null).map((s) => s.avg_hr! - day.segments[s.index].hr_low!);
+      if (day.is_hard) hrLowDelta = lows.length ? Math.round(mean(lows)) : null;
+    }
+    if (!day.is_hard) {
+      const strides = i.segments.filter((s) => withPace(s)?.kind === "work");
+      if (strides.length) strideDelta = Math.round(mean(strides.map((s) => s.avg_pace_s! / day.segments[s.index].target_pace_s! - 1)) * 1000) / 1000;
     }
   } else if (i.avg_pace_s && workTarget) {
     // Server fallback: average pace vs the day's band, linear to 0 at 10% outside.
@@ -2266,22 +2591,36 @@ export function gradeSession(day: Day, i: GradeInputs): Grade {
     // Hard days: average includes warm-ups, so judge only "not slower than easy".
     onTarget = day.is_hard ? (p <= day.segments[0].pace_high_s! * 1.05 ? 80 : 50) : Math.round(clamp(1 - out / 0.1, 0, 1) * 100);
     if (!day.is_hard) paceDelta = Math.round((p / workTarget - 1) * 1000) / 1000;
-  } else onTarget = 100;
-  let consistency = 100;
-  if (day.kind === "intervals" && i.rep_paces_s?.length) consistency = repConsistency(i.rep_paces_s) ?? 100;
+  }
+  // The phone's settled HR (after the warm-up grace) beats a segment average that includes the ramp.
+  const steadyHigh = day.segments.find((s) => s.kind === "steady" && s.hr_high != null)?.hr_high ?? null;
+  if (!day.is_hard && d?.avg_hr_settled != null && steadyHigh != null) hrDelta = Math.round(d.avg_hr_settled - steadyHigh);
+  if (!day.is_hard && d?.stride_delta != null) strideDelta = d.stride_delta;
+  const decoupling = d?.decoupling_pct ?? i.easy_hr_drift_pct ?? null;
+  // Consistency: rep evenness on intervals; on a pace-governed easy run, HR drift / split evenness. An
+  // HR-governed easy run has no consistency part: holding HR means the pace SHOULD drift, and that
+  // drift is fitness data (decoupling), not a mark against how the run was done.
+  const hrGoverned = day.segments.some((s) => s.kind === "steady" && s.score_by === "hr");
+  let consistency: number | null = null;
+  if (day.kind === "intervals" && i.rep_paces_s?.length) consistency = repConsistency(i.rep_paces_s);
+  else if (!day.is_hard && hrGoverned) consistency = null;
   else if (i.easy_hr_drift_pct != null) consistency = driftConsistency(i.easy_hr_drift_pct);
-  else if (i.split_paces_s && i.split_paces_s.length >= 2 && !day.is_hard) consistency = repConsistency(i.split_paces_s) ?? 100;
-  const score = Math.round(0.4 * completion + 0.4 * onTarget + 0.2 * consistency);
-  return { score, completion, on_target: onTarget, consistency, pace_delta: paceDelta, hr_delta: hrDelta };
+  else if (i.split_paces_s && i.split_paces_s.length >= 2 && !day.is_hard) consistency = repConsistency(i.split_paces_s);
+  const parts: [number, number | null][] = [[0.4, completion], [0.4, onTarget], [0.2, consistency]];
+  const have = parts.filter(([, v]) => v != null) as [number, number][];
+  const w = have.reduce((a, [wt]) => a + wt, 0);
+  const score = Math.round(have.reduce((a, [wt, v]) => a + wt * v, 0) / w);
+  return { score, completion, on_target: onTarget, consistency, pace_delta: paceDelta, hr_delta: hrDelta, hr_low_delta: hrLowDelta, stride_delta: strideDelta, decoupling_pct: decoupling };
 }
 
 export function gradeSummaryTemplate(day: Day, g: Grade): string {
   const parts: string[] = [];
   parts.push(g.completion >= 100 ? "Full distance done." : g.completion >= 50 ? "Most of the distance done." : "A short one today.");
-  if (g.on_target >= 85) parts.push(day.is_hard ? "Right on target pace." : "Easy stayed easy.");
+  if (g.on_target == null) parts.push("Not enough pace or heart-rate data to judge the target.");
+  else if (g.on_target >= 85) parts.push(day.is_hard ? "Right on target pace." : "Easy stayed easy.");
   else if (g.pace_delta != null && g.pace_delta < -0.03 && !day.is_hard) parts.push("A bit fast for an easy day; slower easy runs make the hard ones better.");
   else if (g.on_target < 60) parts.push("Off the target band for a good part of it.");
-  if (day.kind === "intervals" && g.consistency >= 85) parts.push("Reps were even.");
+  if (day.kind === "intervals" && g.consistency != null && g.consistency >= 85) parts.push("Reps were even.");
   return parts.join(" ");
 }
 
@@ -2654,16 +2993,26 @@ export interface RatedEffort {
   effort_type: EffortType;
   guess: number;
   user_rating: number;
-}
-/** 3 of the last 4 rated runs of `type` at ≤ guess − 2 (newest first input). */
-export function progressionSignal(recentNewestFirst: RatedEffort[], type: EffortType): boolean {
-  const last4 = recentNewestFirst.filter((r) => r.effort_type === type).slice(0, 4);
-  return last4.filter((r) => r.user_rating <= r.guess - EFFORT_SIGNAL_DELTA).length >= 3;
+  /** The plan day's kind (easy, long, tempo, intervals…): what the run was MEANT to feel like (`targetRpe`). */
+  run_type?: string | null;
 }
 
-/** Rated ≥ 2 harder than guessed → ease the next hard day in the coming 7 days (proposal only). */
+/**
+ * What a rating is judged against (#20, Nov 29 2026): the run type's TARGET RPE (Foster 2001), not the
+ * calibrated guess. Calibration pulls the guess toward the runner's ratings, so "too easy" used to
+ * erase itself after three ratings. No target known → the guess, as before.
+ */
+const ratingBaseline = (r: RatedEffort) => targetRpe(r.run_type) ?? r.guess;
+
+/** 3 of the last 4 rated runs of `type` at ≤ target − 2 (newest first input). */
+export function progressionSignal(recentNewestFirst: RatedEffort[], type: EffortType): boolean {
+  const last4 = recentNewestFirst.filter((r) => r.effort_type === type).slice(0, 4);
+  return last4.filter((r) => r.user_rating <= ratingBaseline(r) - EFFORT_SIGNAL_DELTA).length >= 3;
+}
+
+/** Rated ≥ 2 harder than the run was meant to feel → ease the next hard day in the coming 7 days (proposal only). */
 export function effortFatigueProposal(ctx: AdaptContext, rated: RatedEffort): ProposalDraft | null {
-  if (rated.user_rating < rated.guess + EFFORT_SIGNAL_DELTA) return null;
+  if (rated.user_rating < ratingBaseline(rated) + EFFORT_SIGNAL_DELTA) return null;
   const next = dateRange(addDays(ctx.today, 1), addDays(ctx.today, 7)).find((d) => {
     const x = ctx.days.get(d);
     return x?.is_hard && (x.kind === "tempo" || x.kind === "intervals") && !ctx.pendingDates.has(d);
@@ -2678,7 +3027,7 @@ export function effortFatigueProposal(ctx: AdaptContext, rated: RatedEffort): Pr
   return {
     kind: "effort_fatigue",
     title: `Lighter ${weekdayName(next)}: ${after.title}`,
-    reason: `You rated ${weekdayName(rated.local_date)}'s run ${rated.user_rating}/10, harder than the ${rated.guess}/10 it looked like. ${weekdayName(next)}'s session gets a little lighter.`,
+    reason: `You rated ${weekdayName(rated.local_date)}'s run ${rated.user_rating}/10, harder than the ${ratingBaseline(rated)}/10 it was meant to feel. ${weekdayName(next)}'s session gets a little lighter.`,
     changes: [{ local_date: next, after }],
     goal_impact: null,
     deviation_reason: null,
@@ -2686,13 +3035,18 @@ export function effortFatigueProposal(ctx: AdaptContext, rated: RatedEffort): Pr
   };
 }
 
-/** Repeatedly easier than guessed → paces 3% faster for 14 days (rule 20 step), plan-wide via `plan_patch`. */
+/**
+ * Repeatedly easier than the run type's target → that type's paces 3% faster for 14 days (rule 20 step),
+ * per day. Only that type's days: an easy run feeling easy says nothing about interval paces, and easy
+ * paces are HR-governed (a plan-wide factor used to speed up everything).
+ */
 export function effortProgressionProposal(ctx: AdaptContext, type: EffortType, lastWorkoutId: string): ProposalDraft | null {
   const step = -0.03;
   const changes: ProposedChange[] = [];
   for (const d of dateRange(addDays(ctx.today, 1), addDays(ctx.today, 14))) {
     const day = ctx.days.get(d);
     if (!day || day.kind === "walk" || day.kind === "race" || ctx.pendingDates.has(d)) continue;
+    if (effortTypeFor(day.kind) !== type) continue;
     const pf = clamp(round2((day.spec.pace_factor ?? 1) * (1 + step)), 0.85, 1.15);
     if (pf === (day.spec.pace_factor ?? 1)) continue;
     changes.push({ local_date: d, after: rebuild(day, { pace_factor: pf }, ctx.bctx) });
@@ -2703,12 +3057,11 @@ export function effortProgressionProposal(ctx: AdaptContext, type: EffortType, l
   return {
     kind: "effort_progression",
     title: "Faster paces: it's feeling easier",
-    reason: `3 of your last 4 ${what} felt at least 2 points easier than they looked. Paces move 3% faster for the next two weeks.`,
+    reason: `3 of your last 4 ${what} felt at least 2 points easier than they're meant to. Their paces move 3% faster for the next two weeks.`,
     changes,
-    goal_impact: { label: "5K estimate", before_s: est, after_s: Math.round(est * (1 + step)) },
+    goal_impact: type === "quality" ? { label: "5K estimate", before_s: est, after_s: Math.round(est * (1 + step)) } : null,
     deviation_reason: null,
     dedupe_key: `effort_prog:${lastWorkoutId}`,
-    plan_patch: { pace_factor: round2(clamp((ctx.settings.pace_factor ?? 1) * (1 + step), 0.85, 1.15)) },
   };
 }
 

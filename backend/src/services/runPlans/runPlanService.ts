@@ -20,6 +20,12 @@ import {
   DISTANCE_SOURCES,
   easyPaceProposal,
   withEasyFloor,
+  normalizeDerived,
+  seriesDecoupling,
+  longRunHoldProposal,
+  strideProposal,
+  targetRpe,
+  TARGET_RPE,
   zone2Paces,
   distanceConfidence,
   type DistanceConfidence,
@@ -363,6 +369,8 @@ interface PlanState extends PlanContext {
   grades: Map<string, GradeRow>;
   pending: ProposalRow[];
   profileRun: RunHistoryItem[];
+  /** Post-run RPE by local date (latest rating that day), for the learning rules. */
+  efforts: Map<string, { rating: number; run_type: string }>;
 }
 
 async function loadState(userId: string, today: string, opts: { plan?: PlanRow; back?: number; ahead?: number } = {}): Promise<PlanState> {
@@ -378,15 +386,21 @@ async function loadState(userId: string, today: string, opts: { plan?: PlanRow; 
   const runs = await loadRuns(userId, addDays(today, -Math.max(60, back)), addDays(today, ahead));
   const profileRun = profileHistory(profile, profileAt, today);
   await materialize(ctx, today, addDays(today, ahead), [...runs, ...profileRun]);
-  const [dayRows, onFoot, stepRows, grades, pending] = await Promise.all([
+  const [dayRows, onFoot, stepRows, grades, pending, effortRows] = await Promise.all([
     loadDays(plan.plan_id, addDays(today, -back), addDays(today, ahead + 7)),
     loadRuns(userId, addDays(today, -back), today, true),
     db.query<{ local_date: string; steps: number }>(`SELECT local_date::text AS local_date, steps FROM daily_steps WHERE user_id = $1 AND local_date BETWEEN $2::date AND $3::date`, [userId, addDays(today, -back), today]),
     loadGrades(plan.plan_id, addDays(today, -back), today),
     listProposalRows(plan.plan_id, ["pending", "scheduled"]),
+    db.query<{ local_date: string; user_rating: number; run_type: string }>(
+      `SELECT local_date::text AS local_date, user_rating, run_type FROM run_effort_ratings
+        WHERE user_id = $1 AND user_rating IS NOT NULL AND local_date BETWEEN $2::date AND $3::date ORDER BY rated_at ASC`,
+      [userId, addDays(today, -back), today],
+    ),
   ]);
   const days = new Map([...dayRows].map(([k, v]) => [k, v.day]));
-  return { ...ctx, today, dayRows, days, runs, onFoot, steps: new Map(stepRows.map((r) => [r.local_date, r.steps])), grades, pending, profileRun };
+  const efforts = new Map(effortRows.map((r) => [r.local_date, { rating: r.user_rating, run_type: r.run_type }]));
+  return { ...ctx, today, dayRows, days, runs, onFoot, steps: new Map(stepRows.map((r) => [r.local_date, r.steps])), grades, pending, profileRun, efforts };
 }
 
 async function fillBaseline(plan: PlanRow, profile: FitnessProfile | null, today: string): Promise<PlanRow> {
@@ -437,6 +451,10 @@ function profileHistory(profile: FitnessProfile | null, updatedAt: string | Date
 function adaptContext(st: PlanState): AdaptContext {
   const pendingDates = new Set<string>();
   for (const p of st.pending) for (const c of p.changes) pendingDates.add(c.local_date);
+  // Dates only PACE proposals hold: a safety draft may take them and supersede the pace proposal (#22).
+  const hardHeld = new Set<string>();
+  for (const p of st.pending) if (!PACE_KINDS.has(p.kind)) for (const c of p.changes) hardHeld.add(c.local_date);
+  const pacePendingDates = new Set([...pendingDates].filter((d) => !hardHeld.has(d)));
   return {
     today: st.today,
     days: st.days,
@@ -446,10 +464,15 @@ function adaptContext(st: PlanState): AdaptContext {
     // The profile with the PLAN's level (validator hard-count check).
     profile: st.gen.profile,
     runs: st.runs,
-    grades: [...st.grades.values()].map(gradeRecord),
+    grades: [...st.grades.values()].map((g) => gradeRecord(g, st)),
     pendingDates,
+    pacePendingDates,
   };
 }
+
+/** Proposals a safety draft (fatigue, overdoing it) supersedes on the days it needs. */
+const PACE_KINDS = new Set(["pace_update", "effort_progression"]);
+const SAFETY_KINDS = new Set(["walk_day_needed", "effort_fatigue", "return_from_break"]);
 
 // ─── Served shapes ────────────────────────────────────────────────────────
 
@@ -536,10 +559,24 @@ async function shoesFor(userId: string, ids: string[]): Promise<Map<string, Shoe
 }
 
 export interface ServedGrade {
-  score: number; completion: number; on_target: number; consistency: number; source: string;
+  /** `on_target` / `consistency` are null when there was nothing to judge them by (Nov 29 2026). */
+  score: number; completion: number; on_target: number | null; consistency: number | null; source: string;
   summary: string | null; summary_source: string; workout_id: string | null; graded_at: string;
   /** Additive (Nov 28 2026): how sure the run's distance is ("low" = phone-only indoors; its pace isn't learned from). */
   distance_confidence: DistanceConfidence;
+  /** Additive (Nov 29 2026): stride pace vs target − 1, and speed/HR decoupling %, when measured. */
+  stride_delta: number | null;
+  decoupling_pct: number | null;
+}
+
+function serveGrade(r: GradeRow): ServedGrade {
+  return {
+    score: r.score, completion: r.completion, on_target: r.on_target, consistency: r.consistency, source: r.source,
+    summary: r.summary, summary_source: r.summary_source, workout_id: r.workout_id, graded_at: r.graded_at,
+    distance_confidence: distanceConfidence(r.inputs?.distance_source),
+    stride_delta: r.inputs?.stride_delta ?? null,
+    decoupling_pct: r.inputs?.decoupling_pct ?? null,
+  };
 }
 export interface ServedDay extends Omit<Day, "spec"> {
   local_date: string;
@@ -571,7 +608,7 @@ async function serveDays(st: PlanState, from: string, to: string): Promise<Serve
     const shoeId = shoeType ? st.plan.shoe_assignments?.[shoeType] ?? null : null;
     out.push({
       // Days stored before zone 2 had a floor get it here (read-only).
-      ...withEasyFloor(row.day, st.bctx.hr),
+      ...withEasyFloor(row.day, st.bctx.hr, { recovery: Boolean(st.days.get(addDays(d, -1))?.is_hard) }),
       local_date: d,
       weekday: weekdayIndex(d),
       note: row.note,
@@ -579,7 +616,7 @@ async function serveDays(st: PlanState, from: string, to: string): Promise<Serve
       shoe: shoeId ? shoes.get(shoeId) ?? null : null,
       status,
       completed: runs.length ? { workout_ids: runs.map((r) => r.workout_id), distance_mi: Math.round(miles * 100) / 100, duration_s: Math.round(secs), avg_pace_s: miles > 0 ? Math.round(secs / miles) : null } : null,
-      grade: g ? { score: g.score, completion: g.completion, on_target: g.on_target, consistency: g.consistency, source: g.source, summary: g.summary, summary_source: g.summary_source, workout_id: g.workout_id, graded_at: g.graded_at, distance_confidence: distanceConfidence(g.inputs?.distance_source) } : null,
+      grade: g ? serveGrade(g) : null,
       pending_proposal_ids: st.pending.filter((p) => p.changes.some((c) => c.local_date === d)).map((p) => p.id),
       version: row.version,
     });
@@ -1733,9 +1770,13 @@ export async function getHistory(userId: string, limit: number, before: string |
 
 // ─── Grades ───────────────────────────────────────────────────────────────
 
+type StoredGradeInputs = GradeInputs & {
+  kind?: string; pace_delta?: number | null; hr_delta?: number | null;
+  hr_low_delta?: number | null; stride_delta?: number | null; decoupling_pct?: number | null; planned_mi?: number | null;
+};
 interface GradeRow {
-  local_date: string; score: number; completion: number; on_target: number; consistency: number; source: string;
-  summary: string | null; summary_source: string; workout_id: string | null; graded_at: string; inputs: (GradeInputs & { kind?: string; pace_delta?: number | null; hr_delta?: number | null }) | null; kind?: string;
+  local_date: string; score: number; completion: number; on_target: number | null; consistency: number | null; source: string;
+  summary: string | null; summary_source: string; workout_id: string | null; graded_at: string; inputs: StoredGradeInputs | null; kind?: string;
 }
 async function loadGrades(planId: string, from: string, to: string): Promise<Map<string, GradeRow>> {
   const rows = await db.query<GradeRow>(
@@ -1746,12 +1787,28 @@ async function loadGrades(planId: string, from: string, to: string): Promise<Map
   );
   return new Map(rows.map((r) => [r.local_date, r]));
 }
-function gradeRecord(g: GradeRow): GradeRecord {
+function gradeRecord(g: GradeRow, st?: Pick<PlanState, "efforts" | "days">): GradeRecord {
   const confidence = distanceConfidence(g.inputs?.distance_source);
   // A pace measured by a guessing pedometer would read as a much better or
   // worse run than it was: the plan doesn't learn paces from it.
-  const paceDelta = confidence === "low" ? null : g.inputs?.pace_delta ?? null;
-  return { local_date: g.local_date, kind: (g.kind ?? "easy") as GradeRecord["kind"], score: g.score, on_target: g.on_target, pace_delta: paceDelta, hr_delta: g.inputs?.hr_delta ?? null, distance_confidence: confidence };
+  const low = confidence === "low";
+  const paceDelta = low ? null : g.inputs?.pace_delta ?? null;
+  const reps = g.inputs?.rep_paces_s ?? [];
+  const fade = reps.length >= 2 && reps[0] > 0 ? Math.round(((reps[reps.length - 1] - reps[0]) / reps[0]) * 1000) / 10 : null;
+  const kind = (g.kind ?? "easy") as GradeRecord["kind"];
+  const e = st?.efforts.get(g.local_date) ?? null;
+  return {
+    local_date: g.local_date, kind, score: g.score, on_target: g.on_target, pace_delta: paceDelta, hr_delta: g.inputs?.hr_delta ?? null, distance_confidence: confidence,
+    hr_low_delta: g.inputs?.hr_low_delta ?? null,
+    stride_delta: low ? null : g.inputs?.stride_delta ?? null,
+    decoupling_pct: g.inputs?.decoupling_pct ?? g.inputs?.derived?.decoupling_pct ?? null,
+    z2_speed_mps: low ? null : g.inputs?.derived?.z2_speed_settled_mps ?? null,
+    avg_hr_settled: g.inputs?.derived?.avg_hr_settled ?? null,
+    rep_fade_pct: fade,
+    rpe: e?.rating ?? null,
+    target_rpe: targetRpe(e?.run_type ?? kind),
+    distance_mi: g.inputs?.planned_mi ?? st?.days.get(g.local_date)?.distance_mi ?? null,
+  };
 }
 
 async function storeGrade(st: PlanState, date: string, workoutId: string | null, inputs: GradeInputs, source: "phone" | "server"): Promise<ServedGrade> {
@@ -1767,11 +1824,37 @@ async function storeGrade(st: PlanState, date: string, workoutId: string | null,
        inputs = EXCLUDED.inputs, graded_at = now()
      WHERE EXCLUDED.source = 'phone' OR run_plan_grades.source = 'server'
      RETURNING local_date::text AS local_date, score, completion, on_target, consistency, source, summary, summary_source, workout_id, graded_at, inputs`,
-    [st.plan.plan_id, date, st.plan.user_id, workoutId, g.score, g.completion, g.on_target, g.consistency, source, summary, JSON.stringify({ ...inputs, pace_delta: g.pace_delta, hr_delta: g.hr_delta })],
+    [st.plan.plan_id, date, st.plan.user_id, workoutId, g.score, g.completion, g.on_target, g.consistency, source, summary,
+      JSON.stringify({ ...inputs, pace_delta: g.pace_delta, hr_delta: g.hr_delta, hr_low_delta: g.hr_low_delta, stride_delta: g.stride_delta, decoupling_pct: g.decoupling_pct, planned_mi: day.distance_mi })],
   );
   const r = rows[0] ?? st.grades.get(date)!;
   if (rows[0]) st.grades.set(date, { ...rows[0], kind: day.kind });
-  return { score: r.score, completion: r.completion, on_target: r.on_target, consistency: r.consistency, source: r.source, summary: r.summary, summary_source: r.summary_source, workout_id: r.workout_id, graded_at: r.graded_at, distance_confidence: distanceConfidence(r.inputs?.distance_source) };
+  return serveGrade(r);
+}
+
+/** Contract v3 §2: the run's 15 s series (≤ 960 rows) — validated, stored server-side for re-analysis. */
+const SERIES_COLS = ["t_s", "hr", "hr_age_s", "speed_mps", "speed_src", "incline_pct", "cadence_spm", "seg", "target_pace_s", "adjusted_pace_s", "cue"];
+const SPEED_SRCS = ["ftms", "watch", "gps", "pedometer"];
+const SERIES_CUES = ["none", "high", "rising", "low", "walk", "unwind", "pace_fast", "pace_slow"];
+export function normalizeSeries(raw: unknown): { v: number; step_s: number; cols: string[]; rows: unknown[][] } | null {
+  if (raw == null) return null;
+  const bad = (field: string) => new RunPlanError("invalid_series", 400, { field });
+  if (typeof raw !== "object" || Array.isArray(raw)) throw bad("series");
+  const r = raw as Record<string, any>;
+  if (r.v !== 1) throw bad("v");
+  const step = Number(r.step_s);
+  if (!Number.isFinite(step) || step < 5 || step > 60) throw bad("step_s");
+  if (!Array.isArray(r.cols) || r.cols.length !== SERIES_COLS.length || r.cols.some((c: unknown, i: number) => c !== SERIES_COLS[i])) throw bad("cols");
+  if (!Array.isArray(r.rows) || r.rows.length > 960) throw bad("rows");
+  const x = (v: unknown, lo: number, hi: number) => (v == null || !Number.isFinite(Number(v)) || Number(v) < lo || Number(v) > hi ? null : Math.round(Number(v) * 1000) / 1000);
+  const rows = r.rows.map((row: unknown) => {
+    if (!Array.isArray(row) || row.length !== SERIES_COLS.length) throw bad("row");
+    const [t, hr, age, spd, src, inc, cad, seg, tgt, adj, cue] = row;
+    const tt = x(t, 0, 86400);
+    if (tt == null) throw bad("t_s");
+    return [tt, x(hr, 30, 240), x(age, 0, 3600), x(spd, 0, 12), SPEED_SRCS.includes(src) ? src : null, x(inc, -10, 40), x(cad, 0, 300), x(seg, 0, 200), x(tgt, 120, 2400), x(adj, 120, 2400), SERIES_CUES.includes(cue) ? cue : null];
+  });
+  return { v: 1, step_s: step, cols: SERIES_COLS, rows };
 }
 
 export async function submitGrade(userId: string, body: any, today: string) {
@@ -1789,8 +1872,25 @@ export async function submitGrade(userId: string, body: any, today: string) {
     easy_hr_drift_pct: n(body.easy_hr_drift_pct, -50, 100),
     avg_hr: n(body.avg_hr, 40, 230),
     distance_source: (DISTANCE_SOURCES as readonly string[]).includes(body.distance_source) ? (body.distance_source as DistanceSource) : null,
+    derived: normalizeDerived(body.derived),
+    prescription_version: n(body.prescription_version, 0, 1_000_000),
   };
-  const grade = await storeGrade(st, date, typeof body.workout_id === "string" ? body.workout_id.slice(0, 255) : null, inputs, "phone");
+  const series = normalizeSeries(body.series);
+  // A series without the phone's decoupling: derive it here (Friel Pa:HR), so the learning still sees it.
+  const fromSeries = inputs.derived?.decoupling_pct == null ? seriesDecoupling(series) : null;
+  if (fromSeries) inputs.derived = { ...(inputs.derived ?? {}), decoupling_pct: fromSeries.decoupling_pct, avg_hr_settled: inputs.derived?.avg_hr_settled ?? fromSeries.avg_hr_settled };
+  if (inputs.easy_hr_drift_pct == null && inputs.derived?.decoupling_pct != null) inputs.easy_hr_drift_pct = inputs.derived.decoupling_pct;
+  const workoutId = typeof body.workout_id === "string" ? body.workout_id.slice(0, 255) : null;
+  const grade = await storeGrade(st, date, workoutId, inputs, "phone");
+  if (series || inputs.derived) {
+    await db.query(
+      `INSERT INTO run_plan_run_series (plan_id, user_id, local_date, workout_id, prescription_version, series, derived)
+       VALUES ($1, $2, $3::date, $4, $5, $6::jsonb, $7::jsonb)
+       ON CONFLICT (plan_id, local_date) DO UPDATE SET workout_id = EXCLUDED.workout_id, prescription_version = EXCLUDED.prescription_version,
+         series = COALESCE(EXCLUDED.series, run_plan_run_series.series), derived = COALESCE(EXCLUDED.derived, run_plan_run_series.derived), created_at = now()`,
+      [st.plan.plan_id, st.plan.user_id, date, workoutId, inputs.prescription_version ?? null, series ? JSON.stringify(series) : null, inputs.derived ? JSON.stringify(inputs.derived) : null],
+    );
+  }
   // Optional effort guess riding along (same as POST /effort for this workout).
   let effort: ServedEffort | null = null;
   if (body.effort != null) {
@@ -2040,12 +2140,12 @@ export async function rateEffort(userId: string, workoutId: string, body: any, t
     if (plan) {
       const st = await loadState(userId, today, { plan });
       const ctx = adaptContext(st);
-      const rated: RatedEffort = { workout_id: row.workout_id, local_date: row.local_date, effort_type: row.effort_type, guess: row.guess, user_rating: r };
+      const rated: RatedEffort = { workout_id: row.workout_id, local_date: row.local_date, effort_type: row.effort_type, guess: row.guess, user_rating: r, run_type: row.run_type };
       const drafts: ProposalDraft[] = [];
       const fat = effortFatigueProposal(ctx, rated);
       if (fat) drafts.push(fat);
-      const recent = await db.query<{ workout_id: string; local_date: string; effort_type: EffortType; guess: number; user_rating: number }>(
-        `SELECT workout_id, local_date::text AS local_date, effort_type, guess, user_rating FROM run_effort_ratings
+      const recent = await db.query<{ workout_id: string; local_date: string; effort_type: EffortType; guess: number; user_rating: number; run_type: string }>(
+        `SELECT workout_id, local_date::text AS local_date, effort_type, guess, user_rating, run_type FROM run_effort_ratings
           WHERE user_id = $1 AND effort_type = $2 AND user_rating IS NOT NULL ORDER BY local_date DESC, rated_at DESC LIMIT 4`,
         [userId, row.effort_type],
       );
@@ -2071,12 +2171,17 @@ async function runFormulaPassInState(st: PlanState, _trigger: Trigger): Promise<
   const ret = returnFromBreakProposal(ctx);
   if (ret) drafts.push(ret);
   else {
+    // Safety first (#22): fatigue and overdoing-it drafts claim their days before any pace draft.
+    drafts.push(...walkDayProposals(ctx));
     drafts.push(...missedRunProposals(ctx));
+    const hold = longRunHoldProposal(ctx);
+    if (hold) drafts.push(hold);
     const pace = paceUpdateProposal(ctx);
     if (pace) drafts.push(pace);
     const easyPace = easyPaceProposal(ctx);
     if (easyPace) drafts.push(easyPace);
-    drafts.push(...walkDayProposals(ctx));
+    const strides = strideProposal(ctx);
+    if (strides) drafts.push(strides);
   }
   const out = await createDrafts(st, drafts);
   const promo = await promotionProposal(st);
@@ -2088,6 +2193,16 @@ async function runFormulaPassInState(st: PlanState, _trigger: Trigger): Promise<
 async function createDrafts(st: PlanState, drafts: ProposalDraft[]): Promise<ServedProposal[]> {
   const out: ServedProposal[] = [];
   for (const d of drafts) {
+    // A safety draft supersedes unanswered pace proposals on its days (#22).
+    if (SAFETY_KINDS.has(d.kind) || (d.kind === "adjust" && d.dedupe_key?.startsWith("fatigue:"))) {
+      const dates = d.changes.map((c) => c.local_date);
+      const sup = st.pending.filter((p) => PACE_KINDS.has(p.kind) && p.changes.some((c) => dates.includes(c.local_date)));
+      if (sup.length) {
+        await db.query(`UPDATE run_plan_proposals SET status = 'superseded', decided_at = now() WHERE id = ANY($1::uuid[]) AND status IN ('pending', 'scheduled')`, [sup.map((p) => p.id)]);
+        for (const p of sup) await history(db, st.plan.plan_id, st.plan.user_id, "proposal_superseded", null, p.id, "A safety change took these days", dates);
+        st.pending = st.pending.filter((p) => !sup.includes(p));
+      }
+    }
     // Skip any that now overlap a newer pending one.
     const busy = new Set(st.pending.flatMap((p) => p.changes.map((c) => c.local_date)));
     if (d.changes.some((c) => busy.has(c.local_date))) continue;
@@ -2268,9 +2383,34 @@ export async function getCoachContext(userId: string, today: string, back = 14, 
   const weekDone = dateRange(weekStart(today), addDays(today, -1)).filter((d) => past.find((x) => x.local_date === d)?.status === "done").length;
   const plan = servePlan(st, today);
   const effort = await effortSummary(userId, 10);
+  // Contract v3 §4: who the runner is and what each recent run SHOWED, so the model can reason from
+  // evidence (decoupling, zone-2 speed, RPE vs target), not just averages.
+  const exp = (plan as any).experience ?? (st.plan.baseline as any)?.experience ?? st.profile?.experience ?? null;
+  const hardCount = hardSessionsFor(st.plan.runs_per_week, st.gen.profile?.experience ?? null, st.settings.goals);
+  const recentRuns = [...st.grades.values()]
+    .filter((g) => g.local_date >= addDays(today, -back) && g.local_date < today)
+    .sort((a, b) => a.local_date.localeCompare(b.local_date))
+    .map((g) => {
+      const rec = gradeRecord(g, st);
+      return {
+        date: g.local_date, kind: rec.kind, score: g.score, on_target: g.on_target,
+        decoupling_pct: rec.decoupling_pct ?? null, z2_speed_settled_mps: rec.z2_speed_mps ?? null, avg_hr_settled: rec.avg_hr_settled ?? null,
+        stride_delta: rec.stride_delta ?? null, hr_low_delta: rec.hr_low_delta ?? null, rep_fade_pct: rec.rep_fade_pct ?? null,
+        rpe: rec.rpe ?? null, target_rpe: rec.target_rpe ?? null, distance_confidence: rec.distance_confidence,
+      };
+    });
   return {
     today,
     plan,
+    experience: exp,
+    experience_reason: (plan as any).experience_reason ?? null,
+    zones: st.bctx.hr.zones,
+    best_efforts: st.profile?.best_efforts ?? [],
+    resting_hr: st.profile?.resting_hr ?? null,
+    max_hr: st.profile?.max_hr ?? null,
+    hard_cap_reason: `${hardCount} hard session${hardCount === 1 ? "" : "s"}/week from ${st.plan.runs_per_week} runs/week and experience "${st.gen.profile?.experience ?? "unknown"}"`,
+    recent_runs: recentRuns,
+    target_rpe: TARGET_RPE,
     fitness_profile: st.profile,
     paces: st.bctx.paces,
     hr: { easy_ceiling: st.bctx.hr.easy_ceiling, tempo: st.bctx.hr.tempo, zones: st.bctx.hr.zones },
