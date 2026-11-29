@@ -926,9 +926,14 @@ struct RunFitnessComputation: Sendable {
         // half-marathon paces depend on). A mile test alone would make them
         // far too fast; the server sets speed paces from `best_efforts`. Only
         // without such an effort do 5+ minute ones count, as before.
-        let longVdots = recentBests.filter { $0.seconds >= 720 }.compactMap { vdot(meters: $0.meters, seconds: $0.seconds) }
+        // Only HARD efforts: a recent easy 5K at 15:00/mi is a run of race
+        // length, not a race, and it scored David's fitness as VDOT 21.7
+        // (Nov 29 2026) while his real 5K/10K said 28-37. `allOut` nil (no
+        // easy pace to judge by) keeps the old behaviour.
+        let hardRecent = recentBests.filter { allOut($0) ?? true }
+        let longVdots = hardRecent.filter { $0.seconds >= 720 }.compactMap { vdot(meters: $0.meters, seconds: $0.seconds) }
         let vdots = longVdots.isEmpty
-            ? recentBests.filter { $0.seconds >= 300 }.compactMap { vdot(meters: $0.meters, seconds: $0.seconds) }
+            ? hardRecent.filter { $0.seconds >= 300 }.compactMap { vdot(meters: $0.meters, seconds: $0.seconds) }
             : longVdots
         if let v = vdots.max(), v >= 20, v <= 85 {
             p.vdot = round1(v)
