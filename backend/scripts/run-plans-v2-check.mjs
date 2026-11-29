@@ -62,6 +62,9 @@ check("threshold pace", E.formatPace(paces.threshold_s), "7:52");
 check("interval pace", E.formatPace(paces.interval_s), "7:14");
 check("easy band is slower than marathon pace", paces.easy_s[0] > paces.marathon_s, true);
 check("never 220 − age: no HR data ⇒ no zones", E.hrBandsFor({ age: 40 }).easy_ceiling, null);
+check("zone 2 floor from the phone's zones", E.hrBandsFor(PROFILE).easy_floor, 132);
+check("zone 2 floor derived (HRR 60%) without zones", E.hrBandsFor({ has_hr: true, max_hr: 190, resting_hr: 60 }).easy_floor, 138);
+check("no heart rate → no floor", E.hrBandsFor({ has_hr: false, max_hr: 190, resting_hr: 60 }).easy_floor, null);
 check("Karvonen ceiling from max + resting", E.hrBandsFor({ has_hr: true, max_hr: 190, resting_hr: 60 }).easy_ceiling, 151);
 
 console.log("\n— runs/week + experience → hard sessions (rule 3); difficulty never changes them");
@@ -231,6 +234,33 @@ check("10 days off: Sat long 6 → 3 mi (50%)", b10?.changes.find((c) => c.local
 check("10 days off: paces gentler", (b10?.changes[0].after.spec.pace_factor ?? 1) > 1, true);
 const b40 = brk(40);
 check("> 4 weeks off: restart at ~33%", b40?.changes.find((c) => c.local_date === E.addDays(D0, 5))?.after.distance_mi, 2);
+
+console.log("\n— zone 2: floor and easy pace from heart rate (Nov 29 2026)");
+{
+  const easyDay = E.buildDay({ kind: "easy", distance_mi: 3 }, bctx, {});
+  const longDay = E.buildDay({ kind: "long", distance_mi: 6 }, bctx, {});
+  const tempoDay = E.buildDay({ kind: "tempo", distance_mi: 4 }, bctx, {});
+  check("new easy/long steady blocks carry the zone 2 floor", [easyDay.segments[0].hr_low, longDay.segments[0].hr_low], [132, 132]);
+  check("…warm-up and cool-down don't", tempoDay.segments.filter((x) => x.kind === "warmup" || x.kind === "cooldown").map((x) => x.hr_low), [null, null]);
+  const stored = { ...easyDay, segments: easyDay.segments.map((x) => ({ ...x, hr_low: null })) };
+  check("a stored day without a floor is served with it", E.withEasyFloor(stored, bctx.hr).segments[0].hr_low, 132);
+  check("…and the stored object is not changed", stored.segments[0].hr_low, null);
+  const basePaces = E.pacesFor(40);
+  const z2 = E.zone2Paces(basePaces, { ...PROFILE, zone2_pace_s: 834 }, bctx.hr);
+  check("zone 2 pace slower than VDOT easy → easy band centred on it (±5%)", z2.easy_s, [Math.round(834 * 0.95), Math.round(834 * 1.05)]);
+  check("…long band scaled, hard paces and VDOT unchanged", [z2.long_s[0] > basePaces.long_s[0], z2.threshold_s, z2.interval_s, z2.vdot], [true, basePaces.threshold_s, basePaces.interval_s, basePaces.vdot]);
+  check("zone 2 pace FASTER than VDOT easy → paces unchanged", E.zone2Paces(basePaces, { ...PROFILE, zone2_pace_s: 400 }, bctx.hr), basePaces);
+  const eg = (d, delta, on = 100, hrd = -6, conf = "medium", kind = "easy") => ({ local_date: d, kind, score: 95, on_target: on, pace_delta: delta, hr_delta: hrd, distance_confidence: conf });
+  const ez = E.easyPaceProposal(actx({ grades: [eg("2026-11-14", 0.22), eg("2026-11-18", 0.24, 100, -6, "medium", "long")] }));
+  check("two easy runs in zone but ≥ 8% slow → slower easy paces, easy/long days only", [ez?.kind, ez?.changes.every((c) => c.after.kind === "easy" || c.after.kind === "long"), ez?.changes.length > 0, ez?.plan_patch ?? null], ["pace_update", true, true, null]);
+  check("…factor = median slowdown, clamped to 1.15", ez?.changes[0].after.spec.pace_factor, 1.15);
+  check("…hard days untouched", ez?.changes.some((c) => c.after.is_hard), false);
+  check("one slow easy run → nothing", E.easyPaceProposal(actx({ grades: [eg("2026-11-18", 0.24)] })), null);
+  check("slow but out of zone (on target < 85) → nothing", E.easyPaceProposal(actx({ grades: [eg("2026-11-14", 0.22, 60), eg("2026-11-18", 0.24, 70)] })), null);
+  check("phone-only indoor runs don't count", E.easyPaceProposal(actx({ grades: [eg("2026-11-14", 0.22, 100, -6, "low"), eg("2026-11-18", 0.24, 100, -6, "low")] })), null);
+  const fz = E.easyPaceProposal(actx({ grades: [eg("2026-11-14", -0.07, 100, -12), eg("2026-11-18", -0.06, 100, -10)] }));
+  check("two fast easy runs well under the ceiling → 3% quicker", fz?.changes[0].after.spec.pace_factor, 0.97);
+}
 
 console.log("\n— pace updates (rule 20)");
 const g = (d, delta, hrd = -2) => ({ local_date: d, kind: "intervals", score: 90, on_target: 80, pace_delta: delta, hr_delta: hrd });
@@ -472,6 +502,15 @@ async function main() {
   const days28 = await S.getDays(PLUS, today, E.addDays(today, 27), today);
   check("28 days materialized ahead", days28.length, 28);
   check("served day carries segments, status, version", ["segments", "status", "version", "pending_proposal_ids", "shoe"].every((k) => k in days28[0]), true);
+  {
+    const easyServed = days28.find((d) => d.kind === "easy" || d.kind === "long");
+    check("served easy/long steady block holds zone 2 from both sides", [easyServed?.segments[0].hr_low, easyServed?.segments[0].hr_high], [132, 146]);
+    // A day stored before the floor existed: served with it, the row untouched.
+    await db.query(`UPDATE run_plan_days d SET day = jsonb_set(day, '{segments,0,hr_low}', 'null'::jsonb) FROM run_plans p WHERE p.plan_id = d.plan_id AND p.user_id = $1 AND d.local_date = $2::date`, [PLUS, easyServed.local_date]);
+    const again = (await S.getDays(PLUS, easyServed.local_date, easyServed.local_date, today))[0];
+    const raw = (await db.query(`SELECT d.day->'segments'->0->'hr_low' AS lo FROM run_plan_days d JOIN run_plans p ON p.plan_id = d.plan_id WHERE p.user_id = $1 AND d.local_date = $2::date`, [PLUS, easyServed.local_date]))[0].lo;
+    check("…an old stored day is served with the floor; the stored row stays as it was", [again.segments[0].hr_low, raw], [132, null]);
+  }
 
   console.log("\n— proposals never auto-apply (formula pass, first open, upload hook, nightly)");
   // Time off: one run 12 days ago, nothing since ⇒ the formula proposes a return-to-run block.

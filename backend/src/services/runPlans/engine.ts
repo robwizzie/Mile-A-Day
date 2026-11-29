@@ -378,6 +378,8 @@ export function pacesFor(vdot: number, source: Paces["source"] = "vdot", factor 
 export interface HrBands {
   has_hr: boolean;
   easy_ceiling: number | null;
+  /** Zone 2's floor: an easy/long run below it is too easy (a walk is not zone 2). */
+  easy_floor?: number | null;
   tempo: [number, number] | null;
   zones: Zone[];
 }
@@ -393,8 +395,50 @@ export function hrBandsFor(p: FitnessProfile | null): HrBands {
   if (ceiling == null && p?.max_hr) ceiling = Math.round(p.max_hr * 0.8);
   if (tempo == null && p?.lthr) tempo = [Math.round(p.lthr * 0.95), Math.round(p.lthr * 1.0)];
   if (tempo == null && p?.max_hr) tempo = [Math.round(p.max_hr * 0.86), Math.round(p.max_hr * 0.91)];
+  let floor: number | null = z2?.low ?? null;
+  if (floor == null && p?.max_hr && p?.resting_hr) floor = Math.round(p.resting_hr + 0.6 * (p.max_hr - p.resting_hr));
+  if (floor == null && p?.max_hr) floor = Math.round(p.max_hr * 0.7);
+  if (floor == null && p?.lthr) floor = Math.round(p.lthr * 0.8);
+  if (floor != null && ceiling != null && floor >= ceiling) floor = ceiling - 8;
   const has = Boolean(p?.has_hr) && ceiling != null;
-  return { has_hr: has, easy_ceiling: has ? ceiling : null, tempo: has ? tempo : null, zones: has ? zones : [] };
+  return { has_hr: has, easy_ceiling: has ? ceiling : null, easy_floor: has ? floor : null, tempo: has ? tempo : null, zones: has ? zones : [] };
+}
+
+/**
+ * Easy and long paces from the runner's own zone 2 (Nov 29 2026): VDOT comes
+ * from race times, and a fast racer's VDOT easy pace can sit well above zone
+ * 2 (David: 5.0 mph planned, ~4 mph held at 146 bpm). When the profile has
+ * heart rate and a measured `zone2_pace_s` SLOWER than the VDOT easy middle,
+ * the easy band is centred on it (±5%) and the long band scaled by the same
+ * ratio. Never faster than VDOT, and VDOT, estimates and hard paces are
+ * unchanged.
+ */
+export function zone2Paces(paces: Paces, p: FitnessProfile | null, hr: HrBands): Paces {
+  const z2 = p?.zone2_pace_s;
+  if (!hr.has_hr || !z2) return paces;
+  const mid = (paces.easy_s[0] + paces.easy_s[1]) / 2;
+  if (!(z2 > mid)) return paces;
+  const ratio = z2 / mid;
+  return {
+    ...paces,
+    easy_s: [Math.round(z2 * 0.95), Math.round(z2 * 1.05)],
+    long_s: [Math.round(paces.long_s[0] * ratio), Math.round(paces.long_s[1] * ratio)],
+  };
+}
+
+/**
+ * A served zone-2 block without a floor (days stored before `easy_floor`)
+ * gets the current one. Read-only: stored days are never rewritten for it.
+ */
+export function withEasyFloor<T extends { segments: Segment[] }>(day: T, hr: HrBands): T {
+  const floor = hr.easy_floor;
+  if (floor == null || !day.segments.some((s) => s.kind === "steady" && s.zone === 2 && s.score_by === "hr" && s.hr_low == null)) return day;
+  return {
+    ...day,
+    segments: day.segments.map((s) =>
+      s.kind === "steady" && s.zone === 2 && s.score_by === "hr" && s.hr_low == null && (s.hr_high == null || floor < s.hr_high) ? { ...s, hr_low: floor } : s,
+    ),
+  };
 }
 
 // ─── Segments / days ──────────────────────────────────────────────────────
@@ -509,7 +553,9 @@ function easySeg(kind: SegmentKind, mi: number, ctx: BuildContext, f: number, lo
     kind,
     { distance_mi: mi },
     { target: ((band[0] + band[1]) / 2) * f, low: band[0] * f, high: band[1] * f },
-    { high: ctx.hr.easy_ceiling, zone: ctx.hr.has_hr ? 2 : null },
+    // Steady easy/long blocks hold zone 2 from both sides; a warm-up starts
+    // below it and a cool-down comes down through it, so those get no floor.
+    { low: kind === "steady" ? ctx.hr.easy_floor ?? null : null, high: ctx.hr.easy_ceiling, zone: ctx.hr.has_hr ? 2 : null },
     ctx.hr.has_hr ? "hr" : "pace",
     kind === "warmup" ? FEEL.warmup : kind === "cooldown" ? FEEL.cooldown : longRun ? FEEL.long : FEEL.easy,
   );
@@ -596,11 +642,13 @@ export function buildDay(
       }
       const band = long ? p.long_s : p.easy_s;
       title = `${long ? "Long" : "Easy"} ${fmtMi(d)} mi${spec.strides ? " + strides" : ""}`;
-      subtitle = `At ${formatPace(band[0] * f)}–${formatPace(band[1] * f)}/mi${ctx.hr.easy_ceiling ? `, under ${ctx.hr.easy_ceiling} bpm` : ""}`;
+      subtitle = `At ${formatPace(band[0] * f)}–${formatPace(band[1] * f)}/mi${ctx.hr.easy_ceiling ? (ctx.hr.easy_floor ? `, ${ctx.hr.easy_floor}–${ctx.hr.easy_ceiling} bpm` : `, under ${ctx.hr.easy_ceiling} bpm`) : ""}`;
       note ??= long
         ? "Long and easy. Time on your feet builds the engine; keep it conversational."
         : ctx.hr.easy_ceiling
-          ? `Easy means easy: zone 2, under ${ctx.hr.easy_ceiling} bpm.`
+          ? ctx.hr.easy_floor
+            ? `Easy means easy: zone 2, ${ctx.hr.easy_floor}–${ctx.hr.easy_ceiling} bpm.`
+            : `Easy means easy: zone 2, under ${ctx.hr.easy_ceiling} bpm.`
           : "Easy means easy: you should be able to talk in full sentences.";
       break;
     }
@@ -1593,6 +1641,55 @@ export function paceUpdateProposal(ctx: AdaptContext, horizonDays = 14): Proposa
     deviation_reason: null,
     dedupe_key: `pace:${hard[hard.length - 1].local_date}`,
     plan_patch: { pace_factor: round2((ctx.settings.pace_factor ?? 1) * (1 + step)) },
+  };
+}
+
+/**
+ * Easy days learn the runner's zone 2 (Nov 29 2026): the last two HR-scored
+ * easy/long runs stayed in zone (on target ≥ 85, distance not low-confidence)
+ * but ran ≥ 8% slower than planned → slower easy/long paces on the coming
+ * days, per day (`spec.pace_factor`), never plan-wide: a plan-level factor
+ * would slow the hard days too. Faster: both ≥ 5% faster and ≥ 8 bpm under
+ * the ceiling → 3% faster (never below 0.95).
+ */
+export function easyPaceProposal(ctx: AdaptContext, horizonDays = 14): ProposalDraft | null {
+  if (!ctx.bctx.hr.has_hr) return null;
+  const easy = ctx.grades
+    .filter((g) => (g.kind === "easy" || g.kind === "long") && g.pace_delta != null && g.distance_confidence !== "low" && g.local_date < ctx.today)
+    .sort((a, b) => a.local_date.localeCompare(b.local_date));
+  const last2 = easy.slice(-2);
+  if (last2.length < 2) return null;
+  let factor = 1;
+  let title = "";
+  let reason = "";
+  const hrNote = (g: GradeRecord) => (g.hr_delta != null && ctx.bctx.hr.easy_ceiling ? `${ctx.bctx.hr.easy_ceiling + g.hr_delta} bpm` : "zone 2");
+  if (last2.every((g) => g.on_target >= 85 && g.pace_delta! >= 0.08)) {
+    factor = clamp(round2(median(last2.map((g) => 1 + g.pace_delta!))!), 1, 1.15);
+    title = "Easy pace to match your zone 2";
+    reason = `Your last two easy runs stayed in zone 2 (about ${hrNote(last2[1])}) at a pace ${Math.round((factor - 1) * 100)}% slower than planned. Easy days should feel like that, so their target slows to match.`;
+  } else if (last2.every((g) => g.on_target >= 85 && g.pace_delta! <= -0.05 && g.hr_delta != null && g.hr_delta <= -8)) {
+    factor = 0.97;
+    title = "Easy pace a little quicker";
+    reason = "Your last two easy runs were faster than planned and still well under the zone 2 ceiling.";
+  } else return null;
+  const changes: ProposedChange[] = [];
+  for (const d of dateRange(ctx.today, addDays(ctx.today, horizonDays))) {
+    const day = ctx.days.get(d);
+    if (!day || (day.kind !== "easy" && day.kind !== "long") || ctx.pendingDates.has(d)) continue;
+    const now = day.spec.pace_factor ?? 1;
+    const pf = clamp(round2(Math.max(0.95, now * factor)), 0.85, 1.15);
+    if (pf === now) continue;
+    changes.push({ local_date: d, after: rebuild(day, { pace_factor: pf }, ctx.bctx) });
+  }
+  if (!changes.length) return null;
+  return {
+    kind: "pace_update",
+    title,
+    reason,
+    changes,
+    goal_impact: null,
+    deviation_reason: null,
+    dedupe_key: `easy-pace:${last2[1].local_date}`,
   };
 }
 

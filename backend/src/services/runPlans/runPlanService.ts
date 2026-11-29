@@ -18,6 +18,9 @@ import {
   GradeInputs,
   GradeRecord,
   DISTANCE_SOURCES,
+  easyPaceProposal,
+  withEasyFloor,
+  zone2Paces,
   distanceConfidence,
   type DistanceConfidence,
   type DistanceSource,
@@ -279,8 +282,10 @@ interface PlanContext {
 }
 function contextFor(plan: PlanRow, profile: FitnessProfile | null): PlanContext {
   // Paces are fixed at the plan's VDOT; pace updates move `pace_factor` (applied per day via DaySpec).
-  const paces = pacesFor(plan.baseline.vdot, plan.baseline.vdot_source as any);
+  // Easy/long centred on the runner's measured zone 2 pace when it's slower
+  // than VDOT's (`zone2Paces`); VDOT and hard paces unchanged.
   const hr = hrBandsFor(profile);
+  const paces = zone2Paces(pacesFor(plan.baseline.vdot, plan.baseline.vdot_source as any), profile, hr);
   const settings = settingsOf(plan);
   const gen = { settings, profile: profile ? { ...profile, experience: plan.baseline.experience ?? profile.experience } : profile, paces, hr };
   return { plan, settings, profile, bctx: buildContextFor(gen), gen };
@@ -495,7 +500,8 @@ async function serveDays(st: PlanState, from: string, to: string): Promise<Serve
     const shoeType = shoeRunTypeFor(row.day.kind);
     const shoeId = shoeType ? st.plan.shoe_assignments?.[shoeType] ?? null : null;
     out.push({
-      ...row.day,
+      // Days stored before zone 2 had a floor get it here (read-only).
+      ...withEasyFloor(row.day, st.bctx.hr),
       local_date: d,
       weekday: weekdayIndex(d),
       note: row.note,
@@ -1696,6 +1702,8 @@ async function runFormulaPassInState(st: PlanState, _trigger: Trigger): Promise<
     drafts.push(...missedRunProposals(ctx));
     const pace = paceUpdateProposal(ctx);
     if (pace) drafts.push(pace);
+    const easyPace = easyPaceProposal(ctx);
+    if (easyPace) drafts.push(easyPace);
     drafts.push(...walkDayProposals(ctx));
   }
   const out = await createDrafts(st, drafts);
@@ -1784,7 +1792,7 @@ async function profilePaceProposal(userId: string, today: string): Promise<Serve
   if (!v) return [];
   const eff = st.plan.baseline.vdot / (st.plan.baseline.pace_factor ?? 1);
   if (Math.abs(v / eff - 1) < 0.02) return [];
-  const paces = pacesFor(v, "vdot");
+  const paces = zone2Paces(pacesFor(v, "vdot"), st.profile, st.bctx.hr);
   const bctx = { ...st.bctx, paces };
   const changes: ProposedChange[] = [];
   for (const d of dateRange(today, addDays(today, 14))) {
