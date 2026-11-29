@@ -32,11 +32,13 @@ final class AppleCoach {
     /// still says `.available` and the first prompt is a FATAL ERROR, so it
     /// stays off until the entitlement is on the App ID and in
     /// `Mile A Day.entitlements`. Off = the on-device model does every job.
-    /// Off again (Nov 29 2026): the capability isn't in `Mile A Day.entitlements`
-    /// yet (Xcode: target → Signing & Capabilities → + Private Cloud Compute),
-    /// and the post-run freeze happened as the first big model pass ran.
-    /// Turn back on in the same commit that adds the entitlement.
-    static let privateCloudComputeEntitled = false
+    /// On (Nov 29 2026) with the capability in `Mile A Day.entitlements`
+    /// (`com.apple.developer.private-cloud-compute`). Before this, every call
+    /// logged `apple-on-device`: the key had never been committed. Keep the
+    /// two together. The cloud model also needs iOS 27 and an Xcode whose
+    /// Swift is 6.4+ (`compiler(>=6.4)`); `coach_ai_calls.model` says
+    /// "apple-pcc" when it ran.
+    static let privateCloudComputeEntitled = true
 
     private var running = false
     private var lastPass: [String: Date] = [:]
