@@ -79,6 +79,10 @@ final class RunFitnessAnalyzer: ObservableObject {
         }
         if let t = HKObjectType.categoryType(forIdentifier: .sleepAnalysis) { set.insert(t) }
         if let t = HKObjectType.characteristicType(forIdentifier: .dateOfBirth) { set.insert(t) }
+        // Calories (`CalorieInputs`, Keytel 2005 / ACSM by weight): asked here,
+        // with the Run Plans types the runner opted into, never on app launch.
+        if let t = HKObjectType.characteristicType(forIdentifier: .biologicalSex) { set.insert(t) }
+        if let t = HKObjectType.quantityType(forIdentifier: .bodyMass) { set.insert(t) }
         return set
     }
 
