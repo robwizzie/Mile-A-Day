@@ -3,6 +3,7 @@ import Combine
 import CoreMotion
 import Foundation
 import HealthKit
+import WatchConnectivity
 import WatchKit
 
 final class WatchWorkoutManager: NSObject, ObservableObject {
@@ -128,12 +129,44 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         planStatus = engine.tracker.status(miles: 0, clock: 0)
     }
 
+    @available(watchOS 9.0, *)
+    private static var runningMetricTypes: Set<HKQuantityType> {
+        [HKQuantityType(.runningSpeed), HKQuantityType(.runningPower), HKQuantityType(.runningStrideLength),
+         HKQuantityType(.runningGroundContactTime), HKQuantityType(.runningVerticalOscillation)]
+    }
+
+    /// A plan run the Watch recorded itself (no iPhone running it): close
+    /// the coach and send its grade to the iPhone (`PlanRunWatchGrade`),
+    /// which uploads it once this workout syncs. Companion runs never get
+    /// here (the phone grades those).
+    private func sendPlanGrade(for workout: HKWorkout) {
+        guard !isCompanion, var engine = planEngine else { return }
+        engine.close(clock: elapsedTime, miles: distance)
+        planEngine = engine
+        let rows = engine.recorder.rows
+        let derived = PlanRunDerivedBuilder.compute(
+            series: rows, segments: engine.tracker.segments, stats: engine.stats, zones: nil,
+            cues: engine.cueLog, source: "watch_motion", indoor: nil, avgHRSettled: engine.averageHeartRateSettled)
+        let grade = PlanRunWatchGrade(
+            date: engine.day.date, workoutUUID: workout.uuid.uuidString, actualMiles: distance,
+            segments: engine.stats, repPaces: engine.repPaces, avgHR: engine.averageHeartRate,
+            series: rows.isEmpty ? nil : PlanRunSeries(rows: rows), derived: derived,
+            prescriptionVersion: engine.day.version, endedAt: Date())
+        guard let data = try? JSONEncoder().encode(grade), WCSession.isSupported() else { return }
+        WCSession.default.transferUserInfo([PlanRunWatchGrade.userInfoKey: data])
+    }
+
     /// Main-thread only; from the timer tick. Clock = the builder's elapsed
     /// time (manual pauses excluded), never a moving clock.
     private func tickPlan() {
         guard var engine = planEngine else { return }
-        let bpm = currentHeartRate > 0 ? currentHeartRate : nil
-        let events = engine.tick(clock: elapsedTime, miles: distance, beltPace: nil, heartRate: bpm)
+        // A reading older than 20 s is no reading: a sensor that stopped
+        // (loose band, cold skin) must not keep steering the coach.
+        let age = latestHRDate.map { Date().timeIntervalSince($0) }
+        let fresh = currentHeartRate > 0 && (age ?? .infinity) < 20
+        let bpm = fresh ? currentHeartRate : nil
+        let extras = PlanRunTickExtras(hrAgeSeconds: age, speedSource: "watch")
+        let events = engine.tick(clock: elapsedTime, miles: distance, beltPace: nil, heartRate: bpm, extras: extras)
         planEngine = engine
         if planStatus != engine.status { planStatus = engine.status }
         if planPace != engine.pace { planPace = engine.pace }
@@ -189,6 +222,15 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             case .low:
                 device.play(.directionUp)
                 show("Push a bit harder")
+            case .walk(_, let resume):
+                device.play(.stop)
+                show("Walk · run again under \(resume)")
+            case .runAgain:
+                device.play(.start)
+                show("Run again, easy")
+            case .unwind:
+                device.play(.directionUp)
+                show("HR settled · pick it up a touch")
             }
         case .feel(let text):
             show(text.isEmpty ? "Easy: you could still talk" : text)
@@ -232,7 +274,7 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             return
         }
 
-        let typesToShare: Set<HKSampleType> = [
+        var typesToShare: Set<HKSampleType> = [
             HKObjectType.workoutType(),
             HKSeriesType.workoutRoute(),
             HKObjectType.quantityType(forIdentifier: .distanceWalkingRunning)!,
@@ -240,12 +282,20 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             HKObjectType.quantityType(forIdentifier: .heartRate)!
         ]
 
-        let typesToRead: Set<HKObjectType> = [
+        var typesToRead: Set<HKObjectType> = [
             HKObjectType.workoutType(),
             HKObjectType.quantityType(forIdentifier: .distanceWalkingRunning)!,
             HKObjectType.quantityType(forIdentifier: .activeEnergyBurned)!,
             HKObjectType.quantityType(forIdentifier: .heartRate)!
         ]
+        // Running form (speed, power, stride, ground contact, bounce) for
+        // plan runs: the builder records them on runs the Watch saves, and
+        // the plan reads them back as efficiency (watchOS 9+).
+        if #available(watchOS 9.0, *) {
+            let running = Self.runningMetricTypes
+            typesToShare.formUnion(running.map { $0 as HKSampleType })
+            typesToRead.formUnion(running.map { $0 as HKObjectType })
+        }
 
         healthStore.requestAuthorization(toShare: typesToShare, read: typesToRead) { [weak self] _, error in
             guard let self else { return }
@@ -622,6 +672,7 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
                     // callback can land before the final samples are folded in,
                     // and the recap should show the numbers that were saved.
                     self.applyFinalStatistics(from: builder)
+                    if let workout { self.sendPlanGrade(for: workout) }
                     self.finishEnding(true)
 
                     if let workout {

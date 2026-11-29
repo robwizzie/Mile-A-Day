@@ -42,6 +42,9 @@ class WorkoutLocationManager: NSObject, ObservableObject, CLLocationManagerDeleg
 
     private let locationManager = CLLocationManager()
     private let pedometer = CMPedometer()
+    /// The pedometer's current cadence, steps per minute (nil until it
+    /// reports one): the run plan's series records it.
+    private(set) var cadenceSpm: Double?
     /// Motion-classifier second witness: catches a walk left tracking in a
     /// car, which SPEED can't (25 mph city driving implies ~11 m/s — under
     /// the on-foot teleport cap, with perfectly valid doppler).
@@ -599,6 +602,9 @@ class WorkoutLocationManager: NSObject, ObservableObject, CLLocationManagerDeleg
             if CMPedometer.isDistanceAvailable() {
                 pedometer.startUpdates(from: pedometerStart) { [weak self] pedometerData, error in
                     guard let self = self, let data = pedometerData, error == nil else { return }
+                    if let c = data.currentCadence?.doubleValue, c > 0 {
+                        DispatchQueue.main.async { self.cadenceSpm = c * 60 }
+                    }
 
                     if let distance = data.distance {
                         let distanceInMiles = distance.doubleValue * 0.000621371
@@ -861,6 +867,9 @@ class WorkoutLocationManager: NSObject, ObservableObject, CLLocationManagerDeleg
                     self.refreshLiveDistance()
                 }
                 return
+            }
+            if let c = pedometerData?.currentCadence?.doubleValue, c > 0 {
+                DispatchQueue.main.async { self.cadenceSpm = c * 60 }
             }
             guard let distance = pedometerData?.distance else { return }
             let miles = distance.doubleValue * 0.000621371

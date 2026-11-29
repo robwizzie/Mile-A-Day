@@ -1395,6 +1395,11 @@ struct RunPlanV2GradeUpload: Codable, Equatable, Sendable {
     /// "phone_motion". The plan learns paces only from sure distances
     /// (a phone-only indoor run's pace isn't trusted).
     var distance_source: String? = nil
+    /// The plan day's `version` the run was coached from.
+    var prescription_version: Int? = nil
+    /// The run's 15 s series and what it shows (contract §2); additive.
+    var series: PlanRunSeries? = nil
+    var derived: PlanRunDerived? = nil
 }
 
 struct RunPlanV2GradeResult: Codable, Equatable, Sendable {
