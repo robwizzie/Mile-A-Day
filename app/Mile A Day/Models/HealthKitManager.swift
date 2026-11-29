@@ -3351,8 +3351,8 @@ struct PlanRunSeriesRow: Codable, Equatable {
 
     init(from decoder: Decoder) throws {
         var c = try decoder.unkeyedContainer()
-        func d() throws -> Double? { try c.decodeNil() ? nil : try c.decode(Double.self) }
-        func str() throws -> String? { try c.decodeNil() ? nil : try c.decode(String.self) }
+        func d() throws -> Double? { try c.decodeNil() ? nil : c.decode(Double.self) }
+        func str() throws -> String? { try c.decodeNil() ? nil : c.decode(String.self) }
         t = try c.decode(Double.self)
         hr = try d(); hrAge = try d(); speed = try d(); src = try str()
         incline = try d(); cadence = try d()
