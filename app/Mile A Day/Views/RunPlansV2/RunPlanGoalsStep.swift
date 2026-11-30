@@ -249,7 +249,11 @@ struct RunPlanGoalEditor: View {
         }
     }
 
-    private var now: Int? { profile?.race_estimates?.seconds(for: draft.distance) }
+    /// The server's estimate first (the same number as the line under the
+    /// card: nearest-distance effort, aged, capped by recent heart rate), the
+    /// phone's own only until the preview answers. Two sources on one card
+    /// read "Now ~40:01" over "5K 27:55 now" (Nov 30 2026).
+    private var now: Int? { estimate?.now_s ?? profile?.race_estimates?.seconds(for: draft.distance) }
     private var best: RunPlanV2BestEffort? { profile?.best_efforts.first { $0.distance == draft.distance.rawValue } }
 
     private var dateEditor: some View {
