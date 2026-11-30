@@ -108,7 +108,7 @@ struct RunPlanGoalCard: View {
         VStack(alignment: .leading, spacing: 8) {
             headerRow
             titleRow
-            if editing { RunPlanGoalEditor(draft: $draft, profile: profile, dateRange: dateRange, estimate: estimate) }
+            if editing { RunPlanGoalEditor(draft: $draft, profile: profile, dateRange: dateRange, estimate: estimate, estimating: estimating && draft.isValid) }
             if !editing { dateSummary }
             RunPlanGoalEstimateLine(estimate: estimate, estimating: estimating && draft.isValid)
             if editing, let onRemove {
@@ -208,6 +208,8 @@ struct RunPlanGoalEditor: View {
     let dateRange: ClosedRange<Date>
     /// The server's estimate for this goal (the card's), nil until the preview answers.
     var estimate: RunPlanV2GoalEstimate? = nil
+    /// A fresh estimate is on its way (the one held may be for the old draft).
+    var estimating = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -247,15 +249,15 @@ struct RunPlanGoalEditor: View {
             RunPlanChipFlow(items: distanceItems) { raw in
                 if let d = RunPlanV2GoalDistance(rawValue: raw) { draft.distance = d }
             }
-            RunPlanGoalTargetRow(draft: $draft, now: now, best: best)
+            RunPlanGoalTargetRow(draft: $draft, now: now, best: best, loading: estimating)
         }
     }
 
-    /// The server's estimate first (the same number as the line under the
-    /// card: nearest-distance effort, aged, capped by recent heart rate), the
-    /// phone's own only until the preview answers. Two sources on one card
-    /// read "Now ~40:01" over "5K 27:55 now" (Nov 30 2026).
-    private var now: Int? { estimate?.now_s ?? profile?.race_estimates?.seconds(for: draft.distance) }
+    /// The server's estimate only (the same number as the line under the
+    /// card): never the phone's own, which flashed "Now ~40:01" before the
+    /// preview's 27:55 arrived (Nov 30 2026). While a fresh one is loading
+    /// the row shows a spinner, not a number that's about to change.
+    private var now: Int? { estimating ? nil : estimate?.now_s }
     private var best: RunPlanV2BestEffort? { profile?.best_efforts.first { $0.distance == draft.distance.rawValue } }
 
     private var dateEditor: some View {
@@ -310,11 +312,19 @@ struct RunPlanGoalTargetRow: View {
     @Binding var draft: RunPlanSetupModel.GoalDraft
     let now: Int?
     let best: RunPlanV2BestEffort?
+    var loading = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
-                if let now {
+                if loading {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(.white.opacity(0.6))
+                        .accessibilityLabel(String(localized: "Estimating"))
+                    Image(systemName: "arrow.right").madFont(size: 12, maxScale: 1.15)
+                        .foregroundStyle(.white.opacity(0.35)).accessibilityHidden(true)
+                } else if let now {
                     Text(String(localized: "Now ~\(RPV2Format.clock(now))"))
                         .madFont(size: 13, weight: .bold, design: .rounded)
                         .foregroundStyle(.white.opacity(0.55))
