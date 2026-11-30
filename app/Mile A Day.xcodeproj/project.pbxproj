@@ -590,9 +590,6 @@
 					7291282A304BAE3F002A5E15 = {
 						CreatedOnToolsVersion = 27.0;
 					};
-					C1A000010000000000000002 = {
-						CreatedOnToolsVersion = 27.0;
-					};
 					B20E1DC32ED544BB0041BC19 = {
 						CreatedOnToolsVersion = 16.4;
 					};
@@ -617,6 +614,9 @@
 					B22046312DF51EA9006ECF83 = {
 						CreatedOnToolsVersion = 16.4;
 						TestTargetID = B220461A2DF51E9A006ECF83;
+					};
+					C1A000010000000000000002 = {
+						CreatedOnToolsVersion = 27.0;
 					};
 				};
 			};
@@ -912,7 +912,7 @@
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = 4;
-				WATCHOS_DEPLOYMENT_TARGET = 10.0;
+				WATCHOS_DEPLOYMENT_TARGET = 27.0;
 			};
 			name = Debug;
 		};
@@ -947,7 +947,7 @@
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = 4;
-				WATCHOS_DEPLOYMENT_TARGET = 10.0;
+				WATCHOS_DEPLOYMENT_TARGET = 27.0;
 			};
 			name = Release;
 		};
@@ -1366,7 +1366,7 @@
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = 4;
-				WATCHOS_DEPLOYMENT_TARGET = 10.0;
+				WATCHOS_DEPLOYMENT_TARGET = 27.0;
 			};
 			name = Debug;
 		};
@@ -1394,7 +1394,7 @@
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = 4;
-				WATCHOS_DEPLOYMENT_TARGET = 10.0;
+				WATCHOS_DEPLOYMENT_TARGET = 27.0;
 			};
 			name = Release;
 		};
