@@ -1299,7 +1299,19 @@ struct AppleCoachEngine {
             let dates = Set(week.compactMap(\.local_date))
             var changed = 0
             for c in d.changes where dates.contains(c.local_date) {
-                initial[c.local_date] = c.change.after
+                var after = c.change.after
+                // The model's day carries no strides / recovery / test flags:
+                // a changed day of the same kind keeps the formula day's, so
+                // a tweaked distance doesn't silently drop its strides.
+                if let draft = week.first(where: { $0.local_date == c.local_date }).map(RunPlanV2DaySpec.init(day:)),
+                   draft.kind == after.kind {
+                    after.strides = after.strides ?? draft.strides
+                    after.stride_reps = after.stride_reps ?? draft.stride_reps
+                    after.stride_pace_factor = after.stride_pace_factor ?? draft.stride_pace_factor
+                    after.recovery = after.recovery ?? draft.recovery
+                    after.test = after.test ?? draft.test
+                }
+                initial[c.local_date] = after
                 changed += 1
             }
             for n in d.notes where !n.note.isEmpty && dates.contains(n.local_date) {

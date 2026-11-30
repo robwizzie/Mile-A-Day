@@ -1031,6 +1031,15 @@ struct RunPlanV2DaySpec: Codable, Equatable, Hashable, Sendable {
     /// primary | secondary | nil (informational: marks the secondary's session).
     var for_goal: String?
     var note: String?
+    // Newer server fields (contract v3). Kept so a day the app sends back
+    // (the AI build's `initial_days`, a proposal's `after`) keeps them: the
+    // Nov 30 2026 rebuild lost every stride and recovery day because this
+    // struct didn't carry them. Sent only when set.
+    var strides: Bool? = nil
+    var stride_reps: Int? = nil
+    var stride_pace_factor: Double? = nil
+    var recovery: Bool? = nil
+    var test: Bool? = nil
 
     init(kind: RunPlanV2DayKind, distanceMi: Double? = nil, workMi: Double? = nil, reps: Int? = nil,
          repMi: Double? = nil, repSeconds: Int? = nil, recoverSeconds: Int? = nil,
@@ -1049,6 +1058,7 @@ struct RunPlanV2DaySpec: Codable, Equatable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case kind, distance_mi, work_mi, reps, rep_mi, rep_s, recover_s, pace_factor, for_goal, note
+        case strides, stride_reps, stride_pace_factor, recovery, test
     }
 
     init(from decoder: Decoder) throws {
@@ -1063,6 +1073,11 @@ struct RunPlanV2DaySpec: Codable, Equatable, Hashable, Sendable {
         pace_factor = (try c.decode(RunPlanV2Number.self, forKey: .pace_factor)).wrappedValue
         for_goal = try? c.decodeIfPresent(String.self, forKey: .for_goal)
         note = try? c.decodeIfPresent(String.self, forKey: .note)
+        strides = try? c.decodeIfPresent(Bool.self, forKey: .strides)
+        stride_reps = (try? c.decode(RunPlanV2Int.self, forKey: .stride_reps))?.wrappedValue
+        stride_pace_factor = (try? c.decode(RunPlanV2Number.self, forKey: .stride_pace_factor))?.wrappedValue
+        recovery = try? c.decodeIfPresent(Bool.self, forKey: .recovery)
+        test = try? c.decodeIfPresent(Bool.self, forKey: .test)
     }
 
     /// Nulls are sent explicitly, like the contract's example.
@@ -1078,6 +1093,11 @@ struct RunPlanV2DaySpec: Codable, Equatable, Hashable, Sendable {
         try c.encode(pace_factor, forKey: .pace_factor)
         try c.encode(for_goal, forKey: .for_goal)
         try c.encode(note, forKey: .note)
+        try c.encodeIfPresent(strides, forKey: .strides)
+        try c.encodeIfPresent(stride_reps, forKey: .stride_reps)
+        try c.encodeIfPresent(stride_pace_factor, forKey: .stride_pace_factor)
+        try c.encodeIfPresent(recovery, forKey: .recovery)
+        try c.encodeIfPresent(test, forKey: .test)
     }
 
     var dayKind: RunPlanV2DayKind { RunPlanV2DayKind(raw: kind) }
