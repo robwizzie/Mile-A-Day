@@ -271,6 +271,11 @@ struct RunPlanSetupView: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 24)
             }
+            // A fresh scroll view per step, so each opens at its top: the one
+            // shared view kept step 1's offset (scrolled down to Next) and
+            // showed step 2's walk-day options first, then jumped (Nov 30 2026).
+            .id(step)
+            .transition(.opacity)
             .scrollDismissesKeyboard(.interactively)
             .background(Color.black.ignoresSafeArea())
             .navigationTitle(String(localized: "New plan"))
