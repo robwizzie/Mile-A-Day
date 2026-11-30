@@ -108,7 +108,7 @@ struct RunPlanGoalCard: View {
         VStack(alignment: .leading, spacing: 8) {
             headerRow
             titleRow
-            if editing { RunPlanGoalEditor(draft: $draft, profile: profile, dateRange: dateRange) }
+            if editing { RunPlanGoalEditor(draft: $draft, profile: profile, dateRange: dateRange, estimate: estimate) }
             if !editing { dateSummary }
             RunPlanGoalEstimateLine(estimate: estimate, estimating: estimating && draft.isValid)
             if editing, let onRemove {
@@ -206,6 +206,8 @@ struct RunPlanGoalEditor: View {
     @Binding var draft: RunPlanSetupModel.GoalDraft
     let profile: RunPlanV2FitnessProfile?
     let dateRange: ClosedRange<Date>
+    /// The server's estimate for this goal (the card's), nil until the preview answers.
+    var estimate: RunPlanV2GoalEstimate? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
