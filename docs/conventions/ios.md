@@ -455,6 +455,10 @@ The Dashboard and Feed had been through the "say each fact once, one flat surfac
 - **After the run.** `end` freezes the segment stats before `stopTracking()`; `workoutSaved` saves the plan's shoe as the workout's pick (the recap's own `PUT /workout-shoes/:id`, which wins over the sync's default stamp) and uploads `POST /run-plans/grades` on the next `MAD_WorkoutsUploaded` (plus timed retries, 6 tries, persisted for 24 h). The recap's `PlanRunRecapCard` opens `RunPlanPostRunView(workoutId:)` once the grade lands. Watch plan runs are graded by the server from the synced workout (`source: "server"`).
 
 
+#### No plan shoes (Nov 30 2026)
+
+David dropped the plan's per-run-type shoe suggestion ("just let the user pick"). Setup and settings no longer show "Shoes for each run", the run cards and pre-run screen show no shoe chip, and `PlanRunShoeHandoff` (which set the plan's shoe as a finished plan run's shoe) is gone, so a plan run gets its shoe like any workout: the activity default, changed on the recap picker. The server still accepts and serves `shoe_assignments` for older builds; this app sends none.
+
 #### Run Plans v3 (Nov 29 2026 audit)
 
 After a six-reviewer audit (/p/mad-run-plans-audit; contract /p/mad-run-plans-v3-contract), four iOS builders worked in parallel and were merged.

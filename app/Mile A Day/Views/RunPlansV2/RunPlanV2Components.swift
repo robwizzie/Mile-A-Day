@@ -887,25 +887,21 @@ struct RPV2TodayCard: View {
 
     @ViewBuilder
     private var chips: some View {
-        let shoe = day.runShoe?.name
         // The steps carry each block's belt speed; the chip only names it
         // when there is no step list.
         let mph = steps.isEmpty
             ? (day.workSegments.first?.speed_mph ?? day.segments.first(where: { $0.speed_mph != nil })?.speed_mph)
             : nil
-        if shoe != nil || (treadmill && !day.isWalk) {
+        if treadmill && !day.isWalk {
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 6) { chipViews(shoe: shoe, mph: mph) }
-                VStack(alignment: .leading, spacing: 6) { chipViews(shoe: shoe, mph: mph) }
+                HStack(spacing: 6) { chipViews(mph: mph) }
+                VStack(alignment: .leading, spacing: 6) { chipViews(mph: mph) }
             }
         }
     }
 
     @ViewBuilder
-    private func chipViews(shoe: String?, mph: Double?) -> some View {
-        if let shoe {
-            RPV2Chip(icon: ShoeSymbol.filled, label: shoe, color: RPV2Colors.orange)
-        }
+    private func chipViews(mph: Double?) -> some View {
         if treadmill, !day.isWalk {
             RPV2Chip(icon: "figure.run.treadmill",
                      label: mph.map { String(localized: "Treadmill · \(RPV2Format.speed($0))") } ?? String(localized: "Treadmill"),

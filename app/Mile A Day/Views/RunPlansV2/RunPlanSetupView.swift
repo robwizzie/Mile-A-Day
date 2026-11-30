@@ -1,7 +1,7 @@
 import SwiftUI
 
 // Run Plans v2 setup (mockup screens 1–3): Goals → Effort + walk days →
-// What I found (analysis, shoes, coach notes) → Build plan. The same step
+// What I found (analysis, coach notes) → Build plan. The same step
 // views edit a live plan from `RunPlanV2SettingsView`.
 
 // MARK: - Model
@@ -73,8 +73,6 @@ final class RunPlanSetupModel {
     /// 0 = Monday … 6 = Sunday.
     var fixedWalkDays: Set<Int> = [3, 6]
     var coachNotes = ""
-    /// Run type → shoe id (nil = none). Never `walk`: walk days get no shoe.
-    var shoes: [RunPlanV2ShoeRunType: String] = [:]
 
     var preview: RunPlanV2PlanWithDays?
     var previewError: String?
@@ -104,9 +102,6 @@ final class RunPlanSetupModel {
         walkMode = plan.walkMode
         if !plan.fixed_walk_days.isEmpty { fixedWalkDays = Set(plan.fixed_walk_days) }
         coachNotes = plan.coach_notes ?? ""
-        for t in RunPlanV2ShoeRunType.runTypes {
-            if let id = plan.shoeId(for: t) { shoes[t] = id }
-        }
     }
 
     // MARK: Validation
@@ -179,13 +174,6 @@ final class RunPlanSetupModel {
 
     // MARK: Requests
 
-    var shoeAssignments: RunPlanV2ShoeAssignments? {
-        guard !shoes.isEmpty else { return nil }
-        var out: RunPlanV2ShoeAssignments = [:]
-        for t in RunPlanV2ShoeRunType.runTypes { out[t.rawValue] = shoes[t] }
-        return out
-    }
-
     func createRequest() -> RunPlanV2CreateRequest {
         RunPlanV2CreateRequest(
             today: RunPlanV2Date.todayKey(), goals: goals,
@@ -193,7 +181,8 @@ final class RunPlanSetupModel {
             target_date: primary.dateKey,
             runs_per_week: runsPerWeek, difficulty: difficulty.rawValue, walk_mode: walkMode.rawValue,
             fixed_walk_days: walkMode == .fixed ? fixedWalkDays.sorted() : [],
-            coach_notes: String(coachNotes.prefix(2000)), shoe_assignments: shoeAssignments,
+            // No plan shoes (Nov 30 2026): the runner picks shoes on each run.
+            coach_notes: String(coachNotes.prefix(2000)), shoe_assignments: nil,
             start_date: nil, initial_days: nil, source: "formula")
     }
 
@@ -206,7 +195,6 @@ final class RunPlanSetupModel {
         p.walk_mode = walkMode.rawValue
         p.fixed_walk_days = walkMode == .fixed ? fixedWalkDays.sorted() : []
         p.coach_notes = String(coachNotes.prefix(2000))
-        p.shoe_assignments = shoeAssignments
         return p
     }
 
@@ -751,7 +739,6 @@ struct RunPlanFindingsStep: View {
     @Bindable var model: RunPlanSetupModel
     let tier: RunPlanV2CoachTier
     @ObservedObject private var analyzer = RunFitnessAnalyzer.shared
-    private var shoeStore: ShoeStore { ShoeStore.shared }
     @State private var started = false
 
     var body: some View {
@@ -765,16 +752,13 @@ struct RunPlanFindingsStep: View {
             } else {
                 RPV2Notice(icon: "heart.text.square", text: String(localized: "I couldn't read your runs from Apple Health. Your plan starts from a short test run instead."))
             }
-            if !shoeStore.active.isEmpty { shoesCard }
             if tier.isAI { notesCard }
         }
         .task {
-            await shoeStore.refreshIfStale()
             guard !started else { return }
             if !analyzer.hasAskedForAccess { await analyzer.requestAccess() }
             started = true
             await analyzer.analyze(upload: false)
-            seedShoes()
         }
     }
 
@@ -819,87 +803,10 @@ struct RunPlanFindingsStep: View {
         }
     }
 
-    // MARK: Shoes (only for users with shoes in the app)
-
-    private var shoesCard: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 6) {
-                Image(systemName: ShoeSymbol.filled).madFont(size: 14, weight: .bold, maxScale: 1.15)
-                    .foregroundStyle(RPV2Colors.orange).accessibilityHidden(true)
-                Text(String(localized: "Shoes for each run")).madFont(size: 13, weight: .bold, design: .rounded)
-            }
-            .padding(.bottom, 4)
-            RunPlanShoeRows(model: model)
-            Text(String(localized: "Loaded on each run for you. Walk days don't need a shoe."))
-                .madFont(size: 11, design: .rounded).foregroundStyle(.white.opacity(0.5))
-                .padding(.top, 4)
-        }
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(RPV2Colors.card))
-    }
-
-    /// Defaults: the running default for every run type. Walk days get none.
-    private func seedShoes() {
-        guard model.shoes.isEmpty else { return }
-        if let run = shoeStore.defaultShoe(for: .running) {
-            for t in RunPlanV2ShoeRunType.runTypes { model.shoes[t] = run.shoe_id }
-        }
-    }
-
     // MARK: Coach notes (AI only)
 
     private var notesCard: some View {
         RunPlanCoachNotesEditor(text: $model.coachNotes)
-    }
-}
-
-/// The two shoe rows (contract run types only; walk days never get a shoe):
-/// Easy & long (easy, long, race) and Intervals & tempo (intervals, tempo).
-struct RunPlanShoeRows: View {
-    @Bindable var model: RunPlanSetupModel
-    private var shoeStore: ShoeStore { ShoeStore.shared }
-
-    static let groups: [(title: String, types: [RunPlanV2ShoeRunType])] = [
-        (String(localized: "Easy & long"), [.easy, .long, .race]),
-        (String(localized: "Intervals & tempo"), [.intervals, .tempo]),
-    ]
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(Self.groups.enumerated()), id: \.offset) { i, g in
-                if i > 0 { Divider().overlay(Color.white.opacity(0.07)) }
-                row(g.title, types: g.types)
-            }
-        }
-    }
-
-    private func row(_ title: String, types: [RunPlanV2ShoeRunType]) -> some View {
-        let current = types.first.flatMap { model.shoes[$0] }
-        return HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 1) {
-                RPV2Eyebrow(text: title, color: .white.opacity(0.45))
-                Text(shoeStore.shoe(id: current).map(Self.name) ?? String(localized: "None"))
-                    .madFont(size: 14, weight: .heavy, design: .rounded)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 6)
-            Menu {
-                Button(String(localized: "None")) { types.forEach { model.shoes[$0] = nil } }
-                ForEach(shoeStore.active) { shoe in
-                    Button(Self.name(shoe)) { types.forEach { model.shoes[$0] = shoe.shoe_id } }
-                }
-            } label: {
-                Text(String(localized: "Change"))
-                    .madFont(size: 13, weight: .black, design: .rounded)
-                    .foregroundStyle(RPV2Colors.orange)
-            }
-            .accessibilityLabel(String(localized: "Change shoe for \(title)"))
-        }
-        .padding(.vertical, 8)
-    }
-
-    static func name(_ shoe: Shoe) -> String {
-        [shoe.brand, shoe.name].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
     }
 }
 

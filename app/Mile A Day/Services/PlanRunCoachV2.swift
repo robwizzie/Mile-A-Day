@@ -244,7 +244,6 @@ final class PlanRunCoachV2 {
         fresh.hrPerMps = Self.storedHrPerMps
         engine = fresh
         self.workoutKey = workoutKey
-        pendingShoeId = nil
         day = coached
         finishedRun = nil
         status = engine?.tracker.status(miles: 0, clock: 0)
@@ -293,30 +292,24 @@ final class PlanRunCoachV2 {
                                     attempts: 0, endedAt: Date())
         savePendingGrade()
         finishedRun = FinishedRun(date: day.date, title: day.title, workoutId: nil, state: .waiting)
-        let shoe = day.shoeId
         self.engine = nil
         clearLive()
         UserDefaults.standard.removeObject(forKey: Self.snapshotKey)
-        pendingShoeId = shoe
     }
 
-    /// The plan's shoe, waiting for the saved workout's id. Not cleared by
-    /// `stop()`: cleanup can run before HealthKit hands back the workout.
-    @ObservationIgnored private var pendingShoeId: String?
-
-    /// HealthKit saved the plan run (`recapWorkoutId`). Pre-loads the plan's
-    /// shoe on it and queues the grade upload for once it syncs.
+    /// HealthKit saved the plan run (`recapWorkoutId`): queues the grade
+    /// upload for once it syncs. (Plans no longer pick a shoe, Nov 30 2026:
+    /// the runner picks it on the recap like any workout.)
     func workoutSaved(workoutId: String, sessionKey: String) {
         // Only the run that just ended, matched by its tracker session: a
-        // plan run whose save never landed must not hand its stats (or its
-        // shoe) to a later, unrelated workout.
+        // plan run whose save never landed must not hand its stats to a
+        // later, unrelated workout.
         guard var pending = pendingGrade, pending.workoutId == nil else { return }
         guard pending.sessionKey == sessionKey, Date().timeIntervalSince(pending.endedAt) < 10 * 60 else {
             // Another session's save, or too late: the plan run's own save
             // failed. The server grades it if it ever syncs.
             pendingGrade = nil
             savePendingGrade()
-            pendingShoeId = nil
             if finishedRun?.workoutId == nil { finishedRun?.state = .serverGrades }
             return
         }
@@ -324,10 +317,6 @@ final class PlanRunCoachV2 {
         pendingGrade = pending
         savePendingGrade()
         finishedRun?.workoutId = workoutId
-        if let shoeId = pendingShoeId {
-            pendingShoeId = nil
-            PlanRunShoeHandoff.assign(shoeId: shoeId, workoutId: workoutId)
-        }
         // The sync usually lands within seconds of the save; the upload
         // notification retries it, these cover a quiet observer.
         for delay in [8.0, 30.0, 90.0] {
@@ -568,35 +557,6 @@ final class PlanRunCoachV2 {
 
 // MARK: - Shoe pre-load
 
-/// The plan's shoe for a just-saved plan run. Saved as the workout's pick
-/// (the same `PUT /workout-shoes/:id` the recap's picker uses, which wins over
-/// the sync's default stamp), and remembered for a few minutes so the recap's
-/// picker shows it instead of racing the save with a read.
-enum PlanRunShoeHandoff {
-    private static var picks: [String: (shoeId: String, at: Date)] = [:]
-
-    @MainActor
-    static func pick(for workoutId: String) -> String? {
-        guard let pick = picks[workoutId], Date().timeIntervalSince(pick.at) < 10 * 60 else { return nil }
-        return pick.shoeId
-    }
-
-    static func assign(shoeId: String, workoutId: String) {
-        Task { @MainActor in
-            // Retired or deleted since the plan was written: leave the default.
-            await ShoeStore.shared.refreshIfStale()
-            guard let shoe = ShoeStore.shared.shoe(id: shoeId), !shoe.isRetired else { return }
-            picks[workoutId] = (shoeId, Date())
-            do {
-                _ = try await ShoeService.setShoe(shoeId, forWorkout: workoutId)
-                ShoeStore.shared.workoutAssignmentChanged()
-            } catch {
-                print("[PlanRunCoachV2] plan shoe save failed: \(error)")
-                picks[workoutId] = nil
-            }
-        }
-    }
-}
 
 // MARK: - Wire → live
 
@@ -644,8 +604,8 @@ extension RunPlanV2Day {
             title: title ?? dayKind.rawValue.capitalized,
             subtitle: subtitle,
             estDurationSeconds: est_duration_s.map(Double.init),
-            shoeId: runShoe?.shoe_id,
-            shoeName: runShoe?.name,
+            shoeId: nil,
+            shoeName: nil,
             segments: livePlanSegments,
             version: version)
     }

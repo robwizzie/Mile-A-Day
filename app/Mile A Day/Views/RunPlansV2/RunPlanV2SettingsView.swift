@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Plan settings: goals, effort + walk days, shoes, notes for the coach
+/// Plan settings: goals, effort + walk days, notes for the coach
 /// (AI tiers), the AI Coach switch, end plan. The user's own edits apply
 /// directly (`PATCH /run-plans/current`, recorded as source `user`).
 /// Reached from plan home's toolbar and Settings › Workouts › Run plan.
@@ -63,14 +63,6 @@ struct RunPlanV2SettingsView: View {
                             subtitle: effortSummary(plan), tint: RPV2Colors.red)
             }
             .buttonStyle(.plain)
-            if !ShoeStore.shared.active.isEmpty || RunPlanV2ShoeRunType.runTypes.contains(where: { plan.shoeId(for: $0) != nil }) {
-                SettingsDivider()
-                NavigationLink { RunPlanEditView(part: .shoes) } label: {
-                    SettingsRow(icon: ShoeSymbol.filled, title: String(localized: "Shoes for each run"),
-                                subtitle: String(localized: "Loaded on each run for you"), tint: .orange)
-                }
-                .buttonStyle(.plain)
-            }
             if store.coachTier.isAI {
                 SettingsDivider()
                 NavigationLink { RunPlanEditView(part: .notes) } label: {
@@ -190,7 +182,7 @@ struct RunPlanV2SettingsView: View {
 
 /// Edits one part of the live plan with the setup step views.
 struct RunPlanEditView: View {
-    enum Part { case goals, effort, shoes, notes }
+    enum Part { case goals, effort, notes }
     let part: Part
 
     @ObservedObject private var store = RunPlanV2Store.shared
@@ -233,7 +225,6 @@ struct RunPlanEditView: View {
         switch part {
         case .goals: return String(localized: "Goals")
         case .effort: return String(localized: "Effort and walk days")
-        case .shoes: return String(localized: "Shoes for each run")
         case .notes: return String(localized: "Notes for the coach")
         }
     }
@@ -243,7 +234,6 @@ struct RunPlanEditView: View {
         switch part {
         case .goals: RunPlanGoalsStep(model: model, profile: analyzer.profile, showsHeader: false)
         case .effort: RunPlanEffortStep(model: model, profile: analyzer.profile, showsHeader: false)
-        case .shoes: RunPlanShoesEditor(model: model)
         case .notes: RunPlanCoachNotesEditor(text: Binding(get: { model.coachNotes }, set: { model.coachNotes = $0 }))
         }
     }
@@ -271,10 +261,6 @@ struct RunPlanEditView: View {
             p.difficulty = full.difficulty
             p.walk_mode = full.walk_mode
             p.fixed_walk_days = full.fixed_walk_days
-        case .shoes:
-            var all: RunPlanV2ShoeAssignments = [:]
-            for t in RunPlanV2ShoeRunType.runTypes { all[t.rawValue] = m.shoes[t] }
-            p.shoe_assignments = all
         case .notes:
             p.coach_notes = full.coach_notes ?? ""
         }
@@ -287,23 +273,6 @@ struct RunPlanEditView: View {
         } catch {
             self.error = RunPlanV2Error.offline.message
         }
-    }
-}
-
-/// Shoe per run type, for the settings editor (walk days never get one).
-struct RunPlanShoesEditor: View {
-    @Bindable var model: RunPlanSetupModel
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            RunPlanShoeRows(model: model)
-            Text(String(localized: "Loaded on each run for you. Walk days don't need a shoe."))
-                .madFont(size: 11, design: .rounded).foregroundStyle(.white.opacity(0.5))
-                .padding(.top, 4)
-        }
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(RPV2Colors.card))
-        .task { await ShoeStore.shared.refreshIfStale() }
     }
 }
 
