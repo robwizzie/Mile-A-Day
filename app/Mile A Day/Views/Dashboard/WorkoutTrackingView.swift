@@ -3529,13 +3529,21 @@ struct WorkoutTrackingView: View {
             var samples: [HKQuantitySample] = []
 
             if finalDistance > 0 {
-                let distanceQuantity = HKQuantity(unit: HKUnit.meter(), doubleValue: distanceMeters)
-                samples.append(HKQuantitySample(
-                    type: HKQuantityType.quantityType(forIdentifier: .distanceWalkingRunning)!,
-                    quantity: distanceQuantity,
-                    start: startDate,
-                    end: endDate
-                ))
+                // Indoors there's no route to time splits from: save the
+                // distance in short timed pieces (treadmill and pedometer
+                // runs get splits). Outdoors one sample, timed by the route.
+                if self.selectedLocationType == .indoor,
+                   let pieces = self.locationManager.indoorDistanceSamples(start: startDate, end: endDate, totalMiles: finalDistance) {
+                    samples.append(contentsOf: pieces)
+                } else {
+                    let distanceQuantity = HKQuantity(unit: HKUnit.meter(), doubleValue: distanceMeters)
+                    samples.append(HKQuantitySample(
+                        type: HKQuantityType.quantityType(forIdentifier: .distanceWalkingRunning)!,
+                        quantity: distanceQuantity,
+                        start: startDate,
+                        end: endDate
+                    ))
+                }
             }
 
             // Active energy, estimated — HealthKit computes none for a workout

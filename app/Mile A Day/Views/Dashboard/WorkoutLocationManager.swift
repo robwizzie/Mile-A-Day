@@ -446,6 +446,45 @@ class WorkoutLocationManager: NSObject, ObservableObject, CLLocationManagerDeleg
         guard d - lastEffortSample.d >= 0.02 || t - lastEffortSample.t >= 10 else { return }
         lastEffortSample = (t, d)
         effortCurve.append((t, d))
+        distanceTimeline.append((Date(), d))
+    }
+
+    /// `liveDistance` on the WALL clock, sampled with `effortCurve` (every
+    /// 0.02 mi or 10 s of movement). Session-local; an indoor save turns it
+    /// into short distance samples (`indoorDistanceSamples`) so the workout
+    /// has splits. Survives `stopTracking()`; reset by the next start.
+    private(set) var distanceTimeline: [(at: Date, miles: Double)] = []
+
+    /// An indoor workout's distance as short samples (about 0.05 mi or a
+    /// minute each) instead of one sample for the whole run: with no route,
+    /// one long sample says nothing about pace inside it, so `SplitCalculator`
+    /// rightly gave treadmill runs no splits (Nov 30 2026). The samples sum to
+    /// exactly `totalMiles` (the saved figure) and stay inside the workout.
+    /// Nil when there isn't enough timeline (the caller saves one sample).
+    func indoorDistanceSamples(start: Date, end: Date, totalMiles: Double) -> [HKQuantitySample]? {
+        guard totalMiles > 0, end > start,
+              let type = HKQuantityType.quantityType(forIdentifier: .distanceWalkingRunning) else { return nil }
+        var points: [(at: Date, miles: Double)] = [(start, 0)]
+        for p in distanceTimeline where p.at > start && p.at < end {
+            points.append((p.at, min(max(p.miles, points.last!.miles), totalMiles)))
+        }
+        points.append((end, totalMiles))
+        guard points.count >= 4 else { return nil }
+        var samples: [HKQuantitySample] = []
+        var from = points[0]
+        for p in points.dropFirst() {
+            let miles = p.miles - from.miles
+            let seconds = p.at.timeIntervalSince(from.at)
+            let last = p.at == end
+            guard miles >= 0.05 || seconds >= 60 || last else { continue }
+            if miles > 0, seconds > 0 {
+                samples.append(HKQuantitySample(type: type,
+                                                quantity: HKQuantity(unit: .meter(), doubleValue: miles * 1609.344),
+                                                start: from.at, end: p.at))
+            }
+            from = p
+        }
+        return samples.isEmpty ? nil : samples
     }
 
     // For indoor pedometer mode: the pedometer reports cumulative distance from its
@@ -557,6 +596,7 @@ class WorkoutLocationManager: NSObject, ObservableObject, CLLocationManagerDeleg
         movingSeconds = lateStart.map { max(0, Date().timeIntervalSince($0.startDate)) } ?? 0
         movingCreditedThrough = nil
         effortCurve = [(0, initialDistance)]
+        distanceTimeline = [(clockStartedAt ?? Date(), initialDistance)]
         lastEffortSample = (0, initialDistance)
         lastAccrualAt = nil
         lastMovingDopplerAt = nil
