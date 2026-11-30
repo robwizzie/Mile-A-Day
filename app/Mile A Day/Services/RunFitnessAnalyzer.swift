@@ -886,10 +886,13 @@ struct RunFitnessComputation: Sendable {
                                            ("half", 21097.5), ("marathon", 42195)]
         var bests: [String: RunFitnessEffort] = [:]
         var recentBests: [RunFitnessEffort] = []
+        // Every effort at every race distance, for the per-distance estimates.
+        var allEfforts: [RunFitnessEffort] = []
         for r in runs where r.fine {
             for (key, m) in targets {
                 guard let e = fastest(r, meters: m) else { continue }
                 if bests[key].map({ e.seconds < $0.seconds }) ?? true { bests[key] = e }
+                allEfforts.append(e)
                 if now.timeIntervalSince(r.start) <= 56 * day { recentBests.append(e) }
             }
         }
@@ -902,6 +905,7 @@ struct RunFitnessComputation: Sendable {
                 let e = RunFitnessEffort(meters: m, seconds: seconds, date: h.start,
                                          localDate: RunPlanV2Date.key(for: h.start), indoor: h.indoor)
                 if bests[key].map({ e.seconds < $0.seconds }) ?? true { bests[key] = e }
+                allEfforts.append(e)
                 if now.timeIntervalSince(h.start) <= 56 * day { recentBests.append(e) }
             }
         }
@@ -937,18 +941,36 @@ struct RunFitnessComputation: Sendable {
             : longVdots
         if let v = vdots.max(), v >= 20, v <= 85 {
             p.vdot = round1(v)
+        }
+        // Race estimates, each distance from the runner's best effort NEAREST
+        // to it, discounted after 6 weeks by 0.15 VDOT a week (at most 5):
+        // the server's `estimateVdotFor` / `decayedVdot`. One VDOT for every
+        // distance said a 12:06 mile and a 40:01 5K for a runner whose recent
+        // runs were all easy (Nov 30 2026), or a 22-minute 5K from one mile
+        // test. A mile says little about a half; a 10K says more.
+        let scored: [(meters: Double, v: Double)] = allEfforts.compactMap { e in
+            guard let raw = vdot(meters: e.meters, seconds: e.seconds), raw >= 15, raw <= 85 else { return nil }
+            let weeks = now.timeIntervalSince(e.date) / (7 * day)
+            return (e.meters, raw - min(5, max(0, weeks - 6) * 0.15))
+        }
+        func estimate(_ meters: Double) -> Int? {
+            // The nearest distance with an effort, and its best (aged) VDOT.
+            guard let nearest = scored.min(by: { abs(log($0.meters / meters)) < abs(log($1.meters / meters)) })?.meters,
+                  let best = scored.filter({ $0.meters == nearest }).map({ $0.v }).max() else { return nil }
+            return timeFor(vdot: best, meters: meters)
+        }
+        // The headline VDOT is ENDURANCE fitness (12+ minute hard efforts, as
+        // the server's `resolveVdot`): a mile test alone would read as a
+        // 22-minute 5K runner. Without one, the aged effort nearest a 5K.
+        if longVdots.isEmpty {
+            let fiveK = scored.min(by: { abs(log($0.meters / 5000)) < abs(log($1.meters / 5000)) })?.meters
+            let v = fiveK.flatMap { m in scored.filter({ $0.meters == m }).map({ $0.v }).max() }
+            p.vdot = v.flatMap { $0 >= 20 && $0 <= 85 ? round1($0) : nil }
+        }
+        if !scored.isEmpty {
             p.race_estimates = RunPlanV2RaceEstimates(
-                mile_s: timeFor(vdot: v, meters: 1609.344),
-                five_k_s: timeFor(vdot: v, meters: 5000),
-                ten_k_s: timeFor(vdot: v, meters: 10000),
-                half_s: timeFor(vdot: v, meters: 21097.5),
-                marathon_s: timeFor(vdot: v, meters: 42195).map { Int(Double($0) * 1.03) })
-        } else if let base = (bests["5k"] ?? bests["mile"]) {
-            // Riegel (1.06; 1.08 for the marathon, research: too optimistic for recreational runners).
-            func riegel(_ m: Double, _ k: Double) -> Int { Int((base.seconds * pow(m / base.meters, k)).rounded()) }
-            p.race_estimates = RunPlanV2RaceEstimates(
-                mile_s: riegel(1609.344, 1.06), five_k_s: riegel(5000, 1.06), ten_k_s: riegel(10000, 1.06),
-                half_s: riegel(21097.5, 1.06), marathon_s: riegel(42195, 1.08))
+                mile_s: estimate(1609.344), five_k_s: estimate(5000), ten_k_s: estimate(10000),
+                half_s: estimate(21097.5), marathon_s: estimate(42195).map { Int(Double($0) * 1.03) })
         }
 
         // Critical speed from the best 3- and 12-minute efforts in 8 weeks.
