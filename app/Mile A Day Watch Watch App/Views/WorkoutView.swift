@@ -557,6 +557,9 @@ struct WatchPlanPage: View {
     let status: PlanRunStatus
     /// The run's clock, formatted.
     let time: String
+    /// How a distance block's "left" reads: "m", "mi" or "time"; "" = auto
+    /// (meters under a mile, else miles). A tap on the number changes it.
+    @AppStorage("planRunLeftUnitV1") private var leftUnit = ""
 
     /// Block + clock, what's left, progress, then TARGET beside YOU for pace
     /// (belt speed on the phone's treadmill) and heart rate; the coach's few
@@ -580,12 +583,17 @@ struct WatchPlanPage: View {
             if let soon = upNext {
                 upNextPanel(soon.next, seconds: soon.seconds)
             } else {
-                Text(Self.planBig(status))
+                Text(planBig)
                     .font(.system(size: 36, weight: .heavy, design: .rounded))
                     .foregroundColor(WatchTheme.textPrimary)
                     .monospacedDigit()
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .onTapGesture { cycleLeftUnit() }
+                    .accessibilityAddTraits(canChangeLeftUnit ? .isButton : [])
+                    .accessibilityHint(canChangeLeftUnit ? Text("Shows meters, miles or time left") : Text(verbatim: ""))
 
                 Capsule()
                     .fill(Color.white.opacity(0.15))
@@ -670,6 +678,13 @@ struct WatchPlanPage: View {
     private var effortRow: TargetRow {
         let segment = status.segment
         let adjusted = workoutManager.planAdjustedPace.flatMap { $0 > 0 ? $0 : nil }
+        // The coach called a walk break: the target is walking.
+        if workoutManager.planWalkResumeUnder != nil {
+            let you = workoutManager.planOnTreadmill
+                ? (workoutManager.planBeltMph.map { String(format: "%.1f", $0) } ?? "--")
+                : (workoutManager.planPace.map(Self.clock) ?? "--:--")
+            return TargetRow(title: "COACH SAYS", target: "Walk", you: you, call: nil)
+        }
         if workoutManager.planOnTreadmill {
             let target = adjusted.map { (3600 / $0 * 10).rounded() / 10 } ?? Self.speed(of: segment)
             let you = workoutManager.planBeltMph.map { String(format: "%.1f", $0) } ?? "--"
@@ -687,7 +702,7 @@ struct WatchPlanPage: View {
         }
         var call: Color?
         if let pace = workoutManager.planPace,
-           let band = adjusted.map({ ($0 - 10)...($0 + 10) }) ?? segment.paceBand {
+           let band = segment.effectiveBand(adjusted: adjusted) {
             if pace < band.lowerBound {
                 call = WatchTheme.warning
             } else if pace > band.upperBound {
@@ -706,6 +721,10 @@ struct WatchPlanPage: View {
         let segment = status.segment
         let you = "\(Int(bpm.rounded()))"
         let floor = segment.hrLow
+        if let resume = workoutManager.planWalkResumeUnder {
+            return TargetRow(title: "RUN AGAIN UNDER", target: "\(resume)", you: you,
+                             call: bpm <= Double(resume) ? WatchTheme.success : nil)
+        }
         guard let ceiling = segment.hrHigh else { return TargetRow(title: "HR", target: "Any", you: you, call: nil) }
         let call: Color
         if bpm > ceiling + 2 {
@@ -732,11 +751,15 @@ struct WatchPlanPage: View {
         return nil
     }
 
-    /// The next block in the last 10 s of this one (the coach's lead, or the
-    /// time left for a block too short for one).
+    /// The next block in the last 10 s of this one: the coach's own
+    /// countdown (never jumps or climbs), else, from a phone build that
+    /// doesn't send one, the time left.
     private var upNext: (next: PlanRunSegment, seconds: Int)? {
-        guard !status.finished, let next = status.next, let left = secondsToChange else { return nil }
-        guard workoutManager.planCountingDown || left <= 10 else { return nil }
+        guard !status.finished, let next = status.next else { return nil }
+        if let left = workoutManager.planCountdown {
+            return (next, max(0, min(10, Int(left.rounded(.up)))))
+        }
+        guard let left = secondsToChange, workoutManager.planCountingDown || left <= 10 else { return nil }
         return (next, max(0, min(10, Int(left.rounded(.up)))))
     }
 
@@ -750,8 +773,8 @@ struct WatchPlanPage: View {
                     .font(.system(size: 12, weight: .heavy, design: .rounded))
                     .foregroundColor(tint)
                 Spacer(minLength: 4)
-                Text("\(seconds)")
-                    .font(.system(size: 20, weight: .heavy, design: .rounded))
+                Text(seconds > 0 ? "\(seconds)" : "GO")
+                    .font(.system(size: seconds > 0 ? 20 : 13, weight: .heavy, design: .rounded))
                     .monospacedDigit()
                     .foregroundColor(.black)
                     .frame(width: 32, height: 32)
@@ -877,19 +900,42 @@ struct WatchPlanPage: View {
         return segment.quotedPace == nil ? "EASY" : "STEADY"
     }
 
-    /// Time left, distance left, or time in an open-ended segment.
-    private static func planBig(_ status: PlanRunStatus) -> String {
+    /// Always counting down: time left, or distance left in meters, miles or
+    /// time at the current pace (`leftUnit`). Only an open-ended block counts up.
+    private var planBig: String {
         if status.finished { return "Done" }
-        if let seconds = status.remainingSeconds { return clock(seconds) }
-        if let miles = status.remainingMiles { return distanceLeft(miles, segment: status.segment) }
-        return clock(status.segmentSeconds)
+        if let seconds = status.remainingSeconds { return Self.clock(seconds) }
+        if let miles = status.remainingMiles {
+            let left = max(0, miles)
+            switch shownLeftUnit {
+            case "m": return "\(Int((left * 1609.344 / 10).rounded()) * 10)m"
+            case "time":
+                guard let pace = workoutManager.planPace ?? status.segment.quotedPace, pace > 0 else { return "--:--" }
+                return Self.clock(left * pace)
+            default: return String(format: "%.2fmi", left)
+            }
+        }
+        return Self.clock(status.segmentSeconds)
     }
 
-    private static func distanceLeft(_ miles: Double, segment: PlanRunSegment) -> String {
-        if (segment.distanceMiles ?? 0) < 0.95 {
-            return "\(Int((miles * 1609.344 / 10).rounded()) * 10)m"
+    private var canChangeLeftUnit: Bool {
+        !status.finished && status.remainingSeconds == nil && status.remainingMiles != nil
+    }
+
+    private var shownLeftUnit: String {
+        if ["m", "mi", "time"].contains(leftUnit) { return leftUnit }
+        return (status.segment.distanceMiles ?? 0) < 0.95 ? "m" : "mi"
+    }
+
+    /// meters → miles → time → meters.
+    private func cycleLeftUnit() {
+        guard canChangeLeftUnit else { return }
+        WKInterfaceDevice.current().play(.click)
+        switch shownLeftUnit {
+        case "m": leftUnit = "mi"
+        case "mi": leftUnit = "time"
+        default: leftUnit = "m"
         }
-        return String(format: "%.2fmi", miles)
     }
 
     private static func clock(_ seconds: Double) -> String {

@@ -52,6 +52,10 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
     @Published var planCueAt: Date = .distantPast
     /// The lead ("in 10 seconds") was given; the change hasn't happened yet.
     @Published var planCountingDown: Bool = false
+    /// Seconds left on the up-next countdown (the engine's, or the phone's).
+    @Published var planCountdown: Double?
+    /// A walk break the coach called: run again under this bpm.
+    @Published var planWalkResumeUnder: Int?
     /// The phone's run is on a paired treadmill: targets read as belt speed.
     @Published var planOnTreadmill = false
     /// The belt's speed (mph) the phone reads; nil off a treadmill.
@@ -131,6 +135,8 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         planHeartRate = nil
         planCue = nil
         planCountingDown = false
+        planCountdown = nil
+        planWalkResumeUnder = nil
         planOnTreadmill = false
         planBeltMph = nil
         planStatus = engine.tracker.status(miles: 0, clock: 0)
@@ -178,6 +184,8 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         if planStatus != engine.status { planStatus = engine.status }
         if planPace != engine.pace { planPace = engine.pace }
         if planAdjustedPace != engine.adjustedPace { planAdjustedPace = engine.adjustedPace }
+        if planCountdown != engine.countdownLeft { planCountdown = engine.countdownLeft }
+        if planWalkResumeUnder != engine.walkResumeUnder { planWalkResumeUnder = engine.walkResumeUnder }
         if planHeartRate != engine.heartRate { planHeartRate = engine.heartRate }
         guard let status = engine.status else { return }
         for event in events { cue(event, status: status) }
@@ -528,6 +536,8 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             if planStatus != run.status { planStatus = run.status }
             if planPace != run.pace { planPace = run.pace }
             if planAdjustedPace != run.adjustedPace { planAdjustedPace = run.adjustedPace }
+            if planCountdown != run.countdown { planCountdown = run.countdown }
+            if planWalkResumeUnder != run.walkResumeUnder { planWalkResumeUnder = run.walkResumeUnder }
             let onTreadmill = run.onTreadmill ?? false
             if planOnTreadmill != onTreadmill { planOnTreadmill = onTreadmill }
             if planBeltMph != run.beltMph { planBeltMph = run.beltMph }

@@ -36,6 +36,11 @@ struct RunPlanPreRunView: View {
     @State private var deciding: RunPlanProposalView.Action?
     @State private var decided = false
     @State private var error: String?
+    /// This screen opened the tracker for a plan run: once that run ends it
+    /// steps back to the plan, so the runner comes home to the result, not
+    /// to "Before your run" again.
+    @State private var startedRun = false
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         ScrollView {
@@ -67,6 +72,13 @@ struct RunPlanPreRunView: View {
         .navigationBarTitleDisplayMode(.inline)
         .preferredColorScheme(.dark)
         .task { await store.refreshIfStale() }
+        // Set when the plan run ends (Stop), while the tracker still covers
+        // the app: the pop happens underneath, before the recap closes.
+        .onChange(of: PlanRunCoachV2.shared.finishedRun?.date) { _, ended in
+            guard startedRun, ended != nil else { return }
+            startedRun = false
+            dismiss()
+        }
     }
 
     // MARK: Today
@@ -328,7 +340,7 @@ struct RunPlanPreRunView: View {
         }
         // From the plan screen: arm today's plan so the tracker starts the
         // plan run directly (the check-in already happened here).
-        if let today = store.today { PlanRunCoachV2.shared.arm(day: today) }
+        if let today = store.today { startedRun = PlanRunCoachV2.shared.arm(day: today) }
         DeepLinkRouter.shared.requestOpenTracker(activity: .run)
     }
 }

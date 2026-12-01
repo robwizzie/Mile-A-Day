@@ -174,6 +174,24 @@ struct PlanRunLivePager: View {
     }
 }
 
+// MARK: Left unit
+
+/// How a distance block's "left" reads on the glance page; a tap on the big
+/// number moves to the next. Remembered across blocks and runs.
+enum PlanRunLeftUnit: String {
+    case meters, distance, time
+
+    static let storageKey = "planRunLeftUnitV1"
+
+    var next: PlanRunLeftUnit {
+        switch self {
+        case .meters: return .distance
+        case .distance: return .time
+        case .time: return .meters
+        }
+    }
+}
+
 // MARK: Rows
 
 /// One measure on the glance page: the target and what you're doing, side
@@ -222,20 +240,12 @@ struct PlanRunLiveRead {
 
     // MARK: Timing
 
-    /// Seconds until this block ends; distance blocks are timed at the
-    /// current pace (else the block's target pace). nil = open-ended.
-    var secondsToChange: Double? {
-        if let seconds = status.remainingSeconds { return seconds }
-        if let miles = status.remainingMiles, let pace = coach.pace ?? segment.quotedPace { return miles * pace }
-        return nil
-    }
-
-    /// The next block, in the last 10 s of this one: from the coach's lead
-    /// (it fires at 10 s and holds until the change) or, for a block too
-    /// short for a lead, straight from the time left.
+    /// The next block, in the last 10 s of this one, and the seconds left:
+    /// the coach's own countdown (`PlanRunCoachV2.countdown`), which only
+    /// ever falls about a second a second, the same clock the voice's
+    /// "3, 2, 1" reads. 0 = due now (a distance block can end a beat late).
     var upNext: (segment: PlanRunSegment, seconds: Int)? {
-        guard !status.finished, let next = status.next, let left = secondsToChange else { return nil }
-        guard coach.countingDownTo != nil || left <= 10 else { return nil }
+        guard !status.finished, let next = status.next, let left = coach.countdown else { return nil }
         return (next, max(0, min(10, Int(left.rounded(.up)))))
     }
 
@@ -263,19 +273,40 @@ struct PlanRunLiveRead {
         }
     }
 
-    /// The glance page's huge number: time left, distance left, or time so far.
-    var bigNumber: (value: String, caption: String) {
+    /// A distance block's "left" can be read in meters, miles (km) or time
+    /// at the current pace; a tap on the number changes it.
+    var canChangeLeftUnit: Bool {
+        !status.finished && status.remainingSeconds == nil && status.remainingMiles != nil
+    }
+
+    /// The unit a distance block counts down in: the runner's pick, else
+    /// meters under a mile and miles (km) from a mile up.
+    func leftUnit(_ chosen: PlanRunLeftUnit?) -> PlanRunLeftUnit {
+        chosen ?? ((segment.distanceMiles ?? 0) < 0.95 ? .meters : .distance)
+    }
+
+    /// The glance page's huge number, always counting DOWN: time left, or
+    /// distance left (in `chosen`'s unit). Only an open-ended block counts up.
+    func bigNumber(_ chosen: PlanRunLeftUnit?) -> (value: String, caption: String) {
         if status.finished { return ("Done", String(localized: "nice work")) }
         if let seconds = status.remainingSeconds {
             return (PlanRunFormat.clock(seconds), segment.isWork ? String(localized: "left in this rep") : String(localized: "left"))
         }
         if let miles = status.remainingMiles {
-            if (segment.distanceMiles ?? 0) < 0.95 {
-                let meters = Int((miles * 1609.344 / 10).rounded()) * 10
-                return ("\(meters)", String(localized: "m left"))
+            let left = max(0, miles)
+            switch leftUnit(chosen) {
+            case .meters:
+                let meters = Int((left * 1609.344 / 10).rounded()) * 10
+                return (meters.formatted(), String(localized: "m left"))
+            case .distance:
+                return (String(format: "%.2f", left.inDisplayUnit),
+                        String(localized: "\(DistanceUnits.current.abbreviation) left"))
+            case .time:
+                guard let pace = coach.pace ?? segment.quotedPace, pace > 0 else {
+                    return ("--:--", String(localized: "left at your pace"))
+                }
+                return (PlanRunFormat.clock(left * pace), String(localized: "left at your pace"))
             }
-            let total = segment.distanceMiles ?? 0
-            return (max(0, total - miles).distanceText, String(localized: "of \(total.distanceFormatted)"))
         }
         return (PlanRunFormat.clock(status.segmentSeconds), String(localized: "so far"))
     }
@@ -351,9 +382,16 @@ struct PlanRunLiveRead {
         return moved > plan ? String(localized: "\(what) · EASED FOR HR") : String(localized: "\(what) · RAISED FOR HR")
     }
 
+    /// The coach called a walk break: the effort target IS walking.
+    private func walkRow(id: String, you: String, unit: String) -> PlanRunTargetRow {
+        PlanRunTargetRow(id: id, title: String(localized: "COACH SAYS"), target: String(localized: "Walk"), targetUnit: "",
+                         you: you, youUnit: unit, call: String(localized: "Walk break"), tone: .neutral)
+    }
+
     private var paceRow: PlanRunTargetRow {
         let unit = DistanceUnits.current.paceSuffix
         let you = coach.pace.map(PlanRunLines.paceClock) ?? "--:--"
+        if coach.walkResumeUnder != nil { return walkRow(id: "pace", you: you, unit: unit) }
         guard let target = moved ?? segment.quotedPace else {
             return PlanRunTargetRow(id: "pace", title: String(localized: "PACE"), target: String(localized: "Easy"), targetUnit: "",
                                     you: you, youUnit: unit,
@@ -361,7 +399,7 @@ struct PlanRunLiveRead {
                                     tone: .neutral)
         }
         let title = movedTitle(String(localized: "PACE"), plan: segment.quotedPace) ?? String(localized: "PACE TARGET")
-        let band = moved.map { ($0 - 10)...($0 + 10) } ?? segment.paceBand
+        let band = segment.effectiveBand(adjusted: moved)
         let call: (String, PlanRunTargetRow.Tone)
         let short: (Double) -> String = { "\(max(1, Int($0.pacePerDisplayUnit.rounded())))s" }
         if let pace = coach.pace, let band {
@@ -388,6 +426,7 @@ struct PlanRunLiveRead {
         let unit = PlanRunLines.speedUnit
         let movedMph = moved.map { (3600 / $0 * 10).rounded() / 10 }
         let you = coach.beltMph.map(PlanRunLines.speedNumber) ?? "--"
+        if coach.walkResumeUnder != nil { return walkRow(id: "belt", you: you, unit: unit) }
         guard let target = movedMph ?? PlanRunLines.speed(of: segment) else {
             return PlanRunTargetRow(id: "belt", title: String(localized: "BELT SPEED"), target: String(localized: "Easy"), targetUnit: "",
                                     you: you, youUnit: unit, call: String(localized: "Your choice"), tone: .neutral)
@@ -470,6 +509,8 @@ struct PlanRunGlancePage: View {
     let paused: Bool
 
     private let coach = PlanRunCoachV2.shared
+    /// The runner's pick for distance blocks (`PlanRunLeftUnit`); "" = auto.
+    @AppStorage(PlanRunLeftUnit.storageKey) private var leftUnitRaw = ""
 
     var body: some View {
         if let status = coach.status {
@@ -577,7 +618,8 @@ struct PlanRunGlancePage: View {
     // MARK: Hero
 
     private func hero(_ read: PlanRunLiveRead) -> some View {
-        let big = read.bigNumber
+        let chosen = PlanRunLeftUnit(rawValue: leftUnitRaw)
+        let big = read.bigNumber(chosen)
         return GeometryReader { box in
             VStack(spacing: 2) {
                 Text(big.value)
@@ -594,9 +636,21 @@ struct PlanRunGlancePage: View {
                     .minimumScaleFactor(0.7)
             }
             .frame(width: box.size.width, height: box.size.height)
+            .contentShape(Rectangle())
+            // The whole number is the target (no small buttons mid-run).
+            .onTapGesture {
+                guard read.canChangeLeftUnit else { return }
+                MADHaptics.tap()
+                leftUnitRaw = read.leftUnit(chosen).next.rawValue
+            }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: "\(read.headerText.capitalized), \(big.value) \(big.caption)"))
+        .accessibilityHint(read.canChangeLeftUnit ? Text("Double-tap to show meters, distance or time left") : Text(verbatim: ""))
+        .accessibilityAction {
+            guard read.canChangeLeftUnit else { return }
+            leftUnitRaw = read.leftUnit(chosen).next.rawValue
+        }
     }
 
     // MARK: Lines
@@ -752,8 +806,8 @@ struct PlanRunUpNextPanel: View {
                         .tracking(1)
                         .foregroundColor(tint)
                     Spacer(minLength: 8)
-                    Text(verbatim: "\(seconds)")
-                        .font(.system(size: dial * 0.52, weight: .black, design: .rounded))
+                    Text(verbatim: seconds > 0 ? "\(seconds)" : String(localized: "GO"))
+                        .font(.system(size: dial * (seconds > 0 ? 0.52 : 0.36), weight: .black, design: .rounded))
                         .monospacedDigit()
                         .foregroundColor(.black)
                         .frame(width: dial, height: dial)

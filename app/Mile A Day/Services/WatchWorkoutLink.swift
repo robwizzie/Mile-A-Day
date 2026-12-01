@@ -214,14 +214,18 @@ final class WatchWorkoutLink: NSObject {
                 session.resume()
             }
         }
-        guard !events.isEmpty || Date().timeIntervalSince(lastSentAt) >= 2 else { return }
-        lastSentAt = Date()
         let coach = PlanRunCoachV2.shared
+        // Every second while the 10 s countdown runs, so the wrist's number
+        // steps with the phone's.
+        let gap: TimeInterval = coach.countdown != nil ? 0.9 : 2
+        guard !events.isEmpty || Date().timeIntervalSince(lastSentAt) >= gap else { return }
+        lastSentAt = Date()
         send(.run(WorkoutMirrorRun(
             at: Date(), miles: miles, elapsed: elapsed, paused: paused,
             planDate: coach.day?.date, status: coach.status, pace: coach.pace,
             events: events, adjustedPace: coach.adjustedPace,
-            onTreadmill: coach.onTreadmill ? true : nil, beltMph: coach.beltMph)))
+            onTreadmill: coach.onTreadmill ? true : nil, beltMph: coach.beltMph,
+            countdown: coach.countdown, walkResumeUnder: coach.walkResumeUnder)))
     }
 
     /// The phone run ended (Stop, force end, or cleanup). Tells the Watch,

@@ -2851,6 +2851,15 @@ struct PlanRunSegment: Codable, Equatable {
         return (target - 10)...(target + 10)
     }
 
+    /// The band to hold once the coach moved the target (`adjusted`, s/mi):
+    /// the plan's band width, centred on the moved target. nil adjusted = the
+    /// plan's band.
+    func effectiveBand(adjusted: Double?) -> ClosedRange<Double>? {
+        guard let adjusted, adjusted > 0 else { return paceBand }
+        let half = paceBand.map { max(5, ($0.upperBound - $0.lowerBound) / 2) } ?? 10
+        return (adjusted - half)...(adjusted + half)
+    }
+
     /// The pace to quote: the target, else the band's middle.
     var quotedPace: Double? {
         if let targetPace, targetPace > 0 { return targetPace }
@@ -3095,8 +3104,11 @@ enum PlanRunPaceCall: Codable, Equatable {
 
     static let deadBand: Double = 2
 
-    static func judge(pace: Double?, segment: PlanRunSegment) -> PlanRunPaceCall? {
-        guard let pace, pace > 0, let band = segment.paceBand, let target = segment.quotedPace else { return nil }
+    /// `adjusted`: the coach's moved target (`PlanRunCoachEngine.adjustedPace`),
+    /// so a runner who eased off when told to is never called slow for it.
+    static func judge(pace: Double?, segment: PlanRunSegment, adjusted: Double? = nil) -> PlanRunPaceCall? {
+        guard let pace, pace > 0, let band = segment.effectiveBand(adjusted: adjusted),
+              let target = adjusted ?? segment.quotedPace else { return nil }
         if pace < band.lowerBound - deadBand { return .fast(max(1, target - pace)) }
         if pace > band.upperBound + deadBand { return .slow(max(1, pace - target)) }
         return .onTarget
@@ -3755,7 +3767,12 @@ struct PlanRunWatchGrade: Codable, Equatable {
 ///    slower than a jog it calls a walk break instead (run/walk, rule 19).
 ///    Step size comes from the runner's own bpm-per-speed slope when known.
 ///  - Tempo (`pace_and_hr`) work is paced; heart rate is only a ceiling
-///    guard after 3 minutes of the rep. No HR on reps under 2 minutes.
+///    guard after 3 minutes of the rep, and when it fires the rep's target
+///    eases a step like any other (every "ease off" moves the number on
+///    screen, Dec 1 2026). No HR on reps under 2 minutes.
+///  - The 10 s countdown runs on its own clock (`countdownLeft`): anchored
+///    when it starts, then pulled toward the live estimate by at most 0.35 s
+///    a tick, so it always falls (0.65–1.35 s a second) and never jumps.
 ///  - No heart rate: how it should feel, at the start of a segment (the
 ///    platform adds it) and every 10 minutes on a long easy block.
 struct PlanRunCoachEngine {
@@ -3791,6 +3808,13 @@ struct PlanRunCoachEngine {
     // Per-segment cue state.
     private var leadFired = false
     private var goFired = false
+    /// The clock (`tick`'s) at which the up-next countdown reaches 0; nil
+    /// while none runs.
+    private var countdownEnd: Double?
+    /// Seconds left on the up-next countdown (the last ~10 s of a block that
+    /// has a next one), what the screens show; nil while none runs. Never
+    /// rises, and falls about a second a second.
+    private(set) var countdownLeft: Double?
     private var lastCueClock = -Double.infinity
     private var lastPaceCueClock = -Double.infinity
     private var lastHRCueClock = -Double.infinity
@@ -3878,6 +3902,8 @@ struct PlanRunCoachEngine {
             events = [.advanced(countedDown: countedDown)]
         case .some(.finished):
             closeSegment(fresh.index, clock: clock, miles: miles)
+            countdownEnd = nil
+            countdownLeft = nil
             events = [.finished]
         case .none:
             events = fresh.finished ? [] : (cue(fresh, clock: clock).map { [$0] } ?? [])
@@ -3953,6 +3979,8 @@ struct PlanRunCoachEngine {
         segmentStartMiles = miles
         leadFired = false
         goFired = false
+        countdownEnd = nil
+        countdownLeft = nil
         paceCuesThisSegment = 0
         hrCuesThisSegment = 0
         risingCuesThisSegment = 0
@@ -4057,7 +4085,9 @@ struct PlanRunCoachEngine {
             // pace, pace_and_hr (pace governs tempo work), and the rest.
             break
         }
-        guard let band = segment.paceBand, let pace else { return }
+        // Against the coach's moved target when it moved one: easing off
+        // when told to is on target.
+        guard let band = segment.effectiveBand(adjusted: adjustedPace), let pace else { return }
         stats[position].scoredSeconds += dt
         if pace < band.lowerBound {
             stats[position].fastSeconds += dt
@@ -4069,6 +4099,35 @@ struct PlanRunCoachEngine {
     }
 
     // MARK: Cues
+
+    /// Starts, steers or drops the up-next countdown; returns its seconds left.
+    /// A distance block's end is only an estimate (distance arrives in
+    /// uneven steps, pace wobbles), so the countdown is anchored once at
+    /// ~10 s and then only nudged toward the estimate: it never jumps or
+    /// climbs. Dropped when the runner clearly stopped (estimate 15 s past it).
+    private mutating func runCountdown(_ status: PlanRunStatus, eta: Double?, clock: Double) -> Double? {
+        guard status.next != nil, !status.finished, let eta else {
+            countdownEnd = nil
+            countdownLeft = nil
+            return nil
+        }
+        if let end = countdownEnd {
+            let target = clock + eta
+            if target - end > 15 {
+                countdownEnd = nil
+                countdownLeft = nil
+                return nil
+            }
+            countdownEnd = end + min(max(target - end, -0.35), 0.35)
+        } else if eta <= 10.5, status.segmentSeconds >= 3 {
+            countdownEnd = clock + min(eta, 10)
+        }
+        guard let end = countdownEnd else { countdownLeft = nil; return nil }
+        // Never above the last value shown: a nudge can't make it climb.
+        let left = max(0, min(end - clock, countdownLeft ?? .infinity))
+        countdownLeft = left
+        return left
+    }
 
     /// Seconds until this segment ends, nil when it can't be told.
     private func eta(_ status: PlanRunStatus) -> Double? {
@@ -4083,20 +4142,22 @@ struct PlanRunCoachEngine {
         trackLowHalf(segment, clock: clock)
 
         // The countdown outranks everything and ignores every gap: it has to
-        // land on time. Needs >5 s of runway for "3, 2, 1".
-        if let next = status.next, let eta = left {
-            if !leadFired, eta <= 10.5, eta > 5, status.segmentSeconds >= 8 {
+        // land on time. The lead needs >5 s of runway for "3, 2, 1". Both
+        // read the countdown's own clock, so the voice and the screen agree.
+        let countdown = runCountdown(status, eta: left, clock: clock)
+        if let next = status.next, let countdown {
+            if !leadFired, countdown > 5, status.segmentSeconds >= 8 {
                 leadFired = true
                 lastCueClock = clock
                 return .lead(next)
             }
-            if leadFired, !goFired, eta <= 3.4 {
+            if leadFired, !goFired, countdown <= 3.4 {
                 goFired = true
                 lastCueClock = clock
                 return .go(next)
             }
         }
-        if leadFired { return nil }
+        if leadFired || countdown != nil { return nil }
         // Quiet into a change: a correction now would only collide with it.
         if status.next != nil, let left, left < 15 { return nil }
         guard clock - lastCueClock >= (fewerCues ? 25 : 12) else { return nil }
@@ -4235,22 +4296,24 @@ struct PlanRunCoachEngine {
 
     /// Moves the block's target after a heart-rate call. Never slower than
     /// the walk floor (that's a walk break) or past 35% faster than the plan.
+    /// Every ease-off or pick-up moves it at least 2% from the target on
+    /// screen, so what the coach says always shows as a new number (tempo
+    /// reps included: their ceiling guard eases the rep's target too).
     private mutating func adjust(for call: PlanRunHRCall, segment: PlanRunSegment, clock: Double) {
-        // Tempo work is paced: an HR guard there never moves the target.
-        if segment.isWork, segment.scoreBy == "pace_and_hr" { return }
         guard let plan = segment.quotedPace ?? pace else { return }
         let floorPace = Self.walkFloorPace(plan: plan)
+        let current = adjustedPace ?? plan
         let now = [pace, adjustedPace].compactMap { $0 }
         var next: Double?
         switch call {
         case .high:
-            next = min(proposedSlower(plan: plan) ?? plan * 1.04, floorPace)
+            next = min(max(proposedSlower(plan: plan) ?? plan * 1.04, current * 1.02), floorPace)
         case .rising:
             // Half a step: it's still under the ceiling.
             let from = now.max() ?? plan
-            next = min(from * 1.02, floorPace)
+            next = min(max(from, current) * 1.02, floorPace)
         case .low:
-            next = (now.min() ?? plan) / 1.04
+            next = min(now.min() ?? plan, current) / 1.04
         case .unwind(let bpm):
             // Well under the middle: straight back to the plan; else a step.
             let mid = Self.zoneMiddle(segment) ?? Double(bpm)
@@ -4281,7 +4344,7 @@ struct PlanRunCoachEngine {
         if heartRate != nil, segment.scoreBy == "hr" { return nil }
         // A stride's own band (±4%) is the score; the voice stays out of it.
         if segment.isStride { return nil }
-        guard let call = PlanRunPaceCall.judge(pace: pace, segment: segment) else { return nil }
+        guard let call = PlanRunPaceCall.judge(pace: pace, segment: segment, adjusted: adjustedPace) else { return nil }
         let gap: Double = segment.isWork ? (fewerCues ? 60 : 30) : (fewerCues ? 180 : 75)
         guard paceCuesThisSegment < (fewerCues ? 2 : 3), clock - lastPaceCueClock >= gap else { return nil }
         switch call {
@@ -4379,6 +4442,11 @@ struct WorkoutMirrorRun: Codable, Equatable {
     var onTreadmill: Bool? = nil
     /// The belt's speed, mph, 0.1 (`PlanRunCoachV2.beltMph`).
     var beltMph: Double? = nil
+    /// Seconds left on the up-next countdown (`PlanRunCoachEngine.countdownLeft`),
+    /// so the wrist shows the phone's number; nil = none. Optional and last.
+    var countdown: Double? = nil
+    /// A walk break the coach called: run again under this bpm. Optional, last.
+    var walkResumeUnder: Int? = nil
 }
 
 #if os(watchOS)

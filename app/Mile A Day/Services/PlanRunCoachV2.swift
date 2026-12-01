@@ -61,6 +61,9 @@ final class PlanRunCoachV2 {
     private(set) var lineWasSpoken = false
     /// The next segment, while its countdown runs (lead said, change not yet).
     private(set) var countingDownTo: PlanRunSegment?
+    /// Seconds left on the up-next countdown (`PlanRunCoachEngine.countdownLeft`):
+    /// the 10 s panel's number. nil = no countdown.
+    private(set) var countdown: Double?
     /// A paired treadmill is feeding this run (targets in belt speed).
     private(set) var onTreadmill = false
     /// The belt's speed, mph.
@@ -348,6 +351,7 @@ final class PlanRunCoachV2 {
         line = nil
         lineWasSpoken = false
         countingDownTo = nil
+        countdown = nil
         onTreadmill = false
         beltMph = nil
         adjustedPace = nil
@@ -383,6 +387,7 @@ final class PlanRunCoachV2 {
         let shownBpm = bpm.map { $0.rounded() }
         if latestHeartRate != shownBpm { latestHeartRate = shownBpm }
         if adjustedPace != walker.adjustedPace { adjustedPace = walker.adjustedPace }
+        if countdown != walker.countdownLeft { countdown = walker.countdownLeft }
         if walkResumeUnder != walker.walkResumeUnder { walkResumeUnder = walker.walkResumeUnder }
         if onTreadmill != link.isConnected { onTreadmill = link.isConnected }
         let roundedBelt = belt.map { ($0 * 10).rounded() / 10 }
@@ -726,7 +731,9 @@ struct PlanRunLines {
 
     func pace(_ call: PlanRunPaceCall) -> String {
         let easy = !segment.isWork && (day?.isEasyDay ?? false)
-        if treadmill, let belt = beltMph, let target = Self.speed(of: segment) {
+        // The coach's moved target when it moved one: the number on screen.
+        let moved = adjustedPace.flatMap { $0 > 0 ? (3600 / $0 * 10).rounded() / 10 : nil }
+        if treadmill, let belt = beltMph, let target = moved ?? Self.speed(of: segment) {
             switch call {
             case .onTarget: return "That's it. Right on target."
             case .fast: return "The belt's at \(Self.speedText(belt)). The plan says \(Self.speedText(target))."
