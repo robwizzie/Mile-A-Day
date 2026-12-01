@@ -558,12 +558,12 @@ struct WatchPlanPage: View {
     /// The run's clock, formatted.
     let time: String
 
-    /// Segment, countdown, progress, pace vs target, heart rate vs the
-    /// segment's ceiling, and the coach's few words (the wrist taps at every
-    /// change; the phone speaks, the Watch doesn't).
+    /// Block + clock, what's left, progress, then TARGET beside YOU for pace
+    /// (belt speed on the phone's treadmill) and heart rate; the coach's few
+    /// words for 8 s after a cue. In the last 10 s of a block the next block
+    /// takes the page (the wrist taps at every change; the phone speaks).
     var body: some View {
         let tint = Self.planTint(status)
-        let note = Self.planPaceNote(status, pace: workoutManager.planPace, adjusted: workoutManager.planAdjustedPace)
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 4) {
                 Text(Self.planLabel(status))
@@ -577,100 +577,285 @@ struct WatchPlanPage: View {
             }
             .font(.system(size: 11, weight: .heavy, design: .rounded))
 
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
+            if let soon = upNext {
+                upNextPanel(soon.next, seconds: soon.seconds)
+            } else {
                 Text(Self.planBig(status))
-                    .font(.system(size: 40, weight: .heavy, design: .rounded))
+                    .font(.system(size: 36, weight: .heavy, design: .rounded))
                     .foregroundColor(WatchTheme.textPrimary)
                     .monospacedDigit()
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
-                if workoutManager.planCountingDown, !status.finished {
-                    Text("to go")
-                        .font(.system(size: 10, weight: .heavy, design: .rounded))
-                        .foregroundColor(WatchTheme.warning)
-                }
-            }
 
-            Capsule()
-                .fill(Color.white.opacity(0.15))
-                .frame(height: 4)
-                .overlay(alignment: .leading) {
-                    GeometryReader { geo in
-                        Capsule()
-                            .fill(tint)
-                            .frame(width: geo.size.width * CGFloat(min(max(status.progress, 0), 1)))
+                Capsule()
+                    .fill(Color.white.opacity(0.15))
+                    .frame(height: 4)
+                    .overlay(alignment: .leading) {
+                        GeometryReader { geo in
+                            Capsule()
+                                .fill(tint)
+                                .frame(width: geo.size.width * CGFloat(min(max(status.progress, 0), 1)))
+                        }
                     }
-                }
-                .clipShape(Capsule())
+                    .clipShape(Capsule())
 
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(workoutManager.planPace.map(Self.clock) ?? "--:--")
-                        .font(.system(size: 20, weight: .heavy, design: .rounded))
+                if !status.finished {
+                    targetRow(effortRow)
+                    if let heart = heartRow { targetRow(heart) }
+                }
+
+                if let cue = recentCue {
+                    Text(cue)
+                        .font(.system(size: 11, weight: .bold, design: .rounded))
                         .foregroundColor(WatchTheme.textPrimary)
-                        .monospacedDigit()
-                    Text(note.text)
-                        .font(.system(size: 10, weight: .heavy, design: .rounded))
-                        .foregroundColor(note.color)
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
+                        .frame(maxWidth: .infinity)
                 }
-                Spacer(minLength: 4)
-                if let bpm = workoutManager.planHeartRate ?? (workoutManager.currentHeartRate > 0 ? workoutManager.currentHeartRate : nil) {
-                    VStack(alignment: .trailing, spacing: 0) {
-                        Text("\(Int(bpm.rounded()))")
-                            .font(.system(size: 20, weight: .heavy, design: .rounded))
-                            .foregroundColor(Self.heartColor(bpm, segment: status.segment))
-                            .monospacedDigit()
-                        Text(status.segment.hrHigh.map { "bpm · <\(Int($0))" } ?? "bpm")
-                            .font(.system(size: 10, weight: .heavy, design: .rounded))
-                            .foregroundColor(WatchTheme.textTertiary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.7)
-                    }
-                }
+                Spacer(minLength: 0)
             }
-            .padding(.top, 2)
-
-            Spacer(minLength: 2)
-
-            Text(planLine(status))
-                .font(.system(size: 11, weight: .bold, design: .rounded))
-                .foregroundColor(WatchTheme.textPrimary)
-                .lineLimit(2)
-                .minimumScaleFactor(0.8)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 5)
-                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(WatchTheme.surface))
         }
         .padding(.horizontal, 8)
     }
 
-    /// The coach's cue for 8 seconds after it fired, else what to do now.
-    private func planLine(_ status: PlanRunStatus) -> String {
-        if let cue = workoutManager.planCue, Date().timeIntervalSince(workoutManager.planCueAt) < 8 { return cue }
-        return Self.planStandingLine(status)
+    // MARK: Target | you
+
+    /// One measure: the target beside what you're doing, the same size, so
+    /// the number to hold reads as easily as your own mid-stride.
+    private struct TargetRow {
+        let title: String
+        let target: String
+        let you: String
+        /// nil = no call (white on grey).
+        let call: Color?
+    }
+
+    private func targetRow(_ row: TargetRow) -> some View {
+        HStack(spacing: 4) {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(row.title)
+                    .font(.system(size: 9, weight: .heavy, design: .rounded))
+                    .foregroundColor(WatchTheme.textTertiary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                Text(row.target)
+                    .font(.system(size: 24, weight: .heavy, design: .rounded))
+                    .foregroundColor(WatchTheme.textPrimary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 0) {
+                Text("YOU")
+                    .font(.system(size: 9, weight: .heavy, design: .rounded))
+                    .foregroundColor(row.call == nil ? WatchTheme.textTertiary : .black.opacity(0.6))
+                Text(row.you)
+                    .font(.system(size: 24, weight: .heavy, design: .rounded))
+                    .foregroundColor(row.call == nil ? WatchTheme.textPrimary : .black)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(row.call ?? WatchTheme.surfaceHigh))
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(row.title) \(row.target), you \(row.you)")
+    }
+
+    /// Belt speed on the phone's treadmill, else pace.
+    private var effortRow: TargetRow {
+        let segment = status.segment
+        let adjusted = workoutManager.planAdjustedPace.flatMap { $0 > 0 ? $0 : nil }
+        if workoutManager.planOnTreadmill {
+            let target = adjusted.map { (3600 / $0 * 10).rounded() / 10 } ?? Self.speed(of: segment)
+            let you = workoutManager.planBeltMph.map { String(format: "%.1f", $0) } ?? "--"
+            guard let target else { return TargetRow(title: "BELT MPH", target: "Easy", you: you, call: nil) }
+            var call: Color?
+            if let belt = workoutManager.planBeltMph {
+                let diff = belt - target
+                call = abs(diff) < 0.15 ? WatchTheme.success : (diff < 0 ? WatchTheme.madRedBright : WatchTheme.warning)
+            }
+            return TargetRow(title: "BELT MPH", target: String(format: "%.1f", target), you: you, call: call)
+        }
+        let you = workoutManager.planPace.map(Self.clock) ?? "--:--"
+        guard let target = adjusted ?? segment.quotedPace else {
+            return TargetRow(title: "PACE", target: "Easy", you: you, call: nil)
+        }
+        var call: Color?
+        if let pace = workoutManager.planPace,
+           let band = adjusted.map({ ($0 - 10)...($0 + 10) }) ?? segment.paceBand {
+            if pace < band.lowerBound {
+                call = WatchTheme.warning
+            } else if pace > band.upperBound {
+                // Scored on heart rate: easing off to stay in the zone is right.
+                call = segment.scoreBy == "hr" ? nil : WatchTheme.madRedBright
+            } else {
+                call = WatchTheme.success
+            }
+        }
+        return TargetRow(title: adjusted == nil ? "PACE TARGET" : "PACE · FOR HR", target: Self.clock(target), you: you, call: call)
+    }
+
+    private var heartRow: TargetRow? {
+        let reading = workoutManager.planHeartRate ?? (workoutManager.currentHeartRate > 0 ? workoutManager.currentHeartRate : nil)
+        guard let bpm = reading else { return nil }
+        let segment = status.segment
+        let you = "\(Int(bpm.rounded()))"
+        let floor = segment.hrLow
+        guard let ceiling = segment.hrHigh else { return TargetRow(title: "HR", target: "Any", you: you, call: nil) }
+        let call: Color
+        if bpm > ceiling + 2 {
+            call = WatchTheme.madRedBright
+        } else if bpm >= ceiling - 5 || (floor.map { bpm < $0 - 3 } ?? false) {
+            call = WatchTheme.warning
+        } else {
+            call = WatchTheme.success
+        }
+        if let floor, ceiling > floor {
+            return TargetRow(title: "HR ZONE", target: "\(Int(floor))–\(Int(ceiling))", you: you, call: call)
+        }
+        return TargetRow(title: "HR UNDER", target: "\(Int(ceiling))", you: you, call: call)
+    }
+
+    // MARK: Up next (last 10 s)
+
+    /// Seconds until this block ends; distance blocks timed at the current pace.
+    private var secondsToChange: Double? {
+        if let seconds = status.remainingSeconds { return seconds }
+        if let miles = status.remainingMiles, let pace = workoutManager.planPace ?? status.segment.quotedPace {
+            return miles * pace
+        }
+        return nil
+    }
+
+    /// The next block in the last 10 s of this one (the coach's lead, or the
+    /// time left for a block too short for one).
+    private var upNext: (next: PlanRunSegment, seconds: Int)? {
+        guard !status.finished, let next = status.next, let left = secondsToChange else { return nil }
+        guard workoutManager.planCountingDown || left <= 10 else { return nil }
+        return (next, max(0, min(10, Int(left.rounded(.up)))))
+    }
+
+    private func upNextPanel(_ next: PlanRunSegment, seconds: Int) -> some View {
+        let tint = Self.segmentTint(next)
+        let goal = nextGoal(next)
+        let length = Self.length(of: next)
+        return VStack(alignment: .leading, spacing: 1) {
+            HStack {
+                Text("NEXT IN")
+                    .font(.system(size: 12, weight: .heavy, design: .rounded))
+                    .foregroundColor(tint)
+                Spacer(minLength: 4)
+                Text("\(seconds)")
+                    .font(.system(size: 20, weight: .heavy, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundColor(.black)
+                    .frame(width: 32, height: 32)
+                    .background(Circle().fill(seconds <= 3 ? WatchTheme.warning : tint))
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text(nextName(next))
+                    .font(.system(size: 24, weight: .heavy, design: .rounded))
+                    .foregroundColor(WatchTheme.textPrimary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
+                if !length.isEmpty {
+                    Text(length)
+                        .font(.system(size: 13, weight: .heavy, design: .rounded))
+                        .foregroundColor(WatchTheme.textSecondary)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+            }
+            Text(goal.label)
+                .font(.system(size: 9, weight: .heavy, design: .rounded))
+                .foregroundColor(WatchTheme.textTertiary)
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                Text(goal.value)
+                    .font(.system(size: 38, weight: .heavy, design: .rounded))
+                    .foregroundColor(WatchTheme.textPrimary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
+                if !goal.unit.isEmpty {
+                    Text(goal.unit)
+                        .font(.system(size: 12, weight: .heavy, design: .rounded))
+                        .foregroundColor(WatchTheme.textSecondary)
+                        .fixedSize()
+                }
+            }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(tint.opacity(0.18)))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(tint, lineWidth: 2))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Next in \(seconds) seconds: \(nextName(next)) \(length), \(goal.label.lowercased()) \(goal.value) \(goal.unit)")
+    }
+
+    /// "Interval 3", "Jog", "Cool down".
+    private func nextName(_ next: PlanRunSegment) -> String {
+        switch next.kind {
+        case "work": return status.workCount > 1 ? "Interval \(status.upcomingWorkNumber)" : "Main set"
+        case "recover": return "Jog"
+        case "warmup": return "Warm up"
+        case "cooldown": return "Cool down"
+        case "walk": return "Walk"
+        default: return next.quotedPace == nil ? "Easy" : "Steady"
+        }
+    }
+
+    /// What the next block asks you to hold: belt speed on the phone's
+    /// treadmill, else pace, else its heart-rate ceiling, else the effort.
+    private func nextGoal(_ next: PlanRunSegment) -> (label: String, value: String, unit: String) {
+        if workoutManager.planOnTreadmill, let mph = Self.speed(of: next) {
+            return ("BELT TO", String(format: "%.1f", mph), "mph")
+        }
+        if let pace = next.quotedPace { return ("PACE", Self.clock(pace), "/mi") }
+        if let high = next.hrHigh { return ("HR UNDER", "\(Int(high))", "bpm") }
+        return ("EFFORT", next.isWalk ? "Walk" : "Easy", "")
+    }
+
+    /// The coach's cue, for 8 seconds after it fired.
+    private var recentCue: String? {
+        guard let cue = workoutManager.planCue, Date().timeIntervalSince(workoutManager.planCueAt) < 8 else { return nil }
+        return cue
+    }
+
+    /// The treadmill speed for a block, mph: the server's cue, else from the pace.
+    private static func speed(of segment: PlanRunSegment) -> Double? {
+        if let mph = segment.speedMph, mph > 0 { return mph }
+        guard let pace = segment.quotedPace, pace > 0 else { return nil }
+        return (3600 / pace * 10).rounded() / 10
+    }
+
+    /// "400m", "1.00mi", "4:00".
+    private static func length(of segment: PlanRunSegment) -> String {
+        if segment.isDistanceBased, let miles = segment.distanceMiles {
+            if miles < 0.95 { return "\(Int((miles * 1609.344 / 50).rounded() * 50))m" }
+            return String(format: "%.2fmi", miles)
+        }
+        if segment.isDurationBased, let seconds = segment.durationSeconds { return clock(seconds) }
+        return ""
+    }
+
+    private static func segmentTint(_ segment: PlanRunSegment) -> Color {
+        if segment.isWork { return WatchTheme.madRedBright }
+        if segment.isRecover || segment.isWalk { return WatchTheme.success }
+        return WatchTheme.warning
     }
 
     // MARK: Plan text (miles, like the rest of the Watch)
-
-    private struct PlanNote {
-        let text: String
-        let color: Color
-    }
 
     private static func planTint(_ status: PlanRunStatus) -> Color {
         if status.finished { return WatchTheme.success }
         if status.segment.isWork { return WatchTheme.madRedBright }
         if status.segment.isRecover || status.segment.isWalk { return WatchTheme.success }
         return WatchTheme.warning
-    }
-
-    private static func heartColor(_ bpm: Double, segment: PlanRunSegment) -> Color {
-        guard let ceiling = segment.hrHigh else { return WatchTheme.madRedBright }
-        return bpm > ceiling + 3 ? WatchTheme.warning : WatchTheme.success
     }
 
     /// "INTERVAL 3/6", "JOG 3/6", "WARM UP".
@@ -705,40 +890,6 @@ struct WatchPlanPage: View {
             return "\(Int((miles * 1609.344 / 10).rounded()) * 10)m"
         }
         return String(format: "%.2fmi", miles)
-    }
-
-    private static func planPaceNote(_ status: PlanRunStatus, pace: Double?, adjusted: Double? = nil) -> PlanNote {
-        let segment = status.segment
-        if segment.isRecover { return PlanNote(text: "recovering", color: WatchTheme.success) }
-        // The coach moved the target for heart rate: that's the number to hold.
-        if let adjusted, adjusted > 0 { return PlanNote(text: "aim \(clock(adjusted))", color: WatchTheme.warning) }
-        guard let target = segment.quotedPace else {
-            return PlanNote(text: "easy effort", color: WatchTheme.textTertiary)
-        }
-        guard let call = PlanRunPaceCall.judge(pace: pace, segment: segment) else {
-            return PlanNote(text: "target \(clock(target))", color: WatchTheme.textTertiary)
-        }
-        switch call {
-        case .onTarget: return PlanNote(text: "on pace", color: WatchTheme.success)
-        case .fast(let drift): return PlanNote(text: "\(Int(drift.rounded()))s fast", color: WatchTheme.warning)
-        case .slow(let drift):
-            // Scored on heart rate: easing off to stay in the zone is right.
-            if segment.scoreBy == "hr" { return PlanNote(text: "HR leads", color: WatchTheme.textTertiary) }
-            return PlanNote(text: "\(Int(drift.rounded()))s slow", color: WatchTheme.madRedBright)
-        }
-    }
-
-    /// What to do now, or what's coming.
-    private static func planStandingLine(_ status: PlanRunStatus) -> String {
-        if status.finished { return "Plan done. Nice work" }
-        let segment = status.segment
-        if let next = status.next, next.isWork, !segment.isWork {
-            let name = status.workCount > 1 ? "Interval \(status.upcomingWorkNumber)" : "Main set"
-            if let seconds = status.remainingSeconds { return "\(name) in \(clock(seconds))" }
-            if let miles = status.remainingMiles { return "\(name) in \(distanceLeft(miles, segment: segment))" }
-            return "\(name) next"
-        }
-        return WatchWorkoutManager.intro(segment, status: status)
     }
 
     private static func clock(_ seconds: Double) -> String {

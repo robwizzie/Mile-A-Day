@@ -119,287 +119,778 @@ struct PlanRunModeOption: View {
     }
 }
 
-// MARK: - Live: the plan card
+// MARK: - Live: the plan run screen
 
-/// The tracking screen's plan card (mockup screens 8–9): segment, countdown,
-/// progress, rep dots, pace vs target, belt speed on a treadmill, heart rate
-/// (or "No heart rate" and how it should feel), what's next. Renders nothing
-/// unless a plan run is live.
-struct PlanRunLiveCard: View {
+/// While a plan run is live this replaces the tracker's middle (mockup
+/// /m/mad-run-plan-live-focus). Two pages, changed only by SWIPE, never a
+/// small button mid-run: page 1 is read at a glance while the phone bounces
+/// in a hand (what's left of this block, then each TARGET beside what you're
+/// doing at the same size, then what's next; in the last 10 s of a block the
+/// next block takes the middle), page 2 is what you'd read standing still.
+/// Renders nothing unless a plan run is live.
+struct PlanRunLivePager: View {
+    /// The run's distance (miles) and clock, from the tracker.
+    let miles: Double
+    let time: String
+    let paused: Bool
+
+    private let coach = PlanRunCoachV2.shared
+    @State private var page = 0
+
+    var body: some View {
+        if coach.status != nil {
+            VStack(spacing: 8) {
+                TabView(selection: $page) {
+                    PlanRunGlancePage(miles: miles, time: time, paused: paused)
+                        .tag(0)
+                    PlanRunDetailsPage(miles: miles, time: time)
+                        .tag(1)
+                }
+                .tabViewStyle(.page(indexDisplayMode: .never))
+                pageDots
+            }
+        }
+    }
+
+    private var pageDots: some View {
+        HStack(spacing: 6) {
+            ForEach(0..<2, id: \.self) { index in
+                Capsule()
+                    .fill(index == page ? Color.white : Color.white.opacity(0.35))
+                    .frame(width: index == page ? 20 : 8, height: 8)
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: page)
+        .accessibilityElement()
+        .accessibilityLabel(page == 0 ? Text("Run, page 1 of 2") : Text("Details, page 2 of 2"))
+        .accessibilityHint(Text("Swipe left or right to change page"))
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: page = 1
+            case .decrement: page = 0
+            @unknown default: break
+            }
+        }
+    }
+}
+
+// MARK: Rows
+
+/// One measure on the glance page: the target and what you're doing, side
+/// by side at the same size, so the number to hold is as readable as your
+/// own while running.
+struct PlanRunTargetRow: Identifiable {
+    enum Tone { case good, close, off, neutral }
+
+    let id: String
+    /// "PACE TARGET", "BELT SPEED TARGET", "HR TARGET · BPM".
+    let title: String
+    let target: String
+    let targetUnit: String
+    let you: String
+    let youUnit: String
+    /// "On pace", "21s slow", "Speed up", "In zone".
+    let call: String
+    let tone: Tone
+
+    /// A range ("155–172") gets more of the row and drops its unit (the
+    /// title carries it), so it can stay big.
+    var isWide: Bool { target.count > 5 }
+
+    var fill: Color {
+        switch tone {
+        case .good: return PlanRunPalette.green
+        case .close: return PlanRunPalette.gold
+        case .off: return PlanRunPalette.orange
+        case .neutral: return Color.white.opacity(0.18)
+        }
+    }
+
+    var spoken: String {
+        String(localized: "\(title.capitalized) \(target) \(targetUnit). You \(you) \(youUnit), \(call).")
+    }
+}
+
+/// Everything the live plan pages show, read off the coach for one status.
+/// Values only: the views decide the sizes.
+struct PlanRunLiveRead {
+    let coach: PlanRunCoachV2
+    let status: PlanRunStatus
+
+    var segment: PlanRunSegment { status.segment }
+    var tint: Color { PlanRunPalette.tint(segment, finished: status.finished) }
+
+    // MARK: Timing
+
+    /// Seconds until this block ends; distance blocks are timed at the
+    /// current pace (else the block's target pace). nil = open-ended.
+    var secondsToChange: Double? {
+        if let seconds = status.remainingSeconds { return seconds }
+        if let miles = status.remainingMiles, let pace = coach.pace ?? segment.quotedPace { return miles * pace }
+        return nil
+    }
+
+    /// The next block, in the last 10 s of this one: from the coach's lead
+    /// (it fires at 10 s and holds until the change) or, for a block too
+    /// short for a lead, straight from the time left.
+    var upNext: (segment: PlanRunSegment, seconds: Int)? {
+        guard !status.finished, let next = status.next, let left = secondsToChange else { return nil }
+        guard coach.countingDownTo != nil || left <= 10 else { return nil }
+        return (next, max(0, min(10, Int(left.rounded(.up)))))
+    }
+
+    // MARK: Words
+
+    /// "INTERVAL 3 OF 5 · 400M", "RECOVER · JOG · 400M", "EASY RUN · 4 MI".
+    var headerText: String {
+        if status.finished { return String(localized: "PLAN DONE") }
+        if coach.walkResumeUnder != nil { return String(localized: "WALK BREAK") }
+        let length = PlanRunLines.short(segment).uppercased()
+        let suffix = length.isEmpty ? "" : " · \(length)"
+        switch segment.kind {
+        case "warmup": return String(localized: "WARM UP\(suffix)")
+        case "recover": return String(localized: "RECOVER · JOG\(suffix)")
+        case "cooldown": return String(localized: "COOL DOWN\(suffix)")
+        case "walk": return String(localized: "WALK\(suffix)")
+        case "work":
+            if status.workCount > 1, let n = status.workNumber {
+                return String(localized: "INTERVAL \(n) OF \(status.workCount)\(suffix)")
+            }
+            return String(localized: "MAIN SET\(suffix)")
+        default:
+            return segment.quotedPace == nil || coach.day?.isEasyDay == true
+                ? String(localized: "EASY RUN\(suffix)") : String(localized: "STEADY\(suffix)")
+        }
+    }
+
+    /// The glance page's huge number: time left, distance left, or time so far.
+    var bigNumber: (value: String, caption: String) {
+        if status.finished { return ("Done", String(localized: "nice work")) }
+        if let seconds = status.remainingSeconds {
+            return (PlanRunFormat.clock(seconds), segment.isWork ? String(localized: "left in this rep") : String(localized: "left"))
+        }
+        if let miles = status.remainingMiles {
+            if (segment.distanceMiles ?? 0) < 0.95 {
+                let meters = Int((miles * 1609.344 / 10).rounded()) * 10
+                return ("\(meters)", String(localized: "m left"))
+            }
+            let total = segment.distanceMiles ?? 0
+            return (max(0, total - miles).distanceText, String(localized: "of \(total.distanceFormatted)"))
+        }
+        return (PlanRunFormat.clock(status.segmentSeconds), String(localized: "so far"))
+    }
+
+    /// "Interval 3", "Jog", "Cool down".
+    func name(of next: PlanRunSegment) -> String {
+        switch next.kind {
+        case "work":
+            return status.workCount > 1 ? String(localized: "Interval \(status.upcomingWorkNumber)") : String(localized: "Main set")
+        case "recover": return String(localized: "Jog")
+        case "warmup": return String(localized: "Warm up")
+        case "cooldown": return String(localized: "Cool down")
+        case "walk": return String(localized: "Walk")
+        default: return next.quotedPace == nil ? String(localized: "Easy") : String(localized: "Steady")
+        }
+    }
+
+    /// The number a block asks you to hold: belt speed on a treadmill, else
+    /// pace, else its heart-rate ceiling, else just the effort.
+    enum TargetKind { case belt, pace, heartRate, effort }
+
+    func target(of block: PlanRunSegment) -> (kind: TargetKind, label: String, value: String, unit: String) {
+        if coach.onTreadmill, let mph = PlanRunLines.speed(of: block) {
+            return (.belt, String(localized: "BELT TO"), PlanRunLines.speedNumber(mph), PlanRunLines.speedUnit)
+        }
+        if let pace = block.quotedPace {
+            return (.pace, String(localized: "PACE"), PlanRunLines.paceClock(pace), DistanceUnits.current.paceSuffix)
+        }
+        if let high = block.hrHigh {
+            return (.heartRate, String(localized: "HEART RATE UNDER"), "\(Int(high))", "bpm")
+        }
+        return (.effort, String(localized: "EFFORT"), block.isWalk ? String(localized: "Walk") : String(localized: "Easy"), "")
+    }
+
+    /// The NEXT strip: "Jog · 400m" and "10:30 /mi" / "belt 5.7 mph".
+    var nextSummary: (title: String, target: String) {
+        guard let next = status.next else {
+            return status.finished ? (String(localized: "Keep going or end"), "")
+                                   : (String(localized: "Finish"), String(localized: "last block"))
+        }
+        let length = PlanRunLines.short(next)
+        let name = name(of: next)
+        let goal = target(of: next)
+        let goalText: String
+        switch goal.kind {
+        case .belt: goalText = String(localized: "belt \(goal.value) \(goal.unit)")
+        case .effort: goalText = goal.value.lowercased()
+        case .heartRate: goalText = String(localized: "HR under \(goal.value)")
+        case .pace: goalText = "\(goal.value) \(goal.unit)"
+        }
+        return (length.isEmpty ? name : "\(name) · \(length)", goalText)
+    }
+
+    // MARK: Rows
+
+    private var shownBpm: Double? { coach.latestHeartRate ?? coach.heartRate }
+    var heartRateMissing: Bool { !status.finished && shownBpm == nil }
+
+    /// Effort (belt or pace) and heart rate; heart rate first when the block
+    /// is scored on it or the coach called a walk break.
+    var rows: [PlanRunTargetRow] {
+        guard !status.finished else { return [] }
+        let effort = coach.onTreadmill ? beltRow : paceRow
+        guard let heart = heartRow else { return [effort] }
+        return segment.scoreBy == "hr" || coach.walkResumeUnder != nil ? [heart, effort] : [effort, heart]
+    }
+
+    /// The coach's moved target after a heart-rate call, s/mi.
+    private var moved: Double? { coach.adjustedPace.flatMap { $0 > 0 ? $0 : nil } }
+
+    private func movedTitle(_ what: String, plan: Double?) -> String? {
+        guard let moved, let plan else { return nil }
+        return moved > plan ? String(localized: "\(what) · EASED FOR HR") : String(localized: "\(what) · RAISED FOR HR")
+    }
+
+    private var paceRow: PlanRunTargetRow {
+        let unit = DistanceUnits.current.paceSuffix
+        let you = coach.pace.map(PlanRunLines.paceClock) ?? "--:--"
+        guard let target = moved ?? segment.quotedPace else {
+            return PlanRunTargetRow(id: "pace", title: String(localized: "PACE"), target: String(localized: "Easy"), targetUnit: "",
+                                    you: you, youUnit: unit,
+                                    call: segment.isRecover ? String(localized: "Recovering") : String(localized: "Easy effort"),
+                                    tone: .neutral)
+        }
+        let title = movedTitle(String(localized: "PACE"), plan: segment.quotedPace) ?? String(localized: "PACE TARGET")
+        let band = moved.map { ($0 - 10)...($0 + 10) } ?? segment.paceBand
+        let call: (String, PlanRunTargetRow.Tone)
+        let short: (Double) -> String = { "\(max(1, Int($0.pacePerDisplayUnit.rounded())))s" }
+        if let pace = coach.pace, let band {
+            if pace < band.lowerBound {
+                call = (String(localized: "\(short(band.lowerBound - pace)) fast"), .close)
+            } else if pace > band.upperBound {
+                // Scored on heart rate: easing off to stay in the zone is right.
+                if segment.scoreBy == "hr", coach.heartRate != nil {
+                    call = (String(localized: "HR leads"), .neutral)
+                } else {
+                    call = (String(localized: "\(short(pace - band.upperBound)) slow"), .off)
+                }
+            } else {
+                call = (String(localized: "On pace"), .good)
+            }
+        } else {
+            call = (String(localized: "Finding pace"), .neutral)
+        }
+        return PlanRunTargetRow(id: "pace", title: title, target: PlanRunLines.paceClock(target), targetUnit: unit,
+                                you: you, youUnit: unit, call: call.0, tone: call.1)
+    }
+
+    private var beltRow: PlanRunTargetRow {
+        let unit = PlanRunLines.speedUnit
+        let movedMph = moved.map { (3600 / $0 * 10).rounded() / 10 }
+        let you = coach.beltMph.map(PlanRunLines.speedNumber) ?? "--"
+        guard let target = movedMph ?? PlanRunLines.speed(of: segment) else {
+            return PlanRunTargetRow(id: "belt", title: String(localized: "BELT SPEED"), target: String(localized: "Easy"), targetUnit: "",
+                                    you: you, youUnit: unit, call: String(localized: "Your choice"), tone: .neutral)
+        }
+        let title = movedTitle(String(localized: "BELT"), plan: segment.quotedPace) ?? String(localized: "BELT SPEED TARGET")
+        let call: (String, PlanRunTargetRow.Tone)
+        if let belt = coach.beltMph {
+            let diff = belt - target
+            if abs(diff) < 0.15 {
+                call = (String(localized: "On target"), .good)
+            } else if diff < 0 {
+                call = (String(localized: "Speed up"), .off)
+            } else {
+                call = (String(localized: "Slow down"), segment.isWork ? .close : .off)
+            }
+        } else {
+            call = (String(localized: "Reading belt"), .neutral)
+        }
+        return PlanRunTargetRow(id: "belt", title: title, target: PlanRunLines.speedNumber(target), targetUnit: unit,
+                                you: you, youUnit: unit, call: call.0, tone: call.1)
+    }
+
+    private var heartRow: PlanRunTargetRow? {
+        guard let bpm = shownBpm else { return nil }
+        let you = "\(Int(bpm.rounded()))"
+        if let resume = coach.walkResumeUnder {
+            let ready = bpm <= Double(resume)
+            return PlanRunTargetRow(id: "hr", title: String(localized: "RUN AGAIN UNDER"), target: "\(resume)", targetUnit: "bpm",
+                                    you: you, youUnit: "bpm",
+                                    call: ready ? String(localized: "Run again") : String(localized: "Keep walking"),
+                                    tone: ready ? .good : .neutral)
+        }
+        let floor = segment.hrLow
+        let ceiling = segment.hrHigh
+        let title: String
+        let target: String
+        if let floor, let ceiling, ceiling > floor {
+            title = String(localized: "HR TARGET · BPM")
+            target = "\(Int(floor))–\(Int(ceiling))"
+        } else if let ceiling {
+            title = String(localized: "HR · STAY UNDER")
+            target = "\(Int(ceiling))"
+        } else {
+            return PlanRunTargetRow(id: "hr", title: String(localized: "HEART RATE"), target: String(localized: "Any"), targetUnit: "",
+                                    you: you, youUnit: "bpm", call: String(localized: "No target"), tone: .neutral)
+        }
+        let call: (String, PlanRunTargetRow.Tone)
+        if let ceiling, bpm > ceiling + 2 {
+            call = (String(localized: "Ease off"), .off)
+        } else if let ceiling, bpm >= ceiling - 5 {
+            call = (String(localized: "Near the top"), .close)
+        } else if let floor, bpm < floor - 3 {
+            call = (String(localized: "Below zone"), .close)
+        } else {
+            call = (floor != nil ? String(localized: "In zone") : String(localized: "Under"), .good)
+        }
+        return PlanRunTargetRow(id: "hr", title: title, target: target, targetUnit: "bpm",
+                                you: you, youUnit: "bpm", call: call.0, tone: call.1)
+    }
+
+    /// Why there's no bpm: the Watch link's state (`WatchWorkoutLink`).
+    var noHeartRateNote: String {
+        switch WatchWorkoutLink.shared.state {
+        case .starting: return String(localized: "Connecting to your Watch.")
+        case .connected: return String(localized: "Waiting for your Watch.")
+        case .off, .unavailable: return String(localized: "No Watch heart rate. Cues use pace and feel.")
+        }
+    }
+}
+
+// MARK: Page 1: glance
+
+/// Read mid-stride: block + totals, the huge number, TARGET | YOU rows, NEXT.
+/// In the last 10 s the next block takes the middle (`PlanRunUpNextPanel`).
+/// Live numbers are fixed sizes derived from the page (like the tracker's
+/// own distance and time), so Dynamic Type grows the labels only.
+struct PlanRunGlancePage: View {
+    let miles: Double
+    let time: String
+    let paused: Bool
+
+    private let coach = PlanRunCoachV2.shared
+
+    var body: some View {
+        if let status = coach.status {
+            let read = PlanRunLiveRead(coach: coach, status: status)
+            GeometryReader { geo in
+                let width = max(0, geo.size.width - 40)
+                // 48 pt at 320, ~54 at 375, ~64 at 440; capped by short pages.
+                let number = max(34, min(width * 0.16, geo.size.height * 0.11))
+                VStack(alignment: .leading, spacing: 8) {
+                    header(read)
+                    if let soon = read.upNext {
+                        PlanRunUpNextPanel(read: read, next: soon.segment, seconds: soon.seconds)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .transition(.opacity)
+                        if let row = read.rows.first { nowLine(row) }
+                    } else {
+                        hero(read)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .transition(.opacity)
+                        if !coach.lineWasSpoken, let line = coach.line { unspoken(line) }
+                        ForEach(read.rows) { row in
+                            PlanRunTargetRowView(row: row, width: width, number: number)
+                        }
+                        if read.heartRateMissing {
+                            Label(read.noHeartRateNote, systemImage: "heart.slash")
+                                .madFont(size: 12, weight: .bold, design: .rounded, maxScale: 1.3)
+                                .foregroundColor(.white.opacity(0.65))
+                                .lineLimit(2)
+                                .frame(maxWidth: .infinity)
+                        }
+                        nextStrip(read)
+                    }
+                }
+                .animation(.easeInOut(duration: 0.25), value: read.upNext != nil)
+                .padding(.horizontal, 20)
+                .padding(.bottom, 2)
+            }
+        }
+    }
+
+    // MARK: Header
+
+    private func header(_ read: PlanRunLiveRead) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(read.headerText)
+                    .madFont(size: 17, weight: .black, design: .rounded, maxScale: 1.2)
+                    .tracking(0.5)
+                    .foregroundColor(read.tint)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                Spacer(minLength: 6)
+                if paused {
+                    Text("PAUSED")
+                        .madFont(size: 12, weight: .black, design: .rounded, maxScale: 1.2)
+                        .tracking(1)
+                        .foregroundColor(.black)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(Color.orange))
+                        .fixedSize()
+                } else {
+                    Text(verbatim: "\(miles.distanceFormatted) · \(time)")
+                        .madFont(size: 13, weight: .bold, design: .rounded, maxScale: 1.2)
+                        .monospacedDigit()
+                        .foregroundColor(.white.opacity(0.65))
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+            }
+            progress(read)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
+    private func progress(_ read: PlanRunLiveRead) -> some View {
+        let status = read.status
+        if status.workCount > 1 {
+            HStack(spacing: 4) {
+                ForEach(1...status.workCount, id: \.self) { n in
+                    Capsule()
+                        .fill(n <= status.workDone ? read.tint
+                              : (status.segment.isWork && !status.finished && n == status.workNumber)
+                              ? read.tint.opacity(0.55) : Color.white.opacity(0.2))
+                        .frame(height: 6)
+                }
+            }
+        } else {
+            Capsule()
+                .fill(Color.white.opacity(0.2))
+                .frame(height: 6)
+                .overlay(alignment: .leading) {
+                    GeometryReader { bar in
+                        Capsule()
+                            .fill(read.tint)
+                            .frame(width: bar.size.width * CGFloat(min(max(status.progress, 0), 1)))
+                    }
+                }
+                .clipShape(Capsule())
+                .animation(.linear(duration: 0.9), value: status.progress)
+        }
+    }
+
+    // MARK: Hero
+
+    private func hero(_ read: PlanRunLiveRead) -> some View {
+        let big = read.bigNumber
+        return GeometryReader { box in
+            VStack(spacing: 2) {
+                Text(big.value)
+                    .font(.system(size: max(40, min(box.size.width * 0.4, (box.size.height - 26) * 0.8)),
+                                  weight: .black, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.4)
+                Text(big.caption)
+                    .madFont(size: 17, weight: .heavy, design: .rounded, maxScale: 1.3)
+                    .foregroundColor(.white.opacity(0.75))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+            .frame(width: box.size.width, height: box.size.height)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: "\(read.headerText.capitalized), \(big.value) \(big.caption)"))
+    }
+
+    // MARK: Lines
+
+    /// Voice muted or coach mode off: the plan's line, since nothing said it.
+    private func unspoken(_ line: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "text.bubble.fill")
+                .madFont(size: 14, weight: .bold, maxScale: 1.3)
+                .foregroundColor(PlanRunPalette.gold)
+                .accessibilityHidden(true)
+            Text(line)
+                .madFont(size: 15, weight: .bold, design: .rounded, maxScale: 1.3)
+                .foregroundColor(.white.opacity(0.92))
+                .lineLimit(2)
+                .minimumScaleFactor(0.85)
+                .id(line)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func nextStrip(_ read: PlanRunLiveRead) -> some View {
+        let next = read.nextSummary
+        return HStack(spacing: 10) {
+            Text("NEXT")
+                .madFont(size: 12, weight: .black, design: .rounded, maxScale: 1.2)
+                .tracking(1)
+                .foregroundColor(.white.opacity(0.55))
+                .fixedSize()
+            Text(next.title)
+                .madFont(size: 19, weight: .black, design: .rounded, maxScale: 1.2)
+                .foregroundColor(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+            Spacer(minLength: 4)
+            Text(next.target)
+                .madFont(size: 15, weight: .heavy, design: .rounded, maxScale: 1.2)
+                .monospacedDigit()
+                .foregroundColor(.white.opacity(0.75))
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+        }
+        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity, minHeight: 48)
+        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(PlanRunPalette.panel))
+        .accessibilityElement(children: .combine)
+    }
+
+    /// Under the up-next panel: this block's first measure, one line.
+    private func nowLine(_ row: PlanRunTargetRow) -> some View {
+        HStack(spacing: 10) {
+            Text("NOW")
+                .madFont(size: 12, weight: .black, design: .rounded, maxScale: 1.2)
+                .tracking(1)
+                .foregroundColor(.white.opacity(0.6))
+                .fixedSize()
+            Spacer(minLength: 4)
+            Text(verbatim: "\(row.you) \(row.youUnit)")
+                .madFont(size: 18, weight: .black, design: .rounded, maxScale: 1.2)
+                .monospacedDigit()
+                .foregroundColor(.white)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            Text(row.call)
+                .madFont(size: 13, weight: .black, design: .rounded, maxScale: 1.2)
+                .foregroundColor(row.tone == .neutral ? .white : .black)
+                .lineLimit(1)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(Capsule().fill(row.fill))
+        }
+        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity, minHeight: 44)
+        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(PlanRunPalette.panel))
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// TARGET (white) | YOU (filled green / gold / orange), same number size.
+struct PlanRunTargetRowView: View {
+    let row: PlanRunTargetRow
+    /// The row's full width (the page's width less its margins).
+    let width: CGFloat
+    /// The live-number size for this page.
+    let number: CGFloat
+
+    var body: some View {
+        let inner = max(0, width - 12 - 8)
+        HStack(spacing: 8) {
+            half(title: row.title, value: row.target, unit: row.isWide ? "" : row.targetUnit, onFill: false)
+                .frame(width: row.isWide ? inner * 0.6 : inner / 2, alignment: .leading)
+            half(title: String(localized: "YOU · \(row.call.uppercased())"), value: row.you,
+                 unit: row.isWide ? "" : row.youUnit, onFill: row.tone != .neutral)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(row.fill))
+        }
+        .padding(6)
+        .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(PlanRunPalette.panel))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(row.spoken))
+    }
+
+    private func half(title: String, value: String, unit: String, onFill: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .madFont(size: 11, weight: .black, design: .rounded, maxScale: 1.2)
+                .tracking(0.8)
+                .foregroundColor(onFill ? .black.opacity(0.65) : .white.opacity(0.7))
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                // Live number: fixed size, like the tracker's own figures.
+                Text(value)
+                    .font(.system(size: number, weight: .black, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundColor(onFill ? .black : .white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.4)
+                if !unit.isEmpty {
+                    Text(unit)
+                        .madFont(size: 13, weight: .heavy, design: .rounded, maxScale: 1.2)
+                        .foregroundColor(onFill ? .black.opacity(0.6) : .white.opacity(0.7))
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+    }
+}
+
+/// The last 10 s of a block: the next block, in its own colour, as big as
+/// the page's main numbers, so the change never arrives as a surprise.
+struct PlanRunUpNextPanel: View {
+    let read: PlanRunLiveRead
+    let next: PlanRunSegment
+    let seconds: Int
+
+    var body: some View {
+        let tint = PlanRunPalette.tint(next, finished: false)
+        let name = read.name(of: next)
+        let length = PlanRunLines.short(next)
+        let goal = read.target(of: next)
+        GeometryReader { box in
+            let w = box.size.width
+            let h = box.size.height
+            let dial = min(64, max(44, h * 0.17))
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("NEXT IN")
+                        .madFont(size: 18, weight: .black, design: .rounded, maxScale: 1.2)
+                        .tracking(1)
+                        .foregroundColor(tint)
+                    Spacer(minLength: 8)
+                    Text(verbatim: "\(seconds)")
+                        .font(.system(size: dial * 0.52, weight: .black, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundColor(.black)
+                        .frame(width: dial, height: dial)
+                        .background(Circle().fill(seconds <= 3 ? PlanRunPalette.orange : tint))
+                        .contentTransition(.numericText())
+                }
+                Spacer(minLength: 0)
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text(name)
+                        .font(.system(size: min(w * 0.18, h * 0.17), weight: .black, design: .rounded))
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.5)
+                    if !length.isEmpty {
+                        Text(length)
+                            .madFont(size: 22, weight: .heavy, design: .rounded, maxScale: 1.2)
+                            .foregroundColor(.white.opacity(0.8))
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
+                }
+                Text(goal.label)
+                    .madFont(size: 13, weight: .black, design: .rounded, maxScale: 1.2)
+                    .tracking(1)
+                    .foregroundColor(.white.opacity(0.7))
+                    .padding(.top, 4)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(goal.value)
+                        .font(.system(size: min(w * 0.28, h * 0.27), weight: .black, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.4)
+                    if !goal.unit.isEmpty {
+                        Text(goal.unit)
+                            .madFont(size: 22, weight: .heavy, design: .rounded, maxScale: 1.2)
+                            .foregroundColor(.white.opacity(0.8))
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(18)
+            .frame(width: w, height: h, alignment: .topLeading)
+            .background(RoundedRectangle(cornerRadius: 26, style: .continuous).fill(tint.opacity(0.16)))
+            .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).strokeBorder(tint, lineWidth: 3))
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text("Next in \(seconds) seconds: \(name) \(length). \(goal.label.capitalized) \(goal.value) \(goal.unit)"))
+    }
+}
+
+// MARK: Page 2: details
+
+/// Swiped to from the glance page: totals, the step list, how it should
+/// feel, the coach's last line and the cue setting.
+struct PlanRunDetailsPage: View {
+    let miles: Double
+    let time: String
+
     private let coach = PlanRunCoachV2.shared
     @AppStorage(PlanRunCoachV2.fewerCuesKey) private var fewerCues = false
 
     var body: some View {
         if let status = coach.status {
-            VStack(alignment: .leading, spacing: 8) {
-                topRow
-                segmentPanel(status)
-                tiles(status)
-                if let day = coach.day, day.segments.count > 1 {
-                    PlanRunLiveStepList(day: day, status: status, treadmill: coach.onTreadmill)
-                }
-                if coach.heartRate == nil, !status.finished, !status.segment.isWork {
-                    feelCard(status.segment)
-                }
-                if !coach.lineWasSpoken, let line = coach.line {
-                    unspokenLine(line)
-                }
-                if coach.onTreadmill {
-                    Label("You set the belt. The app reads it and never changes it.", systemImage: "info.circle")
-                        .madFont(size: 11, weight: .medium, design: .rounded, maxScale: 1.4)
-                        .foregroundColor(.white.opacity(0.55))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .padding(.horizontal, 20)
-        }
-    }
-
-    // MARK: Top row
-
-    private var topRow: some View {
-        HStack(spacing: 8) {
-            Text(coach.day?.title.uppercased() ?? "RUN PLAN")
-                .madFont(size: 11, weight: .black, design: .rounded, maxScale: 1.3)
-                .tracking(1)
-                .foregroundColor(.white.opacity(0.75))
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-            Spacer(minLength: 6)
-            Button {
-                MADHaptics.tap()
-                fewerCues.toggle()
-                PlanRunCoachV2.setFewerCues(fewerCues)
-            } label: {
-                Label("Fewer cues", systemImage: "slider.horizontal.3")
-                    .madFont(size: 11, weight: .heavy, design: .rounded, maxScale: 1.3)
-                    .foregroundColor(fewerCues ? .black : .white.opacity(0.8))
-                    .lineLimit(1)
-                    .fixedSize()
-                    .padding(.horizontal, 10)
-                    .frame(minHeight: 30)
-                    .background(Capsule().fill(fewerCues ? PlanRunPalette.gold : Color.white.opacity(0.14)))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(fewerCues ? "Fewer cues, on" : "Fewer cues, off")
-        }
-    }
-
-    // MARK: Segment
-
-    private func segmentPanel(_ status: PlanRunStatus) -> some View {
-        let tint = PlanRunPalette.tint(status.segment, finished: status.finished)
-        let big = bigNumber(status)
-        return VStack(alignment: .leading, spacing: 6) {
-            Text(header(status))
-                .madFont(size: 11, weight: .black, design: .rounded, maxScale: 1.3)
-                .tracking(1)
-                .foregroundColor(tint)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                // Live number: fixed size, like the tracker's own time/distance.
-                Text(big.value)
-                    .font(.system(size: 46, weight: .black, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundColor(.white)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.5)
-                Spacer(minLength: 6)
-                Text(big.caption)
-                    .madFont(size: 13, weight: .heavy, design: .rounded, maxScale: 1.3)
-                    .foregroundColor(.white.opacity(0.8))
-                    .multilineTextAlignment(.trailing)
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.8)
-            }
-            if let next = coach.countingDownTo {
-                countdownChips(status, next: next)
-            }
-            if status.workCount > 1 {
-                repDots(status, tint: tint)
-            } else {
-                progressBar(status.progress, tint: tint)
-            }
-            bigTargets(status)
-            if let target = targetLine(status) {
-                Text(target)
-                    .madFont(size: 13, weight: .heavy, design: .rounded, maxScale: 1.4)
-                    .foregroundColor(.white.opacity(0.8))
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.8)
-            }
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(PlanRunPalette.panel))
-        .overlay(alignment: .leading) {
-            RoundedRectangle(cornerRadius: 2).fill(tint).frame(width: 4).padding(.vertical, 18)
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(header(status).capitalized), \(big.value) \(big.caption)\(spokenTargets(status))")
-    }
-
-    private func countdownChips(_ status: PlanRunStatus, next: PlanRunSegment) -> some View {
-        let left = secondsToChange(status)
-        let lit: Int? = left.map { Int($0.rounded(.up)) }
-        return HStack(spacing: 6) {
-            ForEach(["3", "2", "1", next.isWork ? "Go" : "Ease"], id: \.self) { label in
-                let on = (Int(label) != nil && Int(label) == lit) || (Int(label) == nil && (lit ?? 9) <= 0)
-                Text(label)
-                    .madFont(size: 12, weight: .black, design: .rounded, maxScale: 1.3)
-                    .foregroundColor(on ? .black : .white.opacity(0.65))
-                    .padding(.horizontal, 8)
-                    .frame(minWidth: 28, minHeight: 26)
-                    .background(Capsule().fill(on ? PlanRunPalette.orange : Color.white.opacity(0.12)))
-            }
-        }
-        .accessibilityHidden(true)
-    }
-
-    private func progressBar(_ progress: Double, tint: Color) -> some View {
-        Capsule()
-            .fill(Color.white.opacity(0.2))
-            .frame(height: 6)
-            .overlay(alignment: .leading) {
-                GeometryReader { geo in
-                    Capsule()
-                        .fill(tint)
-                        .frame(width: geo.size.width * CGFloat(min(max(progress, 0), 1)))
-                }
-            }
-            .clipShape(Capsule())
-            .animation(.linear(duration: 0.9), value: progress)
-    }
-
-    private func repDots(_ status: PlanRunStatus, tint: Color) -> some View {
-        HStack(spacing: 4) {
-            ForEach(1...status.workCount, id: \.self) { n in
-                Capsule()
-                    .fill(n <= status.workDone ? tint
-                          : (status.segment.isWork && !status.finished && n == status.workNumber)
-                          ? tint.opacity(0.55) : Color.white.opacity(0.2))
-                    .frame(height: 5)
-            }
-        }
-    }
-
-    // MARK: Big targets
-
-    /// What to hold, readable at a glance while bouncing: belt speed on a
-    /// treadmill (else pace or the pace band), and the heart-rate band. While
-    /// counting down they are the NEXT block's.
-    @ViewBuilder
-    private func bigTargets(_ status: PlanRunStatus) -> some View {
-        if !status.finished, let resume = coach.walkResumeUnder {
-            // A walk break the coach called: the target is the heart rate.
-            HStack(spacing: 8) {
-                bigTargetCell(title: "WALK BREAK", value: "Walk", unit: "")
-                bigTargetCell(title: "RUN AGAIN UNDER", value: "\(resume)", unit: "bpm")
-            }
-            .padding(.top, 2)
-        } else if !status.finished {
-            let segment = coach.countingDownTo ?? status.segment
-            // After a heart-rate call the coach's moved target replaces the
-            // plan's, so the screen says what the voice just said.
-            let moved = coach.countingDownTo == nil ? coach.adjustedPace : nil
-            let pace = bigTarget(segment, moved: moved)
-            let hr = bigHeartRate(segment)
-            if pace != nil || hr != nil {
-                let soon = coach.countingDownTo != nil
-                // Scored on heart rate: the heart rate is the target, first;
-                // the pace is only a guide.
-                let hrFirst = segment.scoreBy == "hr" && hr != nil
-                HStack(spacing: 8) {
-                    if hrFirst, let hr {
-                        bigTargetCell(title: soon ? "NEXT HR" : "TARGET HR", value: hr.value, unit: hr.unit)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(coach.day?.title.uppercased() ?? String(localized: "RUN PLAN"))
+                        .madFont(size: 12, weight: .black, design: .rounded, maxScale: 1.3)
+                        .tracking(1)
+                        .foregroundColor(.white.opacity(0.7))
+                        .lineLimit(2)
+                    HStack(spacing: 8) {
+                        tile(String(localized: "DISTANCE"), miles.distanceText, DistanceUnits.current.abbreviation)
+                        tile(String(localized: "TIME"), time, "")
+                        if let day = coach.day {
+                            tile(String(localized: "BLOCK"), "\(min(status.index + 1, day.segments.count))", String(localized: "of \(day.segments.count)"))
+                        }
                     }
-                    if let pace {
-                        bigTargetCell(title: hrFirst ? (soon ? "NEXT \(pace.title)" : "ABOUT") : (soon ? "NEXT \(pace.title)" : "TARGET \(pace.title)"),
-                                      value: pace.value, unit: pace.unit)
+                    if let day = coach.day, day.segments.count > 1 {
+                        PlanRunLiveStepList(day: day, status: status, treadmill: coach.onTreadmill)
                     }
-                    if !hrFirst, let hr {
-                        bigTargetCell(title: soon ? "NEXT HR" : "TARGET HR", value: hr.value, unit: hr.unit)
+                    if !status.finished {
+                        card(title: String(localized: "HOW IT SHOULD FEEL"),
+                             text: status.segment.feel ?? PlanRunLines.defaultFeel(status.segment, day: coach.day))
+                    }
+                    if let line = coach.line {
+                        card(title: String(localized: "COACH"), text: line)
+                    }
+                    Toggle(isOn: Binding(get: { fewerCues }, set: { on in
+                        MADHaptics.tap()
+                        fewerCues = on
+                        PlanRunCoachV2.setFewerCues(on)
+                    })) {
+                        Text("Fewer voice cues")
+                            .madFont(size: 15, weight: .bold, design: .rounded, maxScale: 1.4)
+                            .foregroundColor(.white)
+                    }
+                    .tint(PlanRunPalette.gold)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 48)
+                    .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(PlanRunPalette.panel))
+                    if coach.onTreadmill {
+                        Label("You set the belt. The app reads it and never changes it.", systemImage: "info.circle")
+                            .madFont(size: 12, weight: .medium, design: .rounded, maxScale: 1.4)
+                            .foregroundColor(.white.opacity(0.6))
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .padding(.top, 2)
-                if let moved, let plan = bigTarget(segment, moved: nil) {
-                    Text("\(moved > (segment.quotedPace ?? moved) ? "Eased" : "Raised") for heart rate · plan \(plan.value) \(plan.unit)")
-                        .madFont(size: 12, weight: .heavy, design: .rounded, maxScale: 1.4)
-                        .foregroundColor(PlanRunPalette.gold)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                }
+                .padding(.horizontal, 20)
+                .padding(.bottom, 12)
             }
+            .scrollIndicators(.hidden)
+            .scrollBounceBehavior(.basedOnSize)
         }
     }
 
-    /// The big targets for VoiceOver (the panel reads as one element).
-    private func spokenTargets(_ status: PlanRunStatus) -> String {
-        guard !status.finished else { return "" }
-        let segment = coach.countingDownTo ?? status.segment
-        var parts: [String] = []
-        if let pace = bigTarget(segment) { parts.append("target \(pace.title.lowercased()) \(pace.value) \(pace.unit)") }
-        if let hr = bigHeartRate(segment) { parts.append("target heart rate \(hr.value) \(hr.unit)") }
-        return parts.isEmpty ? "" : ", " + parts.joined(separator: ", ")
-    }
-
-    private struct BigTarget {
-        let title: String
-        let value: String
-        let unit: String
-    }
-
-    private func bigTarget(_ segment: PlanRunSegment, moved: Double? = nil) -> BigTarget? {
-        if let moved, moved > 0 {
-            if coach.onTreadmill {
-                return BigTarget(title: "SPEED", value: PlanRunLines.speedNumber(3600 / moved), unit: PlanRunLines.speedUnit)
-            }
-            return BigTarget(title: "PACE", value: PlanRunLines.paceClock(moved), unit: DistanceUnits.current.paceSuffix)
-        }
-        if coach.onTreadmill, let mph = PlanRunLines.speed(of: segment) {
-            return BigTarget(title: "SPEED", value: PlanRunLines.speedNumber(mph), unit: PlanRunLines.speedUnit)
-        }
-        let unit = DistanceUnits.current.paceSuffix
-        if let low = segment.paceLow, let high = segment.paceHigh, high > low {
-            return BigTarget(title: "PACE", value: "\(PlanRunLines.paceClock(low))–\(PlanRunLines.paceClock(high))", unit: unit)
-        }
-        if let pace = segment.quotedPace {
-            return BigTarget(title: "PACE", value: PlanRunLines.paceClock(pace), unit: unit)
-        }
-        return nil
-    }
-
-    private func bigHeartRate(_ segment: PlanRunSegment) -> BigTarget? {
-        if let low = segment.hrLow, let high = segment.hrHigh, high > low {
-            return BigTarget(title: "HR", value: "\(Int(low))–\(Int(high))", unit: "")
-        }
-        if let high = segment.hrHigh {
-            return BigTarget(title: "HR", value: "\(Int(high))", unit: "max")
-        }
-        return nil
-    }
-
-    private func bigTargetCell(title: String, value: String, unit: String) -> some View {
+    private func tile(_ title: String, _ value: String, _ unit: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title)
-                .madFont(size: 11, weight: .black, design: .rounded, maxScale: 1.3)
+                .madFont(size: 10, weight: .black, design: .rounded, maxScale: 1.3)
                 .tracking(1)
-                .foregroundColor(.white.opacity(0.65))
+                .foregroundColor(.white.opacity(0.55))
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
             HStack(alignment: .firstTextBaseline, spacing: 3) {
-                // Live number: fixed size, like the tracker's own figures.
                 Text(value)
-                    .font(.system(size: 40, weight: .black, design: .rounded))
+                    .font(.system(size: 24, weight: .black, design: .rounded))
                     .monospacedDigit()
                     .foregroundColor(.white)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.45)
+                    .minimumScaleFactor(0.6)
                 if !unit.isEmpty {
                     Text(unit)
-                        .madFont(size: 14, weight: .heavy, design: .rounded, maxScale: 1.3)
-                        .foregroundColor(.white.opacity(0.7))
+                        .madFont(size: 11, weight: .heavy, design: .rounded, maxScale: 1.2)
+                        .foregroundColor(.white.opacity(0.6))
                         .lineLimit(1)
                         .fixedSize()
                 }
@@ -407,152 +898,19 @@ struct PlanRunLiveCard: View {
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.black.opacity(0.25)))
+        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(PlanRunPalette.panel))
         .accessibilityElement(children: .combine)
     }
 
-    // MARK: Tiles
-
-    private func tiles(_ status: PlanRunStatus) -> some View {
-        let columns = [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
-        return LazyVGrid(columns: columns, spacing: 8) {
-            if coach.onTreadmill { beltTile(status) }
-            paceTile(status)
-            heartTile(status)
-            nextTile(status)
-        }
-    }
-
-    private func beltTile(_ status: PlanRunStatus) -> some View {
-        // The coach's moved target when a heart-rate call moved it.
-        let moved = coach.countingDownTo == nil ? coach.adjustedPace.map { (3600 / $0 * 10).rounded() / 10 } : nil
-        let target = moved ?? PlanRunLines.speed(of: coach.countingDownTo ?? status.segment)
-        let note = target.map { "Set \(PlanRunLines.speedNumber($0))" + (coach.countingDownTo != nil ? " at go" : "") }
-            ?? "From the treadmill"
-        return tile(title: "BELT SPEED",
-                    value: coach.beltMph.map(PlanRunLines.speedNumber) ?? "--",
-                    unit: PlanRunLines.speedUnit,
-                    note: note, noteColor: PlanRunPalette.green)
-    }
-
-    private func paceTile(_ status: PlanRunStatus) -> some View {
-        let unit = DistanceUnits.current.paceSuffix
-        let value = coach.pace.map(PlanRunLines.paceClock) ?? "--:--"
-        let note = paceNote(status)
-        return tile(title: "PACE", value: value, unit: unit, note: note.text, noteColor: note.color)
-    }
-
-    /// Why there's no bpm: the Watch link's state (`WatchWorkoutLink`).
-    private var noHeartRateNote: String {
-        switch WatchWorkoutLink.shared.state {
-        case .starting: return String(localized: "Connecting to your Watch.")
-        case .connected: return String(localized: "Waiting for your Watch.")
-        case .off, .unavailable: return String(localized: "Watch not connected. Cues use pace and feel.")
-        }
-    }
-
-    @ViewBuilder
-    private func heartTile(_ status: PlanRunStatus) -> some View {
-        // Shows the Watch's newest reading (same as the wrist); the coach
-        // decides on its 15 s average.
-        if let bpm = coach.latestHeartRate ?? coach.heartRate {
-            let note = heartNote(bpm, segment: status.segment)
-            tile(title: "HEART RATE", value: "\(Int(bpm.rounded()))", unit: "bpm",
-                 note: note.text, noteColor: note.color)
-        } else {
-            VStack(alignment: .leading, spacing: 3) {
-                Label("HEART RATE", systemImage: "heart.slash")
-                    .madFont(size: 10, weight: .black, design: .rounded, maxScale: 1.3)
-                    .tracking(1)
-                    .foregroundColor(.white.opacity(0.5))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                Text("No heart rate")
-                    .madFont(size: 13, weight: .black, design: .rounded, maxScale: 1.4)
-                    .foregroundColor(.white.opacity(0.85))
-                Text(noHeartRateNote)
-                    .madFont(size: 11, weight: .medium, design: .rounded, maxScale: 1.4)
-                    .foregroundColor(.white.opacity(0.55))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(12)
-            .frame(maxWidth: .infinity, minHeight: 84, alignment: .topLeading)
-            .overlay(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.22), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-            )
-            .accessibilityElement(children: .combine)
-        }
-    }
-
-    /// Where the heart rate sits against the block's zone: over / near the
-    /// top, below the floor (zone 2 has one: walking isn't zone 2), in zone.
-    private func heartNote(_ bpm: Double, segment: PlanRunSegment) -> Note {
-        let ceiling = segment.hrHigh
-        let floor = segment.hrLow
-        if let ceiling, bpm > ceiling + 2 {
-            return Note(text: "Over \(Int(ceiling)) · ease off", color: PlanRunPalette.orange)
-        }
-        if let ceiling, bpm >= ceiling - 5 {
-            return Note(text: "Near \(Int(ceiling))", color: PlanRunPalette.gold)
-        }
-        if let floor, bpm < floor - 3 {
-            return Note(text: "Below \(Int(floor)) · pick it up", color: PlanRunPalette.blue)
-        }
-        if let floor, let ceiling { return Note(text: "In zone \(Int(floor))–\(Int(ceiling))", color: PlanRunPalette.green) }
-        if let ceiling { return Note(text: "Under \(Int(ceiling))", color: PlanRunPalette.green) }
-        return Note(text: "Apple Watch", color: PlanRunPalette.green)
-    }
-
-    private func nextTile(_ status: PlanRunStatus) -> some View {
-        let next = nextText(status)
-        return tile(title: "NEXT", value: next.value, unit: next.unit, note: next.note, noteColor: .white.opacity(0.55))
-    }
-
-    private func tile(title: String, value: String, unit: String, note: String, noteColor: Color) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+    private func card(title: String, text: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
             Text(title)
                 .madFont(size: 10, weight: .black, design: .rounded, maxScale: 1.3)
                 .tracking(1)
-                .foregroundColor(.white.opacity(0.5))
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-            HStack(alignment: .firstTextBaseline, spacing: 3) {
-                Text(value)
-                    .font(.system(size: 34, weight: .black, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundColor(.white)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.5)
-                if !unit.isEmpty {
-                    Text(unit)
-                        .madFont(size: 12, weight: .heavy, design: .rounded, maxScale: 1.3)
-                        .foregroundColor(.white.opacity(0.55))
-                        .lineLimit(1)
-                        .fixedSize()
-                }
-            }
-            Text(note)
-                .madFont(size: 12, weight: .heavy, design: .rounded, maxScale: 1.4)
-                .foregroundColor(noteColor)
-                .lineLimit(2)
-                .minimumScaleFactor(0.8)
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, minHeight: 84, alignment: .topLeading)
-        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(PlanRunPalette.panel))
-        .accessibilityElement(children: .combine)
-    }
-
-    private func feelCard(_ segment: PlanRunSegment) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("HOW IT SHOULD FEEL")
-                .madFont(size: 10, weight: .black, design: .rounded, maxScale: 1.3)
-                .tracking(1)
-                .foregroundColor(.white.opacity(0.5))
-            Text(segment.feel ?? PlanRunLines.defaultFeel(segment, day: coach.day))
-                .madFont(size: 13, weight: .medium, design: .rounded)
-                .foregroundColor(.white.opacity(0.85))
+                .foregroundColor(.white.opacity(0.55))
+            Text(text)
+                .madFont(size: 14, weight: .medium, design: .rounded)
+                .foregroundColor(.white.opacity(0.88))
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(12)
@@ -560,158 +918,11 @@ struct PlanRunLiveCard: View {
         .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(PlanRunPalette.panel))
         .accessibilityElement(children: .combine)
     }
-
-    /// Voice muted or coach mode off: the tracker's echo only shows what was
-    /// SPOKEN, so the plan's line is shown here instead.
-    private func unspokenLine(_ line: String) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "text.bubble.fill")
-                .madFont(size: 13, weight: .bold, maxScale: 1.3)
-                .foregroundColor(PlanRunPalette.gold)
-                .accessibilityHidden(true)
-            Text(line)
-                .madFont(size: 13, weight: .semibold, design: .rounded)
-                .foregroundColor(.white.opacity(0.9))
-                .fixedSize(horizontal: false, vertical: true)
-                .id(line)
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.white.opacity(0.1)))
-    }
-
-    // MARK: Values
-
-    private struct Big {
-        let value: String
-        let caption: String
-    }
-
-    private func secondsToChange(_ status: PlanRunStatus) -> Double? {
-        if let seconds = status.remainingSeconds { return seconds }
-        if let miles = status.remainingMiles, let pace = coach.pace ?? status.segment.quotedPace {
-            return miles * pace
-        }
-        return nil
-    }
-
-    private func bigNumber(_ status: PlanRunStatus) -> Big {
-        if status.finished { return Big(value: "Done", caption: "nice work") }
-        if coach.countingDownTo != nil, let left = secondsToChange(status) {
-            return Big(value: PlanRunFormat.clock(left), caption: "until it starts")
-        }
-        if let seconds = status.remainingSeconds {
-            return Big(value: PlanRunFormat.clock(seconds), caption: "left")
-        }
-        if let miles = status.remainingMiles {
-            if (status.segment.distanceMiles ?? 0) < 0.95 {
-                let meters = Int((miles * 1609.344 / 10).rounded()) * 10
-                return Big(value: "\(meters)", caption: "m left")
-            }
-            let total = (status.segment.distanceMiles ?? 0)
-            let done = max(0, total - miles)
-            return Big(value: done.distanceText, caption: "of \(total.distanceFormatted)")
-        }
-        return Big(value: PlanRunFormat.clock(status.segmentSeconds), caption: "so far")
-    }
-
-    /// "INTERVAL 3 OF 5 · 400M", "RECOVER · JOG", "EASY RUN · 4 MI".
-    private func header(_ status: PlanRunStatus) -> String {
-        if status.finished { return "PLAN DONE" }
-        let segment = status.segment
-        let length = PlanRunLines.short(segment).uppercased()
-        let suffix = length.isEmpty ? "" : " · \(length)"
-        switch segment.kind {
-        case "warmup": return "WARM UP\(suffix)"
-        case "recover": return "RECOVER · JOG\(suffix)"
-        case "cooldown": return "COOL DOWN\(suffix)"
-        case "walk": return "WALK\(suffix)"
-        case "work":
-            if status.workCount > 1, let n = status.workNumber { return "INTERVAL \(n) OF \(status.workCount)\(suffix)" }
-            return "MAIN SET\(suffix)"
-        default:
-            return segment.quotedPace == nil || coach.day?.isEasyDay == true ? "EASY RUN\(suffix)" : "STEADY\(suffix)"
-        }
-    }
-
-    /// "Target 9.0 mph · 1:40 for the rep", "Range 11:30–12:15".
-    private func targetLine(_ status: PlanRunStatus) -> String? {
-        guard !status.finished else { return nil }
-        let segment = coach.countingDownTo ?? status.segment
-        // The target speed/pace and heart rate are the big numbers above
-        // (`bigTargets`); this line only adds the rep's time, or the effort
-        // when there's no number to show.
-        var parts: [String] = []
-        if segment.isWork, let mi = segment.distanceMiles, mi < 0.95, let pace = segment.quotedPace {
-            parts.append("\(PlanRunFormat.clock(mi * pace)) for the rep")
-        }
-        if parts.isEmpty, bigTarget(segment) == nil, coach.heartRate == nil, !segment.isWork {
-            return "Conversational effort"
-        }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
-    }
-
-    private struct Note {
-        let text: String
-        let color: Color
-    }
-
-    private func paceNote(_ status: PlanRunStatus) -> Note {
-        let segment = status.segment
-        guard let target = segment.quotedPace else {
-            return Note(text: segment.isRecover ? "Recovering" : "Easy effort", color: .white.opacity(0.55))
-        }
-        let goal = PlanRunLines.paceClock(target)
-        guard let call = PlanRunPaceCall.judge(pace: coach.pace, segment: segment) else {
-            return Note(text: "Target \(goal)", color: .white.opacity(0.55))
-        }
-        let short: (Double) -> String = { "\(max(1, Int($0.pacePerDisplayUnit.rounded())))s" }
-        switch call {
-        case .onTarget: return Note(text: "On pace · \(goal)", color: PlanRunPalette.green)
-        case .fast(let drift): return Note(text: "\(short(drift)) fast vs \(goal)", color: PlanRunPalette.gold)
-        case .slow(let drift):
-            // Scored on heart rate: easing off to stay in the zone is right.
-            if segment.scoreBy == "hr", coach.heartRate != nil {
-                return Note(text: "Slower is fine · HR leads", color: .white.opacity(0.6))
-            }
-            return Note(text: "\(short(drift)) slow vs \(goal)", color: PlanRunPalette.orange)
-        }
-    }
-
-    private func nextText(_ status: PlanRunStatus) -> (value: String, unit: String, note: String) {
-        guard let next = status.next else {
-            return status.finished ? ("Done", "", "Keep going or end") : ("Finish", "", "Last block")
-        }
-        let length = PlanRunLines.short(next)
-        let note: String
-        switch next.kind {
-        case "work":
-            let name = status.workCount > 1 ? "Interval \(status.upcomingWorkNumber)" : "Main set"
-            if coach.onTreadmill, let mph = PlanRunLines.speed(of: next) {
-                note = "\(name) · belt to \(PlanRunLines.speedNumber(mph))"
-            } else if let pace = next.quotedPace {
-                note = "\(name) · \(PlanRunLines.paceClock(pace)) pace"
-            } else {
-                note = name
-            }
-        case "recover":
-            if coach.onTreadmill, let mph = PlanRunLines.speed(of: next) {
-                note = "Belt back to \(PlanRunLines.speedNumber(mph))"
-            } else {
-                note = "Jog"
-            }
-        case "cooldown": note = "Cool down"
-        case "warmup": note = "Warm up"
-        case "walk": note = "Walk"
-        default: note = next.quotedPace == nil ? "Easy running" : "Steady"
-        }
-        return (length.isEmpty ? "--" : length, "", note)
-    }
 }
 
 // MARK: - Live: the step list
 
-/// Under the plan card: the day's steps. Finished steps are folded and
+/// On the plan run's Details page: the day's steps. Finished steps are folded and
 /// ticked; the current block and the two after it are spelled out one by one
 /// ("NOW 400 m at 7.5 mph", "NEXT 200 m at 5.0 mph") so the runner knows
 /// whether the fast or the slow part is coming, even inside a "Repeat 4×";

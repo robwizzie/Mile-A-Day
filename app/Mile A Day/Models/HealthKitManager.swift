@@ -4374,6 +4374,11 @@ struct WorkoutMirrorRun: Codable, Equatable {
     /// The coach's moved target after a heart-rate call (s/mi); nil = the
     /// plan's. Optional and last: an older Watch ignores it.
     var adjustedPace: Double? = nil
+    /// A paired treadmill feeds this run: the wrist shows belt speed as the
+    /// target, like the phone. Optional and last, like `adjustedPace`.
+    var onTreadmill: Bool? = nil
+    /// The belt's speed, mph, 0.1 (`PlanRunCoachV2.beltMph`).
+    var beltMph: Double? = nil
 }
 
 #if os(watchOS)

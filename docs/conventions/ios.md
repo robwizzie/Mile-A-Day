@@ -459,6 +459,16 @@ The Dashboard and Feed had been through the "say each fact once, one flat surfac
 
 David dropped the plan's per-run-type shoe suggestion ("just let the user pick"). Setup and settings no longer show "Shoes for each run", the run cards and pre-run screen show no shoe chip, and `PlanRunShoeHandoff` (which set the plan's shoe as a finished plan run's shoe) is gone, so a plan run gets its shoe like any workout: the activity default, changed on the recap picker. The server still accepts and serves `shoe_assignments` for older builds; this app sends none.
 
+#### The mid-run screen is read while running (`PlanRunLivePager`, Nov 30 2026)
+
+David runs holding the phone, so it bounces, and the old plan card stacked about ten things (title, block panel, two target cells, four tiles, steps, feel card, notes) above the tracker's distance, ring and time: it scrolled, and the numbers he needed were 34–46 pt with targets in 12–14 pt text. He called the small targets out twice ("If I am bouncing while I am running I won't be able to read the tiny numbers for what my targets should be"), treadmill first. Mockup: plan server /m/mad-run-plan-live-focus.
+
+- **Glance page.** Block + run totals, one huge number (what's left of this block), then one row per measure: TARGET (white) beside YOU (filled green on target, gold close, orange fix it), both at the page's live-number size (~48 pt at 320 wide, ~64 at 440). On a treadmill the row is belt speed. A range ("155–172") takes 60% of its row and puts "bpm" in the title so it stays big. Then the NEXT strip. It fits a 320×568 SE with no scrolling.
+- **Swipe, not tap.** Details (totals, the step list, how it should feel, the coach's last line, Fewer voice cues) is page 2 of a paging `TabView`; page dots show where you are. David asked for no button to hit mid-run. It does NOT flip back on a block change (his call).
+- **Last 10 s.** `PlanRunLiveRead.upNext` is the coach's lead (`countingDownTo`, fired at 10 s) or, for a block too short for a lead, the time left; distance blocks are timed at the current pace. The panel shows the next block's name, length and target (BELT TO 5.7 mph / PACE 10:30) as big as the main numbers, the seconds in a dial that turns orange at 3, and the current block on one small NOW line.
+- **Stays red.** David kept the tracker's red background for plan runs (black was offered for contrast in sun).
+- The tracker's own distance, ring and time step aside while the pager shows (they ride its header and Details page); the Duo buddy command center still uses the scrolling column, with the glance page at a fixed height.
+
 #### Run Plans v3 (Nov 29 2026 audit)
 
 After a six-reviewer audit (/p/mad-run-plans-audit; contract /p/mad-run-plans-v3-contract), four iOS builders worked in parallel and were merged.

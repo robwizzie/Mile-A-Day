@@ -866,6 +866,9 @@ struct WorkoutTrackingView: View {
                     phoneRouteTabs
                 }
                 HStack(spacing: 0) {
+                if showsPlanRunPager {
+                    planRunPagerContent
+                } else {
                 ScrollView {
                     VStack(spacing: metricSpacing(for: screen.size.height)) {
                         Spacer(minLength: 0)
@@ -878,36 +881,7 @@ struct WorkoutTrackingView: View {
 
                         // Buddy Walk roster sits ABOVE your own metrics: the
                         // crew is context, your distance is still the subject.
-                        if showsBuddyCommandCenter {
-                            // The crew has its own page beside the map.
-                            EmptyView()
-                        } else if effectiveBuddySessionId != nil, let session = buddyService.session {
-                            BuddyRosterStrip(
-                                session: session,
-                                currentUserId: buddyService.currentUserId,
-                                // My own tile draws from the device, not from a
-                                // round trip: I am the authority on whether I
-                                // am paused, and waiting to be told costs a
-                                // request, a response, and everything that can
-                                // go wrong with either.
-                                myPause: locationManager.isPausedForCrew
-                            )
-                            .padding(.horizontal, 20)
-                        } else if isTracking {
-                            // Not in a walk right now — offer the way IN, from
-                            // the one screen someone is actually looking at
-                            // mid-workout. Renders nothing when there's nobody
-                            // to join and nothing to rejoin, so an ordinary
-                            // solo run is untouched.
-                            BuddyMidWalkJoinStrip(answers: midWalkJoinAnswers) { sessionId in
-                                adoptedBuddySessionId = sessionId
-                                onBuddySessionAdopted?(sessionId)
-                                // The workout is already persisted without a
-                                // room; stamp it so a relaunch rejoins.
-                                InProgressWorkoutStore.setBuddySession(sessionId)
-                            }
-                            .padding(.horizontal, 20)
-                        }
+                        buddyTopStrip
 
                         // Indoor only: read a gym treadmill's own belt distance
                         // over Bluetooth. Renders nothing outdoors, or when the
@@ -916,8 +890,14 @@ struct WorkoutTrackingView: View {
                             TreadmillTrackerRow()
                         }
 
-                        // Run Plans v2 card; renders nothing unless a plan run is live.
-                        PlanRunLiveCard()
+                        // A plan run here only when the two-page plan screen
+                        // can't have the middle (Duo buddy command center):
+                        // its glance page at a fixed height.
+                        if PlanRunCoachV2.shared.isActive {
+                            PlanRunGlancePage(miles: currentDistance, time: formattedTime,
+                                              paused: locationManager.isPaused || locationManager.isAutoPaused)
+                                .frame(height: 480)
+                        }
 
                         distanceDisplay
 
@@ -947,6 +927,7 @@ struct WorkoutTrackingView: View {
                 .opacity(showingPhoneRoute ? 0 : 1)
                 .accessibilityHidden(showingPhoneRoute)
                 .overlay { phoneRoutePage }
+                }
 
                 if showsBuddyCommandCenter, let session = buddyService.session {
                     DuoBuddyPanel(session: session) {
@@ -1441,6 +1422,65 @@ struct WorkoutTrackingView: View {
     private func openAppSettings() {
         guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
         UIApplication.shared.open(url)
+    }
+
+    /// The crew above your own numbers in a buddy walk, or the way into one
+    /// mid-workout. Nothing on the Duo command center (the crew has its own
+    /// page) or when there's nobody to join.
+    @ViewBuilder
+    private var buddyTopStrip: some View {
+        if showsBuddyCommandCenter {
+            // The crew has its own page beside the map.
+            EmptyView()
+        } else if effectiveBuddySessionId != nil, let session = buddyService.session {
+            BuddyRosterStrip(
+                session: session,
+                currentUserId: buddyService.currentUserId,
+                // My own tile draws from the device, not from a
+                // round trip: I am the authority on whether I
+                // am paused, and waiting to be told costs a
+                // request, a response, and everything that can
+                // go wrong with either.
+                myPause: locationManager.isPausedForCrew
+            )
+            .padding(.horizontal, 20)
+        } else if isTracking {
+            // Not in a walk right now — offer the way IN, from
+            // the one screen someone is actually looking at
+            // mid-workout. Renders nothing when there's nobody
+            // to join and nothing to rejoin, so an ordinary
+            // solo run is untouched.
+            BuddyMidWalkJoinStrip(answers: midWalkJoinAnswers) { sessionId in
+                adoptedBuddySessionId = sessionId
+                onBuddySessionAdopted?(sessionId)
+                // The workout is already persisted without a
+                // room; stamp it so a relaunch rejoins.
+                InProgressWorkoutStore.setBuddySession(sessionId)
+            }
+            .padding(.horizontal, 20)
+        }
+    }
+
+    /// A live plan run takes the middle with its two-page screen
+    /// (`PlanRunLivePager`): it carries distance and time itself, so the
+    /// tracker's own distance, ring and time step aside. Not under the route
+    /// page, nor on the Duo command center.
+    private var showsPlanRunPager: Bool {
+        PlanRunCoachV2.shared.isActive && !showingPhoneRoute && !showsBuddyCommandCenter
+    }
+
+    private var planRunPagerContent: some View {
+        VStack(spacing: 8) {
+            trackingHealthBanner
+            buddyTopStrip
+            if isTracking, !isStopping, locationManager.acceptsTreadmill {
+                TreadmillTrackerRow()
+            }
+            PlanRunLivePager(miles: currentDistance, time: formattedTime,
+                             paused: locationManager.isPaused || locationManager.isAutoPaused)
+        }
+        .padding(.top, 4)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     /// iPhone Duo's inner display, mid-buddy-walk, outdoors: your route and

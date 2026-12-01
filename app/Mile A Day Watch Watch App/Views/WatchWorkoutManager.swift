@@ -52,6 +52,10 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
     @Published var planCueAt: Date = .distantPast
     /// The lead ("in 10 seconds") was given; the change hasn't happened yet.
     @Published var planCountingDown: Bool = false
+    /// The phone's run is on a paired treadmill: targets read as belt speed.
+    @Published var planOnTreadmill = false
+    /// The belt's speed (mph) the phone reads; nil off a treadmill.
+    @Published var planBeltMph: Double?
     private var planEngine: PlanRunCoachEngine?
 
     /// A run the iPhone records (`startCompanion`, from
@@ -127,6 +131,8 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         planHeartRate = nil
         planCue = nil
         planCountingDown = false
+        planOnTreadmill = false
+        planBeltMph = nil
         planStatus = engine.tracker.status(miles: 0, clock: 0)
     }
 
@@ -522,6 +528,9 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             if planStatus != run.status { planStatus = run.status }
             if planPace != run.pace { planPace = run.pace }
             if planAdjustedPace != run.adjustedPace { planAdjustedPace = run.adjustedPace }
+            let onTreadmill = run.onTreadmill ?? false
+            if planOnTreadmill != onTreadmill { planOnTreadmill = onTreadmill }
+            if planBeltMph != run.beltMph { planBeltMph = run.beltMph }
             // Taps for what's happening now; a batch delivered late (this app
             // was suspended) only updates the screen.
             if let status = run.status, Date().timeIntervalSince(run.at) < 10 {
