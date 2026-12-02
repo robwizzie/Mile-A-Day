@@ -1531,6 +1531,32 @@ function secondarySession(sec: Goal, primaryMi: number, V: number, difficulty: D
  * Generate plan days for [from, to]. `history` = actual runs before `today`
  * (spike guard reference). Pure and deterministic.
  */
+/** A hard effort old enough that its pace is a guess (rule 17: efforts from the last 6–8 weeks). */
+const TEST_STALE_DAYS = 56;
+/**
+ * Whether a new plan's first weeks need a time trial, and which (Dec 2 2026,
+ * David: "include time trials if necessary to fill gaps in the plan"). The
+ * phone's `calibration_needed` (thin history) wins. Otherwise the server
+ * checks the evidence its paces and estimates use, the hard 5K+ efforts
+ * (`all_out !== false`): none at all, the freshest one older than 8 weeks, or
+ * two that disagree by more than 3 VDOT points once aged. A 5K for an
+ * intermediate or experienced runner, else a mile + talk test.
+ */
+export function testNeededFor(p: FitnessProfile | null): { kind: NonNullable<FitnessProfile["calibration_kind"]>; reason: string } | null {
+  if (!p) return null;
+  const level = p.experience ?? null;
+  const fallbackKind = level === "intermediate" || level === "experienced" ? "5k" : "mile_tt_talk_test";
+  if (p.calibration_needed) return { kind: p.calibration_kind ?? fallbackKind, reason: "thin_history" };
+  const hard = (p.best_efforts ?? []).filter((e) => (effortMi(e) ?? 0) > SPEED_EFFORT_MAX_MI && e.all_out !== false);
+  if (!hard.length) return (p.lifetime_runs ?? 0) > 0 ? { kind: fallbackKind, reason: "no_hard_effort" } : null;
+  const asOf = p.as_of ?? null;
+  const ages = hard.map((e) => (asOf && e.date ? dayDiff(e.date, asOf) : 0));
+  if (Math.min(...ages) > TEST_STALE_DAYS) return { kind: fallbackKind, reason: "stale" };
+  const vs = hard.map((e) => decayedVdot(e, asOf)).filter((x): x is number => x != null);
+  if (vs.length >= 2 && Math.max(...vs) - Math.min(...vs) > 3) return { kind: fallbackKind, reason: "conflicting" };
+  return null;
+}
+
 /** An easy day's share of the week's long run: titled medium-long from 60%, never above 75%. */
 export const MEDIUM_LONG_MIN = 0.6;
 export const MEDIUM_LONG_MAX = 0.75;
@@ -1728,11 +1754,20 @@ function generateWeek(
     };
   }
   if (longIdx >= 0) specs[longIdx] = { kind: "long", distance_mi: long };
-  // Calibration (rule 18) in the first week when history is thin.
-  if (wk.index === 0 && g.profile?.calibration_needed) {
-    const first = runSlots.find((i) => addDays(wk.monday, i) >= s.start_date);
-    if (first != null) {
-      const ck = g.profile.calibration_kind ?? "mile_tt_talk_test";
+  // Calibration (rule 18): a time trial in week 1 when what the plan knows
+  // has a gap (`testNeededFor`), on the week's first hard day (a hard day
+  // swapped for a test keeps the week's load and the no-back-to-back rule);
+  // week 2 when the plan starts after week 1's hard days. Without hard days
+  // (a new runner), the first run day, as before.
+  const test = wk.index <= 1 ? testNeededFor(g.profile) : null;
+  const hardFrom = (monday: string) => lay.slots.findIndex((x, i) => isHard(x.kind) && addDays(monday, i) >= s.start_date);
+  const testSlot = !test ? -1
+    : wk.index === 0 ? (hardFrom(wk.monday) >= 0 ? hardFrom(wk.monday) : lay.slots.some((x) => isHard(x.kind)) ? -1 : runSlots.find((i) => addDays(wk.monday, i) >= s.start_date) ?? -1)
+    : hardFrom(addDays(wk.monday, -7)) < 0 && lay.slots.some((x) => isHard(x.kind)) ? hardFrom(wk.monday) : -1;
+  if (test && testSlot >= 0) {
+    const first = testSlot;
+    {
+      const ck = test.kind;
       specs[first] =
         ck === "lthr_30min"
           ? { kind: "calibration", rep_s: 1800, note: "30-minute test: run 30 minutes as hard as you can hold evenly." }

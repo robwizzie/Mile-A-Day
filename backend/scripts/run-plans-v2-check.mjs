@@ -497,6 +497,19 @@ check("…'half ≈ ~2:00 now, from …' (never a converted 5K) and the projecte
   check("no easy day above 75% of its week's long run (strides' walk-backs aside)", longs.length > 0 && longs.every(Boolean), true);
   check("medium-long titles only on easy days ≥ 60% of the long run", mls.every(Boolean), true);
 }
+{
+  // Dec 2 2026: a time trial fills gaps in what the plan knows.
+  const fresh = { distance: "5k", seconds: 1560, date: "2026-11-01", all_out: true };
+  const base = { ...PROFILE, experience: "intermediate", lifetime_runs: 200, as_of: "2026-12-01" };
+  check("a fresh hard 5K → no test", E.testNeededFor(E.normalizeProfile({ ...base, best_efforts: [fresh] })), null);
+  check("the freshest hard effort is 8+ weeks old → a 5K test", E.testNeededFor(E.normalizeProfile({ ...base, best_efforts: [{ ...fresh, date: "2026-08-30" }] }))?.reason, "stale");
+  check("hard efforts that disagree by > 3 VDOT → a test", E.testNeededFor(E.normalizeProfile({ ...base, best_efforts: [fresh, { distance: "10k", seconds: 4105, date: "2026-11-05", all_out: true }] }))?.reason, "conflicting");
+  check("a non-all-out effort is no evidence → a test", E.testNeededFor(E.normalizeProfile({ ...base, best_efforts: [{ ...fresh, all_out: false }] }))?.reason, "no_hard_effort");
+  const tp = E.normalizeProfile({ ...base, weekly_miles_4w: 12, longest_run_30d_mi: 5, best_efforts: [{ ...fresh, date: "2026-08-30" }] });
+  const td = E.generateDays({ settings: settings({ runs_per_week: 6, difficulty: 3, start_date: "2026-12-07" }), profile: tp, paces, hr }, "2026-12-07", "2026-12-20", [{ local_date: "2026-11-28", distance_mi: 5 }]);
+  const tt = td.filter((x) => x.day.kind === "calibration");
+  check("…placed once, on week 1's first hard day, never beside another hard day", [tt.length, td.every((x, i) => i === 0 || !(E.isHard(x.day.kind) && E.isHard(td[i - 1].day.kind)))], [1, true]);
+}
 check("…its text names the gap", /speed is already there.*longest run 8 mi.*11 mi/.test(he.text), true);
 const fe = est({ type: "distance_time", distance: "5k", distance_mi: 3.11, target_s: 1199, role: "secondary", target_date: null });
 check("…text: 'a big jump', in months", /big jump: roughly \d+–\d+ months/.test(fe.text), true);
@@ -607,7 +620,11 @@ check("≥ 2 hard days with a shorter secondary goal → one is intervals, even 
 
 console.log("\n— audit: David's first 4 weeks at difficulty 4 (approved shape 14.6 / 16.3 / 17.5 / 13 mi)");
 {
-  const prof = { ...DAVE, experience: dExp.level };
+  // The approved Nov 29 shape, before time trials (Dec 2): this block checks volume, so the
+  // test that DAVE's stale efforts now trigger is kept out (calibration is checked on its own).
+  const withTest = E.testNeededFor({ ...DAVE, experience: dExp.level });
+  check("David's Nov 29 evidence (a 10K from Aug, no recent 5K) asks for a 5K test", withTest?.kind, "5k");
+  const prof = { ...DAVE, experience: dExp.level, as_of: "2026-08-10" };
   const v = E.resolveVdot(DAVE), sp = E.speedVdots(DAVE, v.vdot), dhr = E.hrBandsFor(DAVE);
   const dp = E.zone2Paces(E.pacesFor(v.vdot, v.source, 1, sp), DAVE, dhr);
   const ds = { goals: DG, target_date: null, runs_per_week: 6, difficulty: 4, walk_mode: "flexible", fixed_walk_days: [], start_date: "2026-11-30" };
