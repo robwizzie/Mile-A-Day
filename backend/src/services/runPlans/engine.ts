@@ -430,22 +430,48 @@ export function thresholdCapVdot(p: FitnessProfile | null): number | null {
  * distance (a 10K says more about a half than a 5K does: Riegel; Vickers &
  * Vertosick 2016), never above the plan's VDOT. Falls back to `vdot`.
  */
-export function estimateVdotFor(p: FitnessProfile | null, distanceMi: number, vdot: number): number {
-  const efforts = (p?.best_efforts ?? []).filter((e) => (effortMi(e) ?? 0) > SPEED_EFFORT_MAX_MI);
-  let best: { v: number; gap: number } | null = null;
+/**
+ * Riegel's exponent when an effort is stretched to a race more than twice
+ * its length: 1.10, not the tables' ~1.06, which is too optimistic for
+ * recreational runners (research: Race prediction). A 26:00 5K would
+ * otherwise "predict" a 1:58 half for someone whose longest run is 6 miles.
+ */
+const LONG_EXTRAPOLATION_EXP = 1.1;
+
+/**
+ * The VDOT a race estimate for `distanceMi` uses, and the effort it came
+ * from: the HARD effort nearest that distance (aged by `decayedVdot`),
+ * stretched by `LONG_EXTRAPOLATION_EXP` when the race is over twice as long,
+ * never above the plan's `vdot`. An effort the phone judged not all-out
+ * (`all_out === false`) is a training run, not a race, and never counts
+ * (Dec 2 2026: David's half came from the fastest 10K inside an 8-mile run
+ * of alternating 8:41 and 11:24 miles).
+ */
+export function estimateSourceFor(p: FitnessProfile | null, distanceMi: number, vdot: number): { vdot: number; effort: BestEffort | null } {
+  const efforts = (p?.best_efforts ?? []).filter((e) => (effortMi(e) ?? 0) > SPEED_EFFORT_MAX_MI && e.all_out !== false);
+  let best: { v: number; gap: number; e: BestEffort; d: number } | null = null;
   for (const e of efforts) {
     const v = decayedVdot(e, p?.as_of);
     const d = effortMi(e);
     if (v == null || !d) continue;
     const gap = Math.abs(Math.log(d / distanceMi));
-    if (!best || gap < best.gap) best = { v, gap };
+    if (!best || gap < best.gap) best = { v, gap, e, d };
   }
-  return best ? Math.min(vdot, best.v) : vdot;
+  if (!best) return { vdot, effort: null };
+  let v = best.v;
+  if (distanceMi > best.d * 2) {
+    const t = raceTimeFor(best.v, best.d) * Math.pow(distanceMi / best.d, LONG_EXTRAPOLATION_EXP);
+    v = vdotFromRace(distanceMi, t);
+  }
+  return { vdot: Math.min(vdot, v), effort: best.e };
+}
+export function estimateVdotFor(p: FitnessProfile | null, distanceMi: number, vdot: number): number {
+  return estimateSourceFor(p, distanceMi, vdot).vdot;
 }
 
 function resolveVdotRaw(p: FitnessProfile | null): { vdot: number; source: Paces["source"] } {
   const efforts = p?.best_efforts ?? [];
-  const long = efforts.filter((e) => (effortMi(e) ?? 0) > SPEED_EFFORT_MAX_MI).map((e) => decayedVdot(e, p?.as_of)).filter((x): x is number => x != null);
+  const long = efforts.filter((e) => (effortMi(e) ?? 0) > SPEED_EFFORT_MAX_MI && e.all_out !== false).map((e) => decayedVdot(e, p?.as_of)).filter((x): x is number => x != null);
   if (long.length) return { vdot: round1(Math.max(...long)), source: "best_effort" };
   const short = efforts.filter((e) => (effortMi(e) ?? 99) <= SPEED_EFFORT_MAX_MI).map(effortVdot).filter((x): x is number => x != null);
   // Only short efforts: the phone's VDOT, but never above what a short effort
@@ -644,6 +670,8 @@ export interface DaySpec {
   test?: boolean | null;
   /** Number of strides on an easy day (default 4 when `strides`). */
   stride_reps?: number | null;
+  /** An easy day at least 60% of the week's long run (and 4+ mi): titled "Medium-long" (Dec 2 2026). */
+  medium_long?: boolean | null;
 }
 
 export interface Day {
@@ -822,6 +850,7 @@ function validSpec(spec: DaySpec): DaySpec {
     ...(spec.recovery ? { recovery: true } : {}),
     ...(spec.test ? { test: true } : {}),
     ...(spec.stride_reps != null ? { stride_reps: clamp(Math.round(Number(spec.stride_reps) || 4), 2, 10) } : {}),
+    ...(spec.medium_long ? { medium_long: true } : {}),
   };
 }
 
@@ -869,7 +898,9 @@ export function buildDay(
       const rc = recoveryCeiling(ctx.hr);
       const rf = recoveryFloor(ctx.hr);
       const recBpm = rc ? (rf ? `${rf}–${rc} bpm` : `under ${rc} bpm`) : null;
-      title = `${long ? "Long" : recovery ? "Recovery" : "Easy"} ${fmtMi(d)} mi${spec.strides ? " + strides" : ""}`;
+      const mediumLong = !long && !recovery && Boolean(spec.medium_long);
+      title = `${long ? "Long" : recovery ? "Recovery" : mediumLong ? "Medium-long" : "Easy"} ${fmtMi(d)} mi${spec.strides ? " + strides" : ""}`;
+      if (mediumLong) note ??= "Medium-long run: easy, zone 2. Your second-longest run of the week builds endurance without a long run's fatigue.";
       subtitle = recovery
         ? `Gentle${recBpm ? `, ${recBpm}` : `, slower than ${formatPace(band[1] * f)}/mi`}`
         : `At ${formatPace(band[0] * f)}–${formatPace(band[1] * f)}/mi${ctx.hr.easy_ceiling ? (ctx.hr.easy_floor ? `, ${ctx.hr.easy_floor}–${ctx.hr.easy_ceiling} bpm` : `, under ${ctx.hr.easy_ceiling} bpm`) : ""}`;
@@ -1500,6 +1531,57 @@ function secondarySession(sec: Goal, primaryMi: number, V: number, difficulty: D
  * Generate plan days for [from, to]. `history` = actual runs before `today`
  * (spike guard reference). Pure and deterministic.
  */
+/** An easy day's share of the week's long run: titled medium-long from 60%, never above 75%. */
+export const MEDIUM_LONG_MIN = 0.6;
+export const MEDIUM_LONG_MAX = 0.75;
+/** Any other easy day: at most half the long run. */
+export const EASY_MAX = 0.5;
+
+/**
+ * The week's long run before the spike guard: its share of V, never below
+ * 70% of the longest run of the last 30 days, capped by time
+ * (`longRunCapS`) and by 40% of the week; a cutback week's is ≤ 33%.
+ * ONE formula for the generator and the goal estimate's date
+ * (`planLongRunWeeks`), so the estimate can't promise a long run the plan
+ * never schedules.
+ */
+export function longRunMiFor(g: GenContext, focus: GoalDistance | "calories", V: number, cutback: boolean): number {
+  const s = g.settings;
+  const longCapMi = longRunCapS(focus, s.difficulty) / easyMid(g.paces);
+  const longShare = (focus === "mile" || focus === "5k" ? 0.25 : 0.3) * VOLUME_KNOBS[s.difficulty].long;
+  const recentLongest = g.profile?.longest_run_30d_mi ?? 0;
+  const target = s.long_target_mi != null ? s.long_target_mi : Math.max(V * longShare, recentLongest * 0.7);
+  let long = Math.max(2, round025(Math.min(target, longCapMi, Math.max(2, V * 0.4))));
+  if (cutback) long = Math.max(2, round025(Math.min(long, V * 0.33)));
+  return long;
+}
+
+/**
+ * Whole weeks from `today` until the plan's own long run first reaches
+ * `needMi` (null if not within a year). Walks the same weeks and long-run
+ * formula the generator uses, with the 10% single-run spike guard against
+ * the previous 4 weeks' long runs. The goal estimate's distance date comes
+ * from this (Dec 2 2026: it said Feb 10 for an 11 mi long run the plan only
+ * scheduled for Mar 13).
+ */
+export function planLongRunWeeks(g: GenContext, today: string, needMi: number): number | null {
+  const s = g.settings;
+  const focus = focusOf(s.goals);
+  const weeks = planWeeks(s, g.profile, g.paces, 52);
+  const w0 = Math.max(0, Math.floor(dayDiff(weekStart(s.start_date), weekStart(today)) / 7));
+  const longs: number[] = [];
+  for (let i = 0; i < weeks.length; i++) {
+    const wk = weeks[i];
+    if (!wk.long) { longs.push(0); continue; }
+    const recent = [...longs.slice(-4), ...(i < 4 ? [g.profile?.longest_run_30d_mi ?? 0] : [])];
+    const limit = Math.max(MIN_RUN_MI, ...recent) * SPIKE_FACTOR;
+    const long = Math.min(longRunMiFor(g, focus, wk.volume_mi, wk.cutback), Math.floor(limit * 4) / 4);
+    longs.push(long);
+    if (i >= w0 && long >= needMi - 0.05) return i - w0;
+  }
+  return null;
+}
+
 export function generateDays(
   g: GenContext,
   from: string,
@@ -1577,15 +1659,11 @@ function generateWeek(
   // does; Frandsen 2025: risk tracks single-run spikes vs the 30-day
   // longest), capped by time (`longRunCapS`) and by 40% of the week.
   // The flex day counts 0: it's optional.
-  const longCapMi = longRunCapS(focus, s.difficulty) / easyMid(g.paces);
-  const longShare = (focus === "mile" || focus === "5k" ? 0.25 : 0.3) * VOLUME_KNOBS[s.difficulty].long;
-  const recentLongest = g.profile?.longest_run_30d_mi ?? 0;
-  let long = 0;
-  if (longIdx >= 0) {
-    const target = s.long_target_mi != null ? s.long_target_mi : Math.max(V * longShare, recentLongest * 0.7);
-    long = Math.max(2, round025(Math.min(target, longCapMi, Math.max(2, V * 0.4))));
-    if (wk.cutback) long = Math.max(2, round025(Math.min(long, V * 0.33)));
-  }
+  // Under the single-run spike limit up front (the build loop below would
+  // shrink it anyway), so the easy days' 75% cap reads the real long run.
+  const long = longIdx >= 0
+    ? Math.max(2, Math.min(longRunMiFor(g, focus, V, wk.cutback), Math.floor(spikeLimit(addDays(wk.monday, longIdx), hist) * 4) / 4))
+    : 0;
   // Easy days: at least max(1.5 mi, 20 min) when the week can afford it
   // (a 1-mile day is a streak mile, not training); recovery days get the
   // minimum, the rest share what's left.
@@ -1597,8 +1675,33 @@ function generateWeek(
   const recoveryMi = Math.max(MIN_RUN_MI, Math.min(easyMin, nCore ? remaining / nCore : easyMin));
   const nRecovery = [...recoveryIdx].length;
   const nNormal = nCore - nRecovery;
-  const perEasy = nNormal > 0 ? Math.max(easyMin, round025((remaining - nRecovery * recoveryMi) / nNormal)) : 0;
-  const longRoom = (i: number) => (longIdx >= 0 ? Math.max(MIN_RUN_MI, long - 0.5) : Infinity);
+  const rawPerEasy = nNormal > 0 ? Math.max(easyMin, round025((remaining - nRecovery * recoveryMi) / nNormal)) : 0;
+  // An easy day is never more than 75% of the long run (a medium-long run's
+  // ceiling; Pfitzinger: 60-75%). It used to be the long run minus 0.5 mi, so
+  // with one regular easy day a week it soaked up the whole week's growth
+  // (David's Feb 10: easy 7.6 mi beside an 8.75 mi long run, Dec 2 2026).
+  // What the cap leaves goes to the recovery days, each up to 40% of the
+  // long run; anything left after that is not run.
+  // ONE medium-long day a week (Pfitzinger), midweek, never the day after
+  // or before the long run; the other easy days stay general aerobic, at
+  // most half the long run.
+  const mlCap = longIdx >= 0 ? Math.max(MIN_RUN_MI, round025(long * MEDIUM_LONG_MAX)) : Infinity;
+  const easyCap = longIdx >= 0 ? Math.max(easyMin, round025(long * EASY_MAX)) : Infinity;
+  const normalIdx = coreEasy.filter((i) => !recoveryIdx.has(i));
+  const nextToLong = (i: number) => longIdx >= 0 && (i === (longIdx + 1) % 7 || i === (longIdx + 6) % 7);
+  const mlDay = normalIdx.find((i) => !nextToLong(i)) ?? normalIdx[0] ?? -1;
+  const dayCap = (i: number) => (i === mlDay ? mlCap : easyCap);
+  const budget = nNormal > 0 ? rawPerEasy * nNormal : 0;
+  const share = new Map<number, number>();
+  for (const i of normalIdx) share.set(i, Math.max(easyMin, Math.min(rawPerEasy, dayCap(i))));
+  let left = budget - [...share.values()].reduce((a, b) => a + b, 0);
+  if (left >= 0.25 && mlDay >= 0) {
+    const add = Math.floor(Math.min(left, mlCap - (share.get(mlDay) ?? 0)) * 4) / 4;
+    if (add > 0) { share.set(mlDay, (share.get(mlDay) ?? 0) + add); left -= add; }
+  }
+  const overflow = Math.max(0, left);
+  const recoveryCap = longIdx >= 0 ? Math.max(recoveryMi, round025(long * 0.4)) : recoveryMi;
+  const recoveryFinal = nRecovery > 0 ? Math.min(recoveryCap, round025(recoveryMi + overflow / nRecovery)) : recoveryMi;
   // Strides (Daniels phase I): difficulty 3+ puts them on 2 easy days (6 reps),
   // 2 on 1 day (4 reps); a new runner's strides-only weeks too; the
   // secondary goal's strides when it gets no hard session.
@@ -1611,12 +1714,14 @@ function generateWeek(
     const flex = lay.slots[i].flex;
     const rec = recoveryIdx.has(i);
     const st = !flex && strideDays.includes(i);
-    const total = flex ? MIN_RUN_MI : rec ? round025(recoveryMi) : Math.min(perEasy, longRoom(i));
+    const total = flex ? MIN_RUN_MI : rec ? round025(recoveryFinal) : round025(share.get(i) ?? easyMin);
     const d = st ? Math.max(MIN_RUN_MI, round025(total - strideExtra)) : total;
+    const mediumLong = !flex && !rec && long > 0 && total >= 4 && total >= long * MEDIUM_LONG_MIN;
     specs[i] = {
       kind: "easy",
       distance_mi: d,
       strides: st,
+      ...(mediumLong ? { medium_long: true } : {}),
       ...(st ? { stride_reps: strideReps } : {}),
       ...(rec ? { recovery: true } : {}),
       ...(st && secStrides ? { for_goal: "secondary" as const } : {}),
@@ -1679,10 +1784,12 @@ function generateWeek(
       const o = out[i];
       if (o.day.kind !== "easy" || o.day.flex || o.day.spec.recovery) continue;
       const others = hist.filter((h) => h.local_date !== o.local_date);
-      const room = Math.min(spikeLimit(o.local_date, others) - o.day.distance_mi, (long > 0 ? long - 0.5 : Infinity) - o.day.distance_mi);
+      const room = Math.min(spikeLimit(o.local_date, others) - o.day.distance_mi, dayCap(i) - o.day.distance_mi);
       const add = Math.floor(Math.min(room, deficit) * 4 + 1e-9) / 4;
       if (add < 0.25) continue;
-      const next = buildDay({ ...o.day.spec, distance_mi: round2((o.day.spec.distance_mi ?? o.day.distance_mi) + add) }, bctx, meta(i));
+      const grown = round2((o.day.spec.distance_mi ?? o.day.distance_mi) + add);
+      const ml = long > 0 && o.day.distance_mi + add >= 4 && o.day.distance_mi + add >= long * MEDIUM_LONG_MIN;
+      const next = buildDay({ ...o.day.spec, distance_mi: grown, ...(ml ? { medium_long: true } : {}) }, bctx, meta(i));
       out[i] = { local_date: o.local_date, day: { ...next, note: o.day.note } };
       const h = hist.find((x) => x.local_date === o.local_date);
       if (h) h.distance_mi = next.distance_mi;
@@ -2784,6 +2891,14 @@ export function enduranceWeeks(from: number | null, to: number): [number, number
   const w = steps + Math.floor(steps / 3);
   return [w, w + 2];
 }
+/** "your 5K on Aug 30 (26:00)". */
+function effortSourceLabel(e: BestEffort): string {
+  const name: Record<string, string> = { mile: "mile", "5k": "5K", "10k": "10K", half: "half", marathon: "marathon" };
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const when = e.date && /^\d{4}-\d{2}-\d{2}$/.test(e.date) ? ` on ${months[Number(e.date.slice(5, 7)) - 1]} ${Number(e.date.slice(8, 10))}` : "";
+  const what = name[e.distance] ?? `${fmtMi(effortMi(e) ?? 0)} mi`;
+  return `your ${what}${when} (${formatDuration(e.seconds)})`;
+}
 /** Weeks to gain the VDOT a target needs. */
 export function speedWeeks(vdotNow: number, vdotNeeded: number | null): [number, number] {
   if (vdotNeeded == null || vdotNeeded <= vdotNow + 0.05) return [0, 0];
@@ -2860,7 +2975,11 @@ const shortLabel = (g: Goal) => (g.distance === "custom" ? `${fmtMi(goalDistance
 export function goalEstimate(
   g: Goal,
   index: number,
-  ctx: { vdot: number; profile: FitnessProfile | null; today: string; easy_pace_s: number; achieved?: GoalAchievement | null },
+  ctx: {
+    vdot: number; profile: FitnessProfile | null; today: string; easy_pace_s: number; achieved?: GoalAchievement | null;
+    /** The plan to date the distance gap by (`planLongRunWeeks`); without one, the 10%-a-week formula. */
+    gen?: GenContext | null;
+  },
 ): GoalEstimate {
   const base: GoalEstimate = {
     goal_index: index, role: g.role ?? null, now_s: null, now_label: null, target_s: g.target_s ?? null, limiter: null,
@@ -2895,13 +3014,16 @@ export function goalEstimate(
   }
   const d = goalDistanceMi(g)!;
   // Each race from the effort nearest its distance (a half from the 10K).
-  const vEst = estimateVdotFor(ctx.profile, d, ctx.vdot);
+  const src = estimateSourceFor(ctx.profile, d, ctx.vdot);
+  const vEst = src.vdot;
   const now = estimateFor(vEst, d);
   base.now_s = now;
   base.vdot_now = round1(vEst);
-  const est5k = estimateFor(vEst, DISTANCE_MI["5k"]);
   const lbl = shortLabel(g);
-  base.now_label = g.distance === "5k" ? `5K ${formatDuration(est5k)} now` : `5K ${formatDuration(est5k)} ≈ ${lbl} ${formatDuration(now)}`;
+  // Name the effort the number came from, never a converted 5K: "5K 34:39"
+  // read as his 5K when it was his 10K's equivalent (Dec 2 2026).
+  const from = src.effort ? effortSourceLabel(src.effort) : "your training paces";
+  base.now_label = g.distance === "5k" ? `5K ${formatDuration(now)} now, from ${from}` : `${lbl} ≈ ${formatDuration(now)} now, from ${from}`;
   const vNeed = g.target_s ? round1(vdotFromRace(d, g.target_s)) : null;
   base.vdot_needed = vNeed;
   const longest = ctx.profile?.longest_run_30d_mi ?? ctx.profile?.longest_run_mi ?? null;
@@ -2909,7 +3031,8 @@ export function goalEstimate(
   const need = longRunNeededMi(g);
   base.long_run_needed_mi = need;
   const sw = speedWeeks(vEst, vNeed);
-  const ew = enduranceWeeks(longest, need);
+  const planWeeksToNeed = ctx.gen && (longest ?? 0) < need - 0.05 ? planLongRunWeeks(ctx.gen, ctx.today, need) : null;
+  const ew: [number, number] = planWeeksToNeed != null ? [planWeeksToNeed, planWeeksToNeed + 1] : enduranceWeeks(longest, need);
   base.speed_weeks = sw;
   base.endurance_weeks = ew;
   const w: [number, number] = [Math.max(sw[0], ew[0]), Math.max(sw[1], ew[1])];

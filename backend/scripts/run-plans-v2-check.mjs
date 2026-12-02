@@ -472,7 +472,31 @@ const est = (goal, o = {}) => E.goalEstimate(goal, 0, { vdot: P26.vdot, profile:
 const halfGoal = { type: "distance_time", distance: "half", distance_mi: 13.11, target_s: Math.round(720 * 13.1094), role: "primary", target_date: null };
 const he = est(halfGoal);
 check("half at 12:00/mi, 5K 26:00, longest 8 mi → endurance-limited, ~5–7 weeks", [he.limiter, he.weeks, he.speed_weeks, he.long_run_needed_mi], ["endurance", [5, 7], [0, 0], 11]);
-check("…'5K ~26:00 ≈ half ~2:00' and the projected date ~6 weeks out", [/^5K 2[56]:\d\d ≈ half (1:5\d|2:0\d):\d\d$/.test(he.now_label), he.projected_date, he.feasibility], [true, E.addDays(TD, 42), null]);
+check("…'half ≈ ~2:00 now, from …' (never a converted 5K) and the projected date ~6 weeks out", [/^half ≈ (1:5\d|2:0\d):\d\d now, from /.test(he.now_label), he.projected_date, he.feasibility], [true, E.addDays(TD, 42), null]);
+{
+  // Dec 2 2026: estimates name their source, skip non-all-out efforts, and stretch a short effort by Riegel 1.10.
+  const effs = [{ distance: "5k", seconds: 1560, date: "2026-11-10", all_out: true }, { distance: "10k", seconds: 4105, date: "2026-11-10", all_out: false }];
+  const PE = E.normalizeProfile({ ...PROFILE, vdot: 36, longest_run_30d_mi: 6.2, best_efforts: effs, as_of: TD });
+  const src = E.estimateSourceFor(PE, 13.1094, 36);
+  check("a 10K the phone judged not all-out never sets the half estimate (the 5K does)", src.effort?.distance, "5k");
+  const t = E.estimateFor(src.vdot, 13.1094), riegel106 = 1560 * Math.pow(13.1094 / E.DISTANCE_MI["5k"], 1.06);
+  check("a 5K stretched to a half uses Riegel 1.10 (slower than the tables' ~1.06)", t > riegel106 + 60, true);
+  check("…and the label names the effort", /from your 5K on Nov 10 \(26:00\)$/.test(E.goalEstimate(halfGoal, 0, { vdot: 36, profile: PE, today: TD, easy_pace_s: 700 }).now_label), true);
+}
+{
+  // Dec 2 2026: easy days are capped at 75% of the long run and titled medium-long from 60%.
+  const longs = [], mls = [];
+  const gdays = E.generateDays({ settings: settings({ difficulty: 4, runs_per_week: 7, goals: [halfGoal], start_date: "2026-11-30" }), profile: { ...PROFILE, longest_run_30d_mi: 6.2, weekly_miles_4w: 12 }, paces, hr }, "2026-11-30", "2027-03-28", [{ local_date: "2026-11-13", distance_mi: 6.2 }]);
+  const weeksBy = {};
+  for (const x of gdays) (weeksBy[E.weekStart(x.local_date)] ??= []).push(x);
+  for (const wk of Object.values(weeksBy)) {
+    const long = wk.find((x) => x.day.kind === "long")?.day.distance_mi;
+    if (!long) continue;
+    for (const x of wk) if (x.day.kind === "easy" && !x.day.flex) { longs.push(x.day.distance_mi <= long * E.MEDIUM_LONG_MAX + 0.6); if (x.day.title.startsWith("Medium-long")) mls.push(x.day.distance_mi >= long * E.MEDIUM_LONG_MIN - 0.6); }
+  }
+  check("no easy day above 75% of its week's long run (strides' walk-backs aside)", longs.length > 0 && longs.every(Boolean), true);
+  check("medium-long titles only on easy days ≥ 60% of the long run", mls.every(Boolean), true);
+}
 check("…its text names the gap", /speed is already there.*longest run 8 mi.*11 mi/.test(he.text), true);
 const fe = est({ type: "distance_time", distance: "5k", distance_mi: 3.11, target_s: 1199, role: "secondary", target_date: null });
 check("…text: 'a big jump', in months", /big jump: roughly \d+–\d+ months/.test(fe.text), true);

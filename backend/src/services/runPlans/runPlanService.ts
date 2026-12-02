@@ -545,7 +545,7 @@ function serveGoals(ctx: PlanContext, today: string, runs: ActualRun[] | null): 
       role: g.role ?? null,
       target_date: g.target_date ?? null,
       current_s: g.type === "distance_time" ? estimateFor(vdot, goalDistanceMi(g) ?? 3.10686) : null,
-      estimate: goalEstimate(g, i, { vdot, profile: ctx.profile, today, easy_pace_s: easy, achieved }),
+      estimate: goalEstimate(g, i, { vdot, profile: ctx.profile, today, easy_pace_s: easy, achieved, gen: ctx.gen }),
     };
   });
 }
