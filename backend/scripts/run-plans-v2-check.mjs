@@ -343,6 +343,10 @@ console.log("\n— learning loop: grades, decoupling, zone-2 speed, strides, fat
   check("zones changed → a stored easy day is served with the new ceiling and floor", [served.segments[0].hr_high, served.segments[0].hr_low], [newHr.easy_ceiling, newHr.easy_floor]);
   const rec = { ...zs, segments: zs.segments.map((x) => ({ ...x, hr_low: null })) };
   check("…a recovery day (after a hard day) gets no floor added", E.withEasyFloor(rec, bctx.hr, { recovery: true }).segments[0].hr_low, null);
+  // Recovery blocks stored without a floor get the bottom of zone 2 at serve (Dec 2 2026).
+  const oldRec = { ...zs, subtitle: "Gentle, under 148 bpm", segments: zs.segments.map((x) => ({ ...x, zone: 1, hr_low: null, hr_high: 148 })) };
+  const servedRec = E.withEasyFloor(oldRec, bctx.hr, { recovery: true });
+  check("a stored recovery block is served with the recovery floor and its band in the subtitle", [servedRec.segments[0].hr_low, servedRec.segments[0].hr_high, servedRec.subtitle], [E.recoveryFloor(bctx.hr), 148, `Gentle, ${E.recoveryFloor(bctx.hr)}–148 bpm`]);
   check("derived: out-of-range values dropped, never thrown", [E.normalizeDerived({ decoupling_pct: 999, z2_speed_settled_mps: 1.9, cues: [{ kind: "bogus" }, { kind: "high", t_s: 600 }] }).decoupling_pct, E.normalizeDerived({ z2_speed_settled_mps: 1.9 }).z2_speed_settled_mps, E.normalizeDerived({ cues: [{ kind: "bogus" }, { kind: "high", t_s: 600 }] }).cues.length], [null, 1.9, 1]);
 }
 
@@ -592,7 +596,7 @@ console.log("\n— audit: David's first 4 weeks at difficulty 4 (approved shape 
   check("week 1 long run ≥ 4.0 mi (≥ 70% of the 6.2 mi run 16 days ago), under the spike limit", [w1.find((d) => d.day.kind === "long").day.distance_mi >= 4, w1.find((d) => d.day.kind === "long").day.distance_mi <= 6.82], [true, true]);
   check("no core easy run under 1.5 mi (the optional flex day aside)", w1.filter((d) => d.day.kind === "easy" && !d.day.flex).every((d) => d.day.distance_mi >= 1.5), true);
   check("2 hard days, one of them intervals (the 5K goal's), one tempo", [w1.filter((d) => d.day.is_hard).length, w1.some((d) => d.day.kind === "intervals"), w1.some((d) => d.day.kind === "tempo")], [2, true, true]);
-  check("the day after a hard day is a recovery run: no zone-2 floor, under Z2's middle + 1 (148)", w1.filter((d, i) => i > 0 && w1[i - 1].day.is_hard && d.day.kind === "easy" && !d.day.flex).every((d) => d.day.spec.recovery && d.day.segments[0].hr_low == null && d.day.segments[0].hr_high === 148 && d.day.segments[0].zone === 1), true);
+  check("the day after a hard day is a recovery run: the bottom of zone 2, Z2 floor − 2 up to Z2's middle + 1 (148)", w1.filter((d, i) => i > 0 && w1[i - 1].day.is_hard && d.day.kind === "easy" && !d.day.flex).every((d) => d.day.spec.recovery && d.day.segments[0].hr_low === E.recoveryFloor(dhr) && d.day.segments[0].hr_low != null && d.day.segments[0].hr_high === 148 && d.day.segments[0].zone === 1), true);
   check("strides on 2 easy days at difficulty 4 (6 reps at R pace)", w1.filter((d) => d.day.spec.strides).map((d) => d.day.spec.stride_reps), [6, 6]);
   check("weeks 1→3 build, week 4 is the cutback", [total(weeks[1]) > total(weeks[0]), total(weeks[2]) > total(weeks[1]), total(weeks[3]) < total(weeks[2])], [true, true, true]);
   const vctx = { today: "2026-11-30", days: new Map(), actual: hist, settings: ds, profile: prof };

@@ -566,6 +566,7 @@ export function withEasyFloor<T extends { segments: Segment[] }>(day: T, hr: HrB
   const ceiling = hr.easy_ceiling;
   const tempo = hr.tempo;
   let changed = false;
+  let recoveryBand = null as [number, number] | null;
   const segments = day.segments.map((s) => {
     if (s.score_by !== "hr" && s.score_by !== "pace_and_hr") return s;
     let out = s;
@@ -578,11 +579,27 @@ export function withEasyFloor<T extends { segments: Segment[] }>(day: T, hr: HrB
       if (out.hr_low != null && out.hr_low !== floor) out = { ...out, hr_low: floor };
       else if (out.hr_low == null && !opts.recovery) out = { ...out, hr_low: floor };
     }
+    // Recovery blocks stored before they had a floor (Dec 2 2026) get the
+    // bottom of zone 2 (`recoveryFloor`); the ceiling stays the stored one.
+    if (s.zone === 1 && s.kind === "steady" && s.hr_low == null && s.hr_high != null) {
+      const rf = recoveryFloor(hr);
+      if (rf != null && rf <= s.hr_high - 5) {
+        out = { ...out, hr_low: rf };
+        recoveryBand = [rf, s.hr_high];
+      }
+    }
     if (s.zone === 4 && tempo && s.hr_low != null && s.hr_high != null && (s.hr_low !== tempo[0] || s.hr_high !== tempo[1])) out = { ...out, hr_low: tempo[0], hr_high: tempo[1] };
     if (out !== s) changed = true;
     return out;
   });
-  return changed ? { ...day, segments } : day;
+  if (!changed) return day;
+  // The stored subtitle said "under N bpm": say the band now served.
+  const sub = (day as { subtitle?: unknown }).subtitle;
+  if (recoveryBand && typeof sub === "string") {
+    const [lo, hi] = recoveryBand;
+    return { ...day, segments, subtitle: sub.replace(`under ${hi} bpm`, `${lo}–${hi} bpm`) };
+  }
+  return { ...day, segments };
 }
 
 // ─── Segments / days ──────────────────────────────────────────────────────
@@ -709,20 +726,37 @@ function seg(
   };
 }
 
-/** A recovery jog's ceiling: the middle of zone 2 + 1 bpm, no floor (audit #18). */
-function recoveryCeiling(hr: HrBands): number | null {
+/** A recovery jog's ceiling: the middle of zone 2 + 1 bpm (audit #18). */
+export function recoveryCeiling(hr: HrBands): number | null {
   if (hr.easy_ceiling == null) return null;
   return hr.easy_floor != null ? Math.round((hr.easy_floor + hr.easy_ceiling) / 2) + 1 : hr.easy_ceiling - 5;
 }
+/**
+ * A recovery jog's floor: 2 bpm under zone 2's floor (Dec 2 2026). David's
+ * 4.1 mph recovery mile sat at ~131 bpm, below zone 2 the whole way; he asked
+ * for the time to count as zone 2. So a recovery day is the bottom of zone 2
+ * (140–149 for him): still gentler than easy (ceiling at zone 2's middle),
+ * with a floor the live coach can nudge up to. null without zones, or when
+ * the band would be under 5 bpm wide.
+ */
+export function recoveryFloor(hr: HrBands): number | null {
+  const ceiling = recoveryCeiling(hr);
+  if (hr.easy_floor == null || ceiling == null) return null;
+  const floor = hr.easy_floor - 2;
+  return floor <= ceiling - 5 ? floor : null;
+}
 function recoverySeg(mi: number, ctx: BuildContext, f: number): Segment {
   const band = ctx.paces.easy_s;
-  // Zone 1 on the segment: a recovery jog is held under Z2's middle with no
-  // floor (served-day floors only ever touch zone-2 blocks).
+  const mid = (band[0] + band[1]) / 2;
+  // Zone 1 marks a recovery block (served zone-2 rules never touch it): held
+  // in the bottom of zone 2 (`recoveryFloor`–`recoveryCeiling`). Target pace
+  // between the easy middle and the easy band's slow end; the coach moves it
+  // by heart rate from there.
   return seg(
     "steady",
     { distance_mi: mi },
-    { target: band[1] * f, low: band[0] * f, high: band[1] * 1.08 * f },
-    { low: null, high: recoveryCeiling(ctx.hr), zone: ctx.hr.has_hr ? 1 : null },
+    { target: ((mid + band[1]) / 2) * f, low: band[0] * f, high: band[1] * 1.08 * f },
+    { low: recoveryFloor(ctx.hr), high: recoveryCeiling(ctx.hr), zone: ctx.hr.has_hr ? 1 : null },
     ctx.hr.has_hr ? "hr" : "pace",
     "Recovery: gentler than easy. Let yesterday's work soak in.",
   );
@@ -833,11 +867,15 @@ export function buildDay(
       }
       const band = long ? p.long_s : p.easy_s;
       const rc = recoveryCeiling(ctx.hr);
+      const rf = recoveryFloor(ctx.hr);
+      const recBpm = rc ? (rf ? `${rf}–${rc} bpm` : `under ${rc} bpm`) : null;
       title = `${long ? "Long" : recovery ? "Recovery" : "Easy"} ${fmtMi(d)} mi${spec.strides ? " + strides" : ""}`;
       subtitle = recovery
-        ? `Gentle${rc ? `, under ${rc} bpm` : `, slower than ${formatPace(band[1] * f)}/mi`}`
+        ? `Gentle${recBpm ? `, ${recBpm}` : `, slower than ${formatPace(band[1] * f)}/mi`}`
         : `At ${formatPace(band[0] * f)}–${formatPace(band[1] * f)}/mi${ctx.hr.easy_ceiling ? (ctx.hr.easy_floor ? `, ${ctx.hr.easy_floor}–${ctx.hr.easy_ceiling} bpm` : `, under ${ctx.hr.easy_ceiling} bpm`) : ""}`;
-      if (recovery) note ??= `Recovery run after yesterday's hard session: gentler than easy${rc ? `, under ${rc} bpm` : ""}. No minimum pace.`;
+      if (recovery) note ??= rf && rc
+        ? `Recovery run after yesterday's hard session: the bottom of zone 2, ${rf}–${rc} bpm. Gentler than easy, still zone 2 time.`
+        : `Recovery run after yesterday's hard session: gentler than easy${rc ? `, under ${rc} bpm` : ""}. No minimum pace.`;
       note ??= long
         ? "Long and easy. Time on your feet builds the engine; keep it conversational."
         : ctx.hr.easy_ceiling
@@ -3247,7 +3285,7 @@ export const PLAN_RULES: PlanRule[] = [
   { id: "4", level: "convention", evidence: "M", checks: ["quality_cap"], text: "Quality caps: threshold <=10% of weekly volume, VO2max intervals <=8% (4-6 reps of the longest rep that fits: 400m-1 mi), reps <=5%." },
   { id: "5", level: "convention", evidence: "M", checks: ["ramp", "ramp_30"], text: "Weekly progression by difficulty: 5/7.5/10/12% a week, capped at 1.5/2/2.5/3 mi; at least +1 mi/week under 10 mi/week; never >30% (Nielsen 2014); hold a week after any jump. Week 1 starts at chronic load (the tolerated weeks: max of 4-week mean, median, best 3 of 6) x 0.9/1.0/1.05/1.2." },
   { id: "6", level: "convention", evidence: "S", checks: ["long_run_share", "long_run_minutes"], text: "Long run first: 30% of the week (25% for mile/5K) and never below 70% of the longest run of the past 30 days; <=40% of the week; <=150 min (165 for a half at difficulty 4, 180 for a marathon)." },
-  { id: "easy", level: "convention", evidence: "C", checks: [], text: "Easy runs >= max(1.5 mi, 20 min) when the week allows; the day after a hard session is a recovery run (no zone-2 floor, under zone 2's middle)." },
+  { id: "easy", level: "convention", evidence: "C", checks: [], text: "Easy runs >= max(1.5 mi, 20 min) when the week allows; the day after a hard session is a recovery run: the bottom of zone 2 (zone 2's floor − 2 up to its middle + 1)." },
   { id: "7", level: "convention", evidence: "C", checks: [], text: "Walk days count ~0.5x load per mile toward chronic load." },
   { id: "8", level: "convention", evidence: "M", checks: [], text: "ACWR: monitor only; warn above 1.5; never the sole reason." },
   { id: "9", level: "convention", evidence: "S", checks: ["taper"], text: "Taper: mile/5K 5-7 d, 10K 7-10 d, half 10-14 d, marathon 14-21 d; cut volume 41-60% progressively, keep intensity and frequency." },
