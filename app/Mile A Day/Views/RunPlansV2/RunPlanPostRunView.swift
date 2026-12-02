@@ -129,7 +129,10 @@ struct RunPlanPostRunView: View {
             HStack {
                 Text(label).foregroundStyle(.white.opacity(0.65))
                 Spacer(minLength: 4)
-                Text(value.map(String.init) ?? "–").foregroundStyle(.white)
+                // nil = this part doesn't apply to the run (consistency on
+                // a heart-rate-led easy run): say so, never a bare dash.
+                Text(value.map(String.init) ?? String(localized: "Not scored"))
+                    .foregroundStyle(.white.opacity(value == nil ? 0.6 : 1))
             }
             .madFont(size: 12, weight: .heavy, design: .rounded)
             GeometryReader { geo in

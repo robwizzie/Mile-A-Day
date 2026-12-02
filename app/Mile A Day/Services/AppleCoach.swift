@@ -363,6 +363,18 @@ enum AppleCoachPrompt {
     static let kinds = ["easy", "long", "tempo", "intervals", "race", "calibration", "walk"]
 
     /// One compact line per day: date, weekday, kind, miles, title, flags, status.
+    /// Every number in `text` (1.26, 7:10, 80) appears in `facts`. The guard
+    /// on coach prose: the on-device model makes numbers up.
+    static func numbersAreGrounded(_ text: String, in facts: String) -> Bool {
+        guard let regex = try? NSRegularExpression(pattern: "\\d+(?:[.:]\\d+)?") else { return true }
+        let range = NSRange(text.startIndex..., in: text)
+        for match in regex.matches(in: text, range: range) {
+            guard let r = Range(match.range, in: text) else { continue }
+            if !facts.contains(String(text[r])) { return false }
+        }
+        return true
+    }
+
     static func line(_ d: RunPlanV2Day) -> String {
         var parts = [d.local_date ?? "?", d.date.map { $0.formatted(.dateTime.weekday(.abbreviated)) } ?? "",
                      d.dayKind.rawValue]
@@ -1474,15 +1486,24 @@ struct AppleCoachEngine {
     func postRunSummary(day: RunPlanV2Day, grade: RunPlanV2Grade) async -> String? {
         let recorder = AppleCoachCallRecorder()
         guard let m = session(.small, tools: [], instructions: AppleCoachPrompt.instructions) else { return nil }
+        // Each part is a 0-100 score, never a percent of the distance; a part
+        // that wasn't scored is said so (it used to read as 0, and the model
+        // turned completion 80 into "20% of today's goal").
+        func part(_ v: Int?) -> String { v.map { "\($0) out of 100" } ?? "not scored" }
         let prompt = """
         The runner just finished: \(AppleCoachPrompt.line(day))
-        Grade \(grade.score ?? 0)/100 (completion \(grade.completion ?? 0), on target \(grade.on_target ?? 0), \
-        consistency \(grade.consistency ?? 0)). The app's summary: \(grade.summary ?? "none").
-        Write Flamey's two-sentence summary of how the run went against the plan. Use only the numbers above.
+        Overall grade \(grade.score.map { "\($0) out of 100" } ?? "not graded"). Parts: completion \(part(grade.completion)) \
+        (full marks = within a fifth of the planned distance, longer or shorter), on target \(part(grade.on_target)), \
+        consistency \(part(grade.consistency)). The app's summary: \(grade.summary ?? "none").
+        Write Flamey's two-sentence summary of how the run went against the plan. \
+        Use only numbers that appear above, copied exactly; never work out new ones.
         """
         do {
             let response = try await m.session.respond(to: prompt)
-            let text = String(response.content.trimmingCharacters(in: .whitespacesAndNewlines).prefix(600))
+            var text = String(response.content.trimmingCharacters(in: .whitespacesAndNewlines).prefix(600))
+            // A number the facts don't contain is invented ("2.00 mi" for a
+            // 1.26 mi run): keep the app's template summary instead.
+            if !AppleCoachPrompt.numbersAreGrounded(text, in: prompt) { text = "" }
             if let key = day.local_date, !text.isEmpty {
                 _ = try? await RunPlanV2Service.putNotes(RunPlanV2NotesRequest(
                     today: RunPlanV2Date.todayKey(), source: "apple", notes: [],

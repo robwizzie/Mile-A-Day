@@ -290,9 +290,9 @@ class WorkoutLocationManager: NSObject, ObservableObject, CLLocationManagerDeleg
     // for the current connection, with pauses measured and subtracted rather
     // than dropped. A connection can start mid-walk (and reconnect), so each
     // segment is credited ON TOP of the indoor span already counted when it
-    // began (`treadmillJoinMiles`), and the indoor distance is the max of the
-    // two instruments — a phone in the cupholder counts no steps, a pocketed
-    // phone on a belt that was never connected counts no belt.
+    // began (`treadmillJoinMiles`). While connected the belt alone is the
+    // indoor distance (`applyIndoorDistance`): step estimates run long at
+    // slow belt speeds, and the console is the number the runner checks.
     private var rawTreadmillMiles: Double = 0
     private var committedPausedTreadmillMiles: Double = 0
     private var pauseAnchorTreadmillMiles: Double?
@@ -952,9 +952,15 @@ class WorkoutLocationManager: NSObject, ObservableObject, CLLocationManagerDeleg
         applyIndoorDistance()
     }
 
-    /// Fold both indoor instruments into `currentDistance` (main thread).
-    /// The treadmill side is its segment ON TOP of what was already counted
-    /// when it connected; the outer max keeps the class invariant.
+    /// Fold the indoor instruments into `currentDistance` (main thread).
+    /// While a proven treadmill is connected its BELT is the distance: its
+    /// segment counts on top of what was already counted when it connected,
+    /// and steps don't count at all. (It used to be the max of steps and
+    /// belt: on David's Dec 1 4.1 mph recovery run the phone + Watch step
+    /// estimate ran 24% long, so MAD said 1 mile at the console's 0.8.)
+    /// Steps carry the run only without a belt, and from where the belt left
+    /// off once it drops (`pedometerRejoin`). The outer max keeps the class
+    /// invariant.
     private func applyIndoorDistance() {
         var span = countablePedometerMiles
         if let rejoin = pedometerRejoin {
@@ -962,7 +968,7 @@ class WorkoutLocationManager: NSObject, ObservableObject, CLLocationManagerDeleg
         }
         if hasTreadmillSegment {
             let base = max(treadmillJoinMiles, treadmillConsoleBaseMiles ?? 0)
-            span = max(span, base + countableTreadmillMiles)
+            span = base + countableTreadmillMiles
         }
         currentDistance = max(currentDistance, pedometerOffset + span)
         refreshLiveDistance()
