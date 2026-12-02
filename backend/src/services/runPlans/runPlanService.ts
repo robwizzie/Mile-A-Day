@@ -2871,10 +2871,21 @@ async function readinessFor(st: PlanState, date: string): Promise<FlexReadiness>
   const sig = fatigueSignals(adaptContext(st));
   return { energy: c?.energy ?? null, soreness: c?.soreness ?? null, time_available_min: c?.time_available_min ?? null, fatigue: sig.fatigue_flag, from_checkin: Boolean(c) };
 }
-function flexOptionsIn(st: PlanState, sch: Schedule, date: string, readiness: FlexReadiness): { options: FlexOption[]; rest_bank: RestBank } {
+function flexOptionsIn(st: PlanState, sch: Schedule, date: string, readiness: FlexReadiness, original: Day | null = null): { options: FlexOption[]; rest_bank: RestBank } {
   const f = scheduleFields(st, st.today);
   const bank = f.rest_bank ?? restBank(st.settings.runs_per_week, st.plan.start_date, st.today, st.runMiles ?? new Map());
-  return { rest_bank: bank, options: flexOptions({ date, vctx: adaptContext(st), bctx: st.bctx, schedule: sch, runs: st.runs, readiness, bank, zone2: f.zone2 }) };
+  return { rest_bank: bank, options: flexOptions({ date, vctx: adaptContext(st), bctx: st.bctx, schedule: sch, runs: st.runs, readiness, bank, zone2: f.zone2, original }) };
+}
+/** The day the plan had for `date` before the first still-applied flex pick that changed it (its `before`); null = none. */
+async function originalFlexDay(st: PlanState, date: string): Promise<Day | null> {
+  const rows = await db.query<{ changes: { local_date: string; before?: Day | null }[] }>(
+    `SELECT changes FROM run_plan_proposals
+      WHERE plan_id = $1 AND kind = 'flex_pick' AND status = 'applied'
+        AND changes @> jsonb_build_array(jsonb_build_object('local_date', $2::text))
+      ORDER BY created_at ASC LIMIT 1`,
+    [st.plan.plan_id, date],
+  );
+  return rows[0]?.changes?.find((c) => c.local_date === date)?.before ?? null;
 }
 
 /** GET /run-plans/flex/options: today's (or tomorrow's) options on a flexible plan; 409 `not_flexible` on a fixed one. */
@@ -2883,7 +2894,7 @@ export async function getFlexOptions(userId: string, today: string, rawDate: unk
   const st = await loadState(userId, today);
   const sch = requireFlexible(st);
   const readiness = await readinessFor(st, date);
-  const { options, rest_bank } = flexOptionsIn(st, sch, date, readiness);
+  const { options, rest_bank } = flexOptionsIn(st, sch, date, readiness, await originalFlexDay(st, date));
   return { date, readiness, rest_bank, options };
 }
 
@@ -2891,7 +2902,7 @@ export async function getFlexOptions(userId: string, today: string, rawDate: unk
 async function flexProposalIn(st: PlanState, date: string, optionId: unknown, source: ProposalSource, reason?: string | null): Promise<ServedProposal> {
   const sch = requireFlexible(st);
   if (typeof optionId !== "string" || !optionId) throw new RunPlanError("option_gone", 409);
-  const { options } = flexOptionsIn(st, sch, date, await readinessFor(st, date));
+  const { options } = flexOptionsIn(st, sch, date, await readinessFor(st, date), await originalFlexDay(st, date));
   const o = options.find((x) => x.id === optionId);
   if (!o) throw new RunPlanError("option_gone", 409, { option_ids: options.map((x) => x.id) });
   const p = await createProposalInState(st, {

@@ -3678,6 +3678,9 @@ export interface Zone2Balance {
   done_min: number;
   short_min: number;
   short_mi: number;
+  /** Additive (Dec 2 2026): this week's (Mon–Sun) planned zone 2 minutes, and done so far. */
+  week_planned_min: number;
+  week_done_min: number;
   text: string;
 }
 const steadyMinutes = (day: Day) => day.segments.filter((sg) => sg.kind === "steady").reduce((a, sg) => a + (sg.duration_s ?? (sg.distance_mi ?? 0) * (sg.target_pace_s ?? 600)), 0) / 60;
@@ -3703,13 +3706,30 @@ export function zone2Balance(today: string, days: Map<string, Day>, runs: Actual
   }
   const p = Math.round(planned), dn = Math.round(done);
   const short = Math.max(0, p - dn);
+  // This week, all of it (a new plan has no past window yet: "0 of 0 min"
+  // read as no zone 2 planned at all, Dec 2 2026).
+  let wp = 0, wd = 0;
+  const monday = weekStart(today);
+  for (const d of dateRange(monday, addDays(monday, 6))) {
+    const day = days.get(d);
+    if (!day || (day.kind !== "easy" && day.kind !== "long")) continue;
+    wp += steadyMinutes(day);
+    if (d > today) continue;
+    const rs = runs.filter((r) => r.local_date === d);
+    if (!rs.length) continue;
+    const z2 = zone2SecondsByDate.get(d);
+    wd += (z2 != null ? z2 : rs.reduce((a, r) => a + (r.moving_s ?? r.duration_s), 0)) / 60;
+  }
+  const wpm = Math.round(wp), wdm = Math.round(wd);
   return {
     window_days: WINDOW,
     planned_min: p,
     done_min: dn,
     short_min: short,
     short_mi: round1((short * 60) / Math.max(240, easyPaceS)),
-    text: `Zone 2 this month: ${dn} of ${p} min.`,
+    week_planned_min: wpm,
+    week_done_min: wdm,
+    text: `Zone 2 this week: ${wdm} of ${wpm} min.${short > 0 ? ` ${short} min behind over the last 4 weeks.` : ""}`,
   };
 }
 
@@ -3747,7 +3767,8 @@ export function weekBudget(today: string, days: Map<string, Day>, runs: ActualRu
   items.sort((a, b) => a.local_date.localeCompare(b.local_date));
   const live = items.filter((i) => i.status === "left" || i.status === "done");
   const planned = round1(live.reduce((a, i) => a + i.distance_mi, 0));
-  const doneMi = round1(runs.filter((r) => r.local_date >= monday && r.local_date <= today).reduce((a, r) => a + r.distance_mi, 0));
+  // Only days the plan covers: runs before a new plan started aren't this plan's miles.
+  const doneMi = round1(runs.filter((r) => r.local_date >= monday && r.local_date <= today && days.has(r.local_date)).reduce((a, r) => a + r.distance_mi, 0));
   const long = live.find((i) => i.kind === "long");
   const n = (k: DayKind) => live.filter((i) => i.kind === k).length;
   const strides = live.filter((i) => i.kind === "easy" && days.get(i.local_date)?.spec?.strides).length;
@@ -3860,6 +3881,10 @@ export interface FlexOption {
   recommended: boolean;
   /** Additive: the code's score (top = recommended). */
   score: number;
+  /** Additive: this option is what today holds now (the runner's pick, or the plan's day). */
+  current: boolean;
+  /** Additive: the session's estimated minutes (0 for rest). */
+  minutes: number;
 }
 export interface FlexInput {
   /** The day the options are for (today or tomorrow). */
@@ -3872,6 +3897,8 @@ export interface FlexInput {
   readiness: FlexReadiness;
   bank: RestBank;
   zone2: Zone2Balance;
+  /** The day the plan had for `date` before any flex pick (a pick's `before`); null = today's stored day. */
+  original?: Day | null;
 }
 interface FlexItem {
   date: string;
@@ -3911,7 +3938,8 @@ export function flexOptions(input: FlexInput): FlexOption[] {
   const allItems: FlexItem[] = [];
   for (const d of span) {
     const day = days.get(d);
-    if (day && isRun(day.kind) && !doneOn(d, day)) allItems.push({ date: d, day });
+    // An own run is a pick, not one of the week's sessions: it's never offered back.
+    if (day && isRun(day.kind) && !day.spec?.own_run && !doneOn(d, day)) allItems.push({ date: d, day });
   }
   // A race stays on its date: neither moved nor replaced.
   const pinned = new Set(allItems.filter((i) => i.day.kind === "race" && !i.day.spec?.test).map((i) => i.date));
@@ -4021,7 +4049,14 @@ export function flexOptions(input: FlexInput): FlexOption[] {
   const cToday = constraintFor(sch, date);
   const seen = new Set<string>();
   const storedItem = items.find((i) => i.date === date) ?? null;
-  const ordered = storedItem ? [storedItem, ...items.filter((i) => i !== storedItem)] : items;
+  // The recommendation and the order are anchored on what the PLAN had for
+  // today, not on a pick the runner already made (a pick used to become
+  // "Suggested" and reshuffle the list, Dec 2 2026).
+  const anchor = input.original ?? stored;
+  const sameDay = (a: Day | null | undefined, b: Day | null | undefined) => Boolean(a && b && a.kind === b.kind && a.title === b.title);
+  const anchorItem = items.find((i) => sameDay(i.day, anchor)) ?? storedItem;
+  const ordered = anchorItem ? [anchorItem, ...items.filter((i) => i !== anchorItem)] : items;
+  const slug = (x: string) => x.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
   for (const it of ordered) {
     const key = `${it.day.kind}|${it.day.title}`;
     if (seen.has(key)) continue;
@@ -4029,7 +4064,8 @@ export function flexOptions(input: FlexInput): FlexOption[] {
     if (!allows(date, it.day)) continue;
     const d = fit(date, it.day);
     if (d.is_hard && (days.get(addDays(date, -1))?.is_hard || (!slots.includes(addDays(date, 1)) && days.get(addDays(date, 1))?.is_hard))) continue;
-    cands.push({ id: `session:${it.date}`, kind: "session", day: d, consumes: it });
+    // Stable across picks: a session's id is what it is, not the date it sits on.
+    cands.push({ id: `session:${it.day.kind}:${slug(it.day.title)}`, kind: "session", day: d, consumes: it });
   }
   if (bank.days >= 1 || slots.length + 1 > items.length) cands.push({ id: "rest", kind: "rest", day: { ...walkOn(date), flex_rest: true, title: "Rest day", subtitle: "From your rest bank" }, consumes: null });
   const easyItems = items.filter((i) => i.day.kind === "easy");
@@ -4099,8 +4135,8 @@ export function flexOptions(input: FlexInput): FlexOption[] {
       const isKeyToday = c.day.is_key;
       const easyLike = !c.day.is_hard && c.day.kind !== "long";
       const mins = Math.round(c.day.est_duration_s / 60);
-      if (c.consumes?.date === date && c.kind === "session") (score += 2, why.push(`It's what the plan has ${todayWord}.`));
-      if (c.kind === "rest" && stored?.kind === "walk") (score += 2, why.push(`The plan has ${todayWord} as a walk day.`));
+      if (c.kind === "session" && c.consumes && sameDay(c.consumes.day, anchor)) (score += 2, why.push(`It's what the plan had for ${todayWord}.`));
+      if (c.kind === "rest" && anchor?.kind === "walk" && !anchor.flex_rest) (score += 2, why.push(`The plan has ${todayWord} as a walk day.`));
       const enoughTime = rd.time_available_min == null || mins <= rd.time_available_min;
       if (good && enoughTime && isKeyToday) (score += 2, why.push(rd.soreness != null && rd.soreness <= 2 ? "High energy and no soreness: a good day for it." : "Plenty of energy: a good day for it."));
       if (tired) {
@@ -4149,6 +4185,8 @@ export function flexOptions(input: FlexInput): FlexOption[] {
         warnings,
         recommended: false,
         score,
+        current: c.kind === "rest" ? Boolean(stored?.flex_rest) : c.kind === "own" ? Boolean(stored?.spec?.own_run) : sameDay(c.day, stored) && !stored?.spec?.own_run,
+        minutes: c.kind === "rest" ? 0 : mins,
       };
     }
     return null;

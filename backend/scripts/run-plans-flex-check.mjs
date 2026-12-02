@@ -136,6 +136,8 @@ const afterOf = (vctx, date, o) => {
   for (const c of o.changes) m.set(c.local_date, c.after);
   return m;
 };
+/** A session option's id (stable across picks): kind + slugged title of the stored day on `date`. */
+const sid = (m, d) => { const x = m.get(d); return `session:${x.kind}:${x.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")}`; };
 const backToBack = (m) => [...m.keys()].sort().filter((d) => m.get(d)?.is_hard && m.get(E.addDays(d, 1))?.is_hard);
 
 console.log("\n— flexOptions: the Wednesday case (easy Mon + Tue done, Thursdays busy, intervals + tempo + long left)");
@@ -143,12 +145,12 @@ console.log("\n— flexOptions: the Wednesday case (easy Mon + Tue done, Thursda
   const schedule = sched({ patterns: [pat(3, "busy")] });
   const { options, vctx, ms } = flex({ schedule });
   const byId = new Map(options.map((o) => [o.id, o]));
-  const easyToday = byId.get(`session:${WED}`);
+  const easyToday = byId.get(sid(vctx.days, WED));
   const rec = options.find((o) => o.recommended);
-  check("options: today's easy, intervals, the long run, tempo, rest, own", options.map((o) => o.id), [`session:${WED}`, `session:${E.addDays(D0, 3)}`, `session:${E.addDays(D0, 5)}`, `session:${E.addDays(D0, 6)}`, "rest", "own"]);
+  check("options: today's easy, intervals, the long run, tempo, rest, own", options.map((o) => o.id), [sid(vctx.days, WED), sid(vctx.days, E.addDays(D0, 3)), sid(vctx.days, E.addDays(D0, 5)), sid(vctx.days, E.addDays(D0, 6)), "rest", "own"]);
   check("“easy today” is warned: intervals, tempo and the long run would all land Fri–Sun", easyToday?.warnings, ["Intervals, the long run and tempo would all land Fri–Sun."]);
   check("…and scores below the recommended option", easyToday.score < rec.score, true);
-  check("a hard session is recommended: intervals today", [rec.id, rec.day.kind, rec.label], [`session:${E.addDays(D0, 3)}`, "intervals", "5 × 800m today"]);
+  check("a hard session is recommended: intervals today", [rec.id, rec.day.kind, rec.label], [sid(vctx.days, E.addDays(D0, 3)), "intervals", "5 × 800m today"]);
   check("…its reason names the busy Thursday", rec.reason.includes("Thu is busy: today keeps the week possible."), true);
   const thu = E.addDays(D0, 3);
   const cap30 = E.busyCapMi(paces);
@@ -227,7 +229,7 @@ console.log("\n— make-up: zone 2 owed, a good day and an easy pick → a littl
   const top = options.find((o) => o.recommended);
   const mu = options.find((o) => o.id === `makeup:${FRI}`);
   const weekMi = [...days].filter(([d, x]) => d <= E.addDays(D0, 6) && x.kind !== "walk").reduce((a, [, x]) => a + x.distance_mi, 0);
-  check("today's easy run is the pick", [top.id, top.day.distance_mi], [`session:${FRI}`, 3]);
+  check("today's easy run is the pick", [top.id, top.day.distance_mi], [sid(days, FRI), 3]);
   check("make-up variant: +1 mi (the easy cap: half the 8 mi long run), not the 5 mi owed", [mu?.label, mu?.day.distance_mi, mu?.recommended], ["Easy 4 mi (+1 make-up)", 4, false]);
   check("…never past 10% of the week's miles", mu.day.distance_mi - 3 <= weekMi * 0.1 + 1e-9, true);
   const none = flex({ date: FRI, days, runs, zone2: zoneOf(5), readiness: { energy: 4, soreness: 3, time_available_min: null, fatigue: false, from_checkin: true } });
@@ -340,6 +342,10 @@ async function main() {
   const picked = await S.flexPick(FLEX, today, today, pick.id);
   check("pick → a flex_pick proposal from the user, applied at once (undo window)", [picked.proposal.kind, picked.proposal.source, picked.proposal.status, Boolean(picked.proposal.undo_until)], ["flex_pick", "user", "applied", true]);
   check("…returns today's served day, now your own run", [picked.days.find((d) => d.local_date === today)?.title, picked.days.find((d) => d.local_date === today)?.spec.own_run], ["Your own run", true]);
+  const after = await S.getFlexOptions(FLEX, today, today);
+  const recBefore = opt.options.find((o) => o.recommended).id;
+  check("after a pick: it's marked current, the recommendation and order stay the plan's", [after.options.find((o) => o.current)?.id, after.options.find((o) => o.recommended)?.id, after.options.map((o) => o.id).join(",") === opt.options.map((o) => o.id).join(",")], ["own", recBefore, true]);
+  check("each option carries its minutes", after.options.every((o) => typeof o.minutes === "number" && (o.kind === "rest" ? o.minutes === 0 : o.minutes > 0)), true);
   const undone = await S.undoProposal(FLEX, picked.proposal.id, today);
   const restored = await dayRow(FLEX, today);
   check("undo restores today's day", [undone.proposal.status, restored.day.title, restored.day.kind], ["undone", before.day.title, before.day.kind]);
