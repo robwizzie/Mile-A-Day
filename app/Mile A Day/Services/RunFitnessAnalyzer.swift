@@ -42,6 +42,11 @@ final class RunFitnessAnalyzer: ObservableObject {
     @Published private(set) var accessVersion: Int = RunFitnessAnalyzer.storedAccessVersion
     /// Recompute at most this often unless a new run invalidates it.
     private let maxAge: TimeInterval = 12 * 3600
+    /// Bump when the analysis itself changes, so a new build recomputes the
+    /// cached profile at once instead of up to 12 h later (2 = uneven
+    /// stretches are never all-out, Dec 2 2026).
+    static let analysisVersion = 2
+    private static let analysisVersionKey = "runFitnessAnalysisVersion"
     private var invalidated = false
     /// One profile upload at a time (refreshes can overlap).
     private var uploading = false
@@ -134,6 +139,7 @@ final class RunFitnessAnalyzer: ObservableObject {
     /// upload failed is retried (`uploadIfNeeded` dedupes on `computed_at`).
     func refreshIfStale() {
         guard TokenStore.hasTokens else { return }
+        if UserDefaults.standard.integer(forKey: Self.analysisVersionKey) < Self.analysisVersion { invalidated = true }
         if !invalidated, let fresh = profile, let at = RunPlanV2Date.parseTimestamp(fresh.computed_at),
            Date().timeIntervalSince(at) < maxAge {
             Task { await uploadIfNeeded(fresh) }
@@ -178,6 +184,7 @@ final class RunFitnessAnalyzer: ObservableObject {
         // Signed out / switched account mid-analysis: these runs aren't theirs.
         guard owner != nil, SessionIdentity.cachedUserId == owner else { return nil }
         invalidated = false
+        UserDefaults.standard.set(Self.analysisVersion, forKey: Self.analysisVersionKey)
         profile = result
         saveCache(result)
         RunPlanV2Store.shared.setFitnessProfile(result)
