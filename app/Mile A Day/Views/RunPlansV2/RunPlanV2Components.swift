@@ -708,45 +708,55 @@ struct RPV2WeekPlaceholder: View {
     }
 }
 
-/// What the week strip's colours and marks mean. Wraps to two lines on
-/// narrow phones.
-struct RPV2DayLegend: View {
-    /// Some day has a pending change: explain the gold dot too.
-    var showsFlagged = false
+/// Under the week strip: the week's miles, run against planned, with a bar.
+/// "You've run 4.6 of 14.8 mi this week" / "You ran 13.2 of 14.8 mi" /
+/// "14.8 mi planned". Planned = the run days (walk days and the optional
+/// flex day aside, like the server's weekly total); run = what was run on
+/// those days.
+struct RPV2WeekMiles: View {
+    let days: [RunPlanV2Day]
+    /// This page's Monday, and today's.
+    let week: String
+    let thisWeek: String
 
-    private static let kinds: [RunPlanV2DayKind] = [.easy, .long, .tempo, .intervals, .race]
+    private var counted: [RunPlanV2Day] { days.filter { !$0.isWalk && !$0.isFlex } }
+    private var planned: Double { counted.reduce(0) { $0 + $1.miles } }
+    private var ran: Double { counted.reduce(0) { $0 + max(0, $1.completed?.distance_mi ?? 0) } }
 
-    var body: some View {
-        RunPlanFlowLayout(spacing: 8) {
-            ForEach(Self.kinds, id: \.self) { kind in
-                item(kind == .race ? String(localized: "Race or test") : RPV2Format.kindLabel(kind)) {
-                    Circle().strokeBorder(RPV2Colors.tint(kind), lineWidth: 2).frame(width: 9, height: 9)
-                }
-            }
-            item(String(localized: "Walk day")) {
-                Image(systemName: "figure.walk").font(.system(size: 9, weight: .bold))
-            }
-            item(String(localized: "Done")) {
-                Circle().fill(RPV2Colors.green).frame(width: 9, height: 9)
-                    .overlay(Image(systemName: "checkmark").font(.system(size: 5, weight: .black)).foregroundStyle(.black))
-            }
-            if showsFlagged {
-                item(String(localized: "Suggested change")) {
-                    Circle().fill(RPV2Colors.gold).frame(width: 5, height: 5)
-                }
-            }
-            Text(DistanceUnits.current == .miles ? String(localized: "Numbers = miles") : String(localized: "Numbers = km"))
-        }
-        .madFont(size: 11, weight: .bold, design: .rounded)
-        .foregroundStyle(.white.opacity(0.55))
-        .accessibilityHidden(true)
+    private static func number(_ miles: Double) -> String {
+        String(format: "%.1f", (miles.inDisplayUnit * 10).rounded() / 10)
     }
 
-    private func item<Mark: View>(_ label: String, @ViewBuilder mark: () -> Mark) -> some View {
-        HStack(spacing: 4) {
-            mark()
-            Text(label).lineLimit(1)
+    private var line: String {
+        let unit = DistanceUnits.current.abbreviation
+        let run = Self.number(ran), total = Self.number(planned)
+        if week > thisWeek { return String(localized: "\(total) \(unit) planned this week") }
+        if week == thisWeek { return String(localized: "You've run \(run) of \(total) \(unit) this week") }
+        return String(localized: "You ran \(run) of \(total) \(unit) that week")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(line)
+                .madFont(size: 13, weight: .heavy, design: .rounded, maxScale: 1.3)
+                .foregroundStyle(.white.opacity(0.8))
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+            if week <= thisWeek, planned > 0 {
+                GeometryReader { bar in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.white.opacity(0.1))
+                        Capsule().fill(RPV2Colors.green)
+                            .frame(width: bar.size.width * min(1, ran / planned))
+                    }
+                }
+                .frame(height: 6)
+                .accessibilityHidden(true)
+            }
         }
+        .padding(.top, 2)
+        .accessibilityElement(children: .combine)
     }
 }
 

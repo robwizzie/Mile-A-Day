@@ -155,7 +155,11 @@ struct RunPlanHomeView: View {
                         page(dx < 0 ? 1 : -1)
                     }
             )
-            RPV2DayLegend(showsFlagged: !flaggedDates.isEmpty)
+            // The week's miles, run vs planned (David, Dec 2 2026: the colour
+            // legend that sat here was busy; the strip's colours carry it).
+            if let days = store.days(weekOf: week), !days.isEmpty {
+                RPV2WeekMiles(days: days, week: week, thisWeek: thisWeek)
+            }
         }
         // Reloads when the store drops its other weeks (a fresh plan landed).
         .task(id: "\(week)|\(store.days(weekOf: week) == nil)") { await store.loadWeek(week) }
