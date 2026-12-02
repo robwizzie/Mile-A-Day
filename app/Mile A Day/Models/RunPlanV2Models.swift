@@ -2177,8 +2177,14 @@ struct RunPlanV2FlexOption: Codable, Equatable, Hashable, Sendable, Identifiable
     @RunPlanV2List var dropped: [RunPlanV2FlexDropped] = []
     @RunPlanV2List var warnings: [String] = []
     @RunPlanV2Bool var recommended: Bool? = nil
+    /// What today holds now (the runner's pick, or the plan's day). Server-told,
+    /// so the check mark survives a reload and never sits on the wrong row.
+    @RunPlanV2Bool var current: Bool? = nil
+    /// The session's estimated minutes (0 for rest).
+    @RunPlanV2Int var minutes: Int? = nil
 
     var isRecommended: Bool { recommended ?? false }
+    var isCurrent: Bool { current ?? false }
     var isRest: Bool { kind == "rest" || id == "rest" }
     var isOwn: Bool { kind == "own" || id == "own" }
 }

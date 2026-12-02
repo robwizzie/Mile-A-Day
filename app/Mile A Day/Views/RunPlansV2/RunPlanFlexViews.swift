@@ -138,11 +138,13 @@ struct RunPlanFlexWeekCard: View {
                     .lineLimit(1)
                     .fixedSize()
             }
-            Text(statusLabel(status))
-                .madFont(size: 11, weight: .bold, design: .rounded, maxScale: 1.3)
-                .foregroundStyle(.white.opacity(0.5))
-                .lineLimit(1)
-                .fixedSize()
+            if let label = statusLabel(status) {
+                Text(label)
+                    .madFont(size: 11, weight: .bold, design: .rounded, maxScale: 1.3)
+                    .foregroundStyle(status == .done ? RPV2Colors.green : .white.opacity(0.5))
+                    .lineLimit(1)
+                    .fixedSize()
+            }
         }
         .accessibilityElement(children: .combine)
     }
@@ -168,11 +170,13 @@ struct RunPlanFlexWeekCard: View {
         .accessibilityHidden(true)
     }
 
-    private func statusLabel(_ status: RunPlanV2WeekBudgetItem.Status) -> String {
+    /// Nothing for a session still to run (the open circle says it): "Left"
+    /// read as a side, not as "to do" (Dec 2 2026).
+    private func statusLabel(_ status: RunPlanV2WeekBudgetItem.Status) -> String? {
         switch status {
         case .done: return String(localized: "Done")
-        case .left: return String(localized: "Left")
-        case .dropped: return String(localized: "Dropped")
+        case .left: return nil
+        case .dropped: return String(localized: "Skipped")
         case .rest: return String(localized: "Rest")
         }
     }
@@ -234,17 +238,28 @@ struct RunPlanFlexTodaySection: View {
         store.flexOptionsDate == date ? store.flexOptions : nil
     }
 
-    private var pickedId: String? {
-        guard let p = store.pickedFlexOption, p.date == date else { return nil }
-        return p.id
-    }
+    /// The option today holds now: the server's `current` (a local id went
+    /// stale when a pick rearranged the week).
+    private var pickedId: String? { options?.options.first(where: \.isCurrent)?.id }
+    /// The runner asked to see options without checking in first.
+    @State private var skippedCheckin = false
+    /// The check-in card is open again to change today's answers.
+    @State private var editingCheckin = false
+
+    private var checkedIn: Bool { options?.readiness?.from_checkin ?? false }
 
     private var banked: Int? { options?.rest_bank?.days ?? store.plan?.rest_bank?.days }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             RPV2Eyebrow(text: title)
-            if let options, let top = options.recommended {
+            if options != nil, (!checkedIn && !skippedCheckin) || editingCheckin {
+                // How you feel first: the options are ranked by it.
+                RunPlanFlexCheckinCard(date: date, initial: options?.readiness,
+                                       onDone: { editingCheckin = false },
+                                       onSkip: checkedIn ? nil : { skippedCheckin = true })
+            } else if let options, let top = options.recommended {
+                if let r = options.readiness, checkedIn { readinessLine(r) }
                 recommendedCard(top)
                 ForEach(Array(options.alternatives.prefix(3))) { option in
                     alternativeRow(option)
@@ -296,6 +311,12 @@ struct RunPlanFlexTodaySection: View {
                     .lineLimit(2)
                     .minimumScaleFactor(0.7)
                     .fixedSize(horizontal: false, vertical: true)
+                if let m = minutesText(option) {
+                    Label(m, systemImage: "clock")
+                        .madFont(size: 13, weight: .heavy, design: .rounded)
+                        .foregroundStyle(.white.opacity(0.75))
+                        .lineLimit(1)
+                }
                 if let reason = option.reason, !reason.isEmpty {
                     Text(reason)
                         .madFont(size: 13, design: .rounded)
@@ -379,10 +400,36 @@ struct RunPlanFlexTodaySection: View {
         }
     }
 
+    /// "About 45 min"; nil for rest or an unknown length.
+    private func minutesText(_ option: RunPlanV2FlexOption) -> String? {
+        guard !option.isRest, let m = option.minutes ?? option.day?.est_duration_s.map({ Int((Double($0) / 60).rounded()) }), m > 0 else { return nil }
+        return String(localized: "About \(m) min")
+    }
+
+    /// Today's check-in answers, with a way to change them.
+    private func readinessLine(_ r: RunPlanV2FlexReadiness) -> some View {
+        var parts: [String] = []
+        if let e = r.energy { parts.append(String(localized: "Energy \(e)/10")) }
+        if let s = r.soreness { parts.append(String(localized: "Soreness \(s)/10")) }
+        if let t = r.time_available_min { parts.append(t >= 240 ? String(localized: "60+ min") : String(localized: "\(t) min")) }
+        return HStack(spacing: 8) {
+            Text(parts.joined(separator: " · "))
+                .madFont(size: 12, weight: .bold, design: .rounded)
+                .foregroundStyle(.white.opacity(0.6))
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+            Spacer(minLength: 4)
+            Button(String(localized: "Change")) { editingCheckin = true }
+                .madFont(size: 12, weight: .black, design: .rounded)
+                .foregroundStyle(RPV2Colors.orange)
+                .fixedSize()
+        }
+    }
+
     private var pickedLine: some View {
         HStack(spacing: 6) {
             Image(systemName: "checkmark.circle.fill").accessibilityHidden(true)
-            Text(String(localized: "Picked for today"))
+            Text(String(localized: "Today's run"))
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
         }
@@ -400,6 +447,12 @@ struct RunPlanFlexTodaySection: View {
                         .madFont(size: 15, weight: .black, design: .rounded)
                         .foregroundStyle(.white)
                         .madNameLines()
+                    if let m = minutesText(option) {
+                        Label(m, systemImage: "clock")
+                            .madFont(size: 12, weight: .heavy, design: .rounded)
+                            .foregroundStyle(.white.opacity(0.7))
+                            .lineLimit(1)
+                    }
                     if let reason = option.reason, !reason.isEmpty {
                         Text(reason)
                             .madFont(size: 12, design: .rounded)
@@ -506,5 +559,143 @@ struct RunPlanScheduleRuleRow: View {
         let rule = RunPlanFlexCopy.ruleLabel(kind)
         guard let note, !note.isEmpty else { return rule }
         return "\(rule) · \(note)"
+    }
+}
+
+
+// MARK: - Check-in before the options
+
+/// "How do you feel today?" on a flexible plan: time, energy and soreness,
+/// sent as today's check-in; the options are then ranked by it.
+struct RunPlanFlexCheckinCard: View {
+    @ObservedObject private var store = RunPlanV2Store.shared
+    let date: String
+    var initial: RunPlanV2FlexReadiness?
+    var onDone: () -> Void = {}
+    /// nil = no skip (changing answers already given).
+    var onSkip: (() -> Void)?
+
+    @State private var timeMin: Int?
+    @State private var energy: Double = 6
+    @State private var soreness: Double = 2
+    @State private var sending = false
+    @State private var error: String?
+    @State private var seeded = false
+
+    var body: some View {
+        RPV2Card(radius: 20, padding: 14) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(String(localized: "How do you feel today?"))
+                    .madFont(size: 18, weight: .black, design: .rounded, maxScale: 1.3)
+                    .foregroundStyle(.white)
+                Text(String(localized: "Your options are ranked by this."))
+                    .madFont(size: 12, design: .rounded)
+                    .foregroundStyle(.white.opacity(0.6))
+                timeChips
+                slider(String(localized: "Energy"), value: $energy, left: String(localized: "Drained"),
+                       right: String(localized: "Energized"), tint: RPV2Colors.green)
+                slider(String(localized: "Soreness"), value: $soreness, left: String(localized: "None"),
+                       right: String(localized: "Very sore"), tint: RPV2Colors.orange)
+                if let error {
+                    RPV2Notice(icon: "exclamationmark.triangle.fill", text: error, tint: RPV2Colors.orange)
+                }
+                RPV2Button(title: String(localized: "See today's options"), icon: "arrow.right", isBusy: sending) { send() }
+                    .disabled(sending)
+                if let onSkip {
+                    Button(String(localized: "Skip for now")) { onSkip() }
+                        .madFont(size: 13, weight: .bold, design: .rounded)
+                        .foregroundStyle(.white.opacity(0.6))
+                        .frame(maxWidth: .infinity)
+                }
+            }
+        }
+        .onAppear {
+            guard !seeded else { return }
+            seeded = true
+            if let r = initial {
+                if let e = r.energy { energy = Double(e) }
+                if let s = r.soreness { soreness = Double(s) }
+                timeMin = r.time_available_min
+            }
+        }
+    }
+
+    private var timeChips: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(String(localized: "Time available")).madFont(size: 13, weight: .bold, design: .rounded)
+            HStack(spacing: 5) {
+                ForEach([20, 30, 45, 240], id: \.self) { t in
+                    let on = timeMin == t
+                    Button {
+                        MADHaptics.tap()
+                        timeMin = on ? nil : t
+                    } label: {
+                        HStack(alignment: .firstTextBaseline, spacing: 2) {
+                            Text(t == 240 ? "60+" : "\(t)")
+                                .madFont(size: 13, weight: .black, design: .rounded, maxScale: 1.3)
+                            Text(String(localized: "min"))
+                                .madFont(size: 10, weight: .heavy, design: .rounded, maxScale: 1.3)
+                                .opacity(0.7)
+                        }
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .foregroundStyle(on ? .black : .white)
+                        .frame(maxWidth: .infinity, minHeight: 34)
+                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(on ? RPV2Colors.orange : Color.white.opacity(0.06)))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(t == 240 ? String(localized: "60 minutes or more") : String(localized: "\(t) minutes"))
+                    .accessibilityAddTraits(on ? .isSelected : [])
+                }
+            }
+        }
+    }
+
+    private func slider(_ title: String, value: Binding<Double>, left: String, right: String, tint: Color) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(title).madFont(size: 13, weight: .bold, design: .rounded)
+                Spacer(minLength: 4)
+                Text("\(Int(value.wrappedValue))/10")
+                    .madFont(size: 13, weight: .black, design: .rounded)
+                    .monospacedDigit()
+                    .foregroundStyle(.white.opacity(0.8))
+            }
+            Slider(value: value, in: 0...10, step: 1)
+                .tint(tint)
+                .accessibilityLabel(title)
+                .accessibilityValue("\(Int(value.wrappedValue)) / 10")
+            HStack {
+                Text(left)
+                Spacer()
+                Text(right)
+            }
+            .madFont(size: 11, weight: .heavy, design: .rounded)
+            .foregroundStyle(.white.opacity(0.45))
+        }
+    }
+
+    private func send() {
+        MADHaptics.tap()
+        sending = true
+        error = nil
+        Task {
+            defer { sending = false }
+            do {
+                var req = RunPlanV2CheckinRequest()
+                req.local_date = date
+                req.time_available_min = timeMin
+                req.energy = Int(energy)
+                req.soreness = Int(soreness)
+                _ = try await store.checkIn(req)
+                await store.loadFlexOptions(date: date, force: true)
+                onDone()
+            } catch let e as RunPlanV2Error {
+                error = e.message
+            } catch {
+                self.error = RunPlanV2Error.offline.message
+            }
+        }
     }
 }
