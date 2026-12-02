@@ -149,6 +149,22 @@ export const undo = wrap(async (req) => svc.undoProposal(req.userId!, String(req
 
 export const open = wrap(async (req) => svc.openPlan(req.userId!, todayOf(req)));
 
+// ─── Flexible plans (contract /p/mad-run-plans-flex-contract) ────────────
+export const flexOptions = wrap(async (req) => svc.getFlexOptions(req.userId!, todayOf(req), req.query.date));
+export const flexPick = wrap(async (req) => svc.flexPick(req.userId!, todayOf(req), req.body?.date, req.body?.option_id));
+/** The coach's pick, left pending. Source must match the runner's AI mode (the phone sends "apple"). */
+export const flexPropose = wrap(async (req) => {
+  const source = req.body?.source;
+  if (source !== "apple" && source !== "anthropic") throw new RunPlanError("invalid_source", 400);
+  const ai = await getAiStatus(req.userId!, true);
+  if (ai.effective !== source) throw new RunPlanError("ai_mode_mismatch", 403, { effective: ai.effective });
+  return svc.flexPropose(req.userId!, todayOf(req), req.body?.date, req.body?.option_id, source, typeof req.body?.reason === "string" ? req.body.reason.slice(0, 600) : null);
+}, 201);
+export const addPattern = wrap(async (req) => svc.addPattern(req.userId!, todayOf(req), req.body ?? {}), 201);
+export const deletePattern = wrap(async (req) => svc.deletePattern(req.userId!, todayOf(req), String(req.params.id)));
+export const addDayNote = wrap(async (req) => svc.addDayNote(req.userId!, todayOf(req), req.body ?? {}), 201);
+export const deleteDayNote = wrap(async (req) => svc.deleteDayNote(req.userId!, todayOf(req), String(req.params.local_date)));
+
 export const checkin = wrap(async (req) => svc.recordCheckin(req.userId!, req.body ?? {}, todayOf(req)), 201);
 export const listCheckins = wrap(async (req) => {
   const today = todayOf(req);

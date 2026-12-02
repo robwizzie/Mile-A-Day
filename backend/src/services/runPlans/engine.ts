@@ -153,6 +153,8 @@ export const PROPOSAL_KINDS = [
   "goal_promotion",
   "effort_fatigue",
   "effort_progression",
+  // Flexible plans (Dec 2 2026): today's pick from `flexOptions` (the tap is the decision).
+  "flex_pick",
 ] as const;
 export type ProposalKind = (typeof PROPOSAL_KINDS)[number];
 export type Phase = "base" | "build" | "peak" | "taper" | "race" | "rolling" | "cutback" | "return";
@@ -672,6 +674,8 @@ export interface DaySpec {
   stride_reps?: number | null;
   /** An easy day at least 60% of the week's long run (and 4+ mi): titled "Medium-long" (Dec 2 2026). */
   medium_long?: boolean | null;
+  /** Flexible plans: "Your own run", any distance from 1 mi at easy effort (graded on completion ≥ 1 mi + easy effort). */
+  own_run?: boolean | null;
 }
 
 export interface Day {
@@ -689,6 +693,19 @@ export interface Day {
   note: string | null;
   /** The spec this day was built from (proposals rebuild from it). */
   spec: DaySpec;
+  /** Flexible plans (set by a `flex_pick`): today taken as a rest day from the bank. */
+  flex_rest?: boolean;
+  /** Flexible plans: sessions a pick dropped from the week (on the picked day), for the week budget. */
+  flex_dropped?: FlexDropped[];
+  /** Flexible plans: dropped easy miles that fit nowhere this week; they stay on the zone 2 balance. */
+  flex_carry_mi?: number;
+}
+export interface FlexDropped {
+  local_date: string;
+  kind: DayKind;
+  title: string;
+  distance_mi: number;
+  is_key: boolean;
 }
 
 export interface BuildContext {
@@ -851,6 +868,7 @@ function validSpec(spec: DaySpec): DaySpec {
     ...(spec.test ? { test: true } : {}),
     ...(spec.stride_reps != null ? { stride_reps: clamp(Math.round(Number(spec.stride_reps) || 4), 2, 10) } : {}),
     ...(spec.medium_long ? { medium_long: true } : {}),
+    ...(spec.own_run && spec.kind === "easy" ? { own_run: true } : {}),
   };
 }
 
@@ -900,6 +918,10 @@ export function buildDay(
       const recBpm = rc ? (rf ? `${rf}–${rc} bpm` : `under ${rc} bpm`) : null;
       const mediumLong = !long && !recovery && Boolean(spec.medium_long);
       title = `${long ? "Long" : recovery ? "Recovery" : mediumLong ? "Medium-long" : "Easy"} ${fmtMi(d)} mi${spec.strides ? " + strides" : ""}`;
+      if (spec.own_run && !long) {
+        title = "Your own run";
+        note ??= `Your own run: any distance from 1 mi, about ${fmtMi(d)} mi if you want a number. Keep it easy.`;
+      }
       if (mediumLong) note ??= "Medium-long run: easy, zone 2. Your second-longest run of the week builds endurance without a long run's fatigue.";
       subtitle = recovery
         ? `Gentle${recBpm ? `, ${recBpm}` : `, slower than ${formatPace(band[1] * f)}/mi`}`
@@ -1031,6 +1053,8 @@ export interface PlanSettings {
   growth_mi?: number | null;
   hard_sessions?: number | null;
   long_target_mi?: number | null;
+  /** Flexible plans (Dec 2 2026): mode, busy days, patterns, day notes (`normalizeSchedule`). Absent = fixed, none. */
+  schedule?: Schedule | null;
 }
 
 /**
@@ -1364,7 +1388,7 @@ export interface WeekLayout {
 
 /** Which weekdays are runs, walks, hard and long (rules 3, 11: never two hard days in a row). */
 export function layoutWeek(
-  s: Pick<PlanSettings, "runs_per_week" | "walk_mode" | "fixed_walk_days" | "goals">,
+  s: Pick<PlanSettings, "runs_per_week" | "walk_mode" | "fixed_walk_days" | "goals"> & { schedule?: Schedule | null },
   week: Pick<WeekInfo, "hard" | "long" | "phase"> & { index?: number },
 ): WeekLayout {
   let runDays: number[];
@@ -1376,18 +1400,32 @@ export function layoutWeek(
     runDays = RUN_PATTERNS[clamp(s.runs_per_week, 1, 7)];
     if (s.walk_mode === "flexible") flexDays = [0, 1, 2, 3, 4, 5, 6].filter((d) => !runDays.includes(d));
   }
+  // Busy days and patterns (Dec 2 2026): a `rest` weekday is a walk day (its
+  // run moves to the nearest free weekday); busy / no_hard weekdays never get
+  // a hard session or the long run.
+  const wd = scheduleWeekdays(s.schedule);
+  if (wd.rest.size) {
+    const out = runDays.filter((d) => !wd.rest.has(d));
+    for (const d of runDays.filter((x) => wd.rest.has(x))) {
+      const free = [1, -1, 2, -2, 3, -3].map((k) => d + k).find((x) => x >= 0 && x <= 6 && !out.includes(x) && !wd.rest.has(x) && !runDays.includes(x));
+      if (free != null) out.push(free);
+    }
+    runDays = out.sort((a, b) => a - b);
+    flexDays = flexDays.filter((d) => !wd.rest.has(d) && !runDays.includes(d));
+  }
   const slots: WeekLayout["slots"] = Array.from({ length: 7 }, () => ({ kind: "walk" as DayKind, flex: false }));
   for (const d of runDays) slots[d] = { kind: "easy", flex: false };
   for (const d of flexDays) slots[d] = { kind: "easy", flex: true };
   // Long run: Saturday when it's a run day, else the last core run day.
   let longDay: number | null = null;
   if (week.long && runDays.length >= 2) {
-    longDay = runDays.includes(5) ? 5 : runDays[runDays.length - 1];
-    slots[longDay] = { kind: "long", flex: false };
+    const open = runDays.filter((d) => !wd.avoid.has(d));
+    longDay = open.includes(5) ? 5 : open.length ? open[open.length - 1] : null;
+    if (longDay != null) slots[longDay] = { kind: "long", flex: false };
   }
   const H = week.hard;
   if (H > 0) {
-    const candidates = runDays.filter((d) => d !== longDay);
+    const candidates = runDays.filter((d) => d !== longDay && !wd.avoid.has(d));
     const combos = combinations(candidates, Math.min(H, candidates.length));
     let best: number[] | null = null;
     let bestScore = -Infinity;
@@ -1644,6 +1682,8 @@ function generateWeek(
 ): { local_date: string; day: Day }[] {
   const s = g.settings;
   const lay = layoutWeek(s, wk);
+  const busy = scheduleWeekdays(s.schedule).busy;
+  const busyCap = busyCapMi(g.paces);
   const V = wk.volume_mi;
   const focus = bctx.focus;
   const meta = (i: number) => ({ phase: wk.phase, week_index: wk.index, flex: lay.slots[i].flex });
@@ -1715,8 +1755,9 @@ function generateWeek(
   const easyCap = longIdx >= 0 ? Math.max(easyMin, round025(long * EASY_MAX)) : Infinity;
   const normalIdx = coreEasy.filter((i) => !recoveryIdx.has(i));
   const nextToLong = (i: number) => longIdx >= 0 && (i === (longIdx + 1) % 7 || i === (longIdx + 6) % 7);
-  const mlDay = normalIdx.find((i) => !nextToLong(i)) ?? normalIdx[0] ?? -1;
-  const dayCap = (i: number) => (i === mlDay ? mlCap : easyCap);
+  const mlDay = (busy.size ? normalIdx.find((i) => !nextToLong(i) && !busy.has(i)) ?? normalIdx.find((i) => !busy.has(i)) : undefined) ?? normalIdx.find((i) => !nextToLong(i)) ?? normalIdx[0] ?? -1;
+  // A busy weekday's easy run: at most 30 minutes (`busyCapMi`).
+  const dayCap = (i: number) => Math.min(i === mlDay ? mlCap : easyCap, busy.has(i) ? busyCap : Infinity);
   const budget = nNormal > 0 ? rawPerEasy * nNormal : 0;
   const share = new Map<number, number>();
   for (const i of normalIdx) share.set(i, Math.max(easyMin, Math.min(rawPerEasy, dayCap(i))));
@@ -1732,7 +1773,7 @@ function generateWeek(
   // 2 on 1 day (4 reps); a new runner's strides-only weeks too; the
   // secondary goal's strides when it gets no hard session.
   const nStrides = Math.max(wk.hard === 0 && s.difficulty >= 2 ? 1 : 0, secStrides ? 1 : 0, wk.cutback ? Math.min(1, VOLUME_KNOBS[s.difficulty].strides) : VOLUME_KNOBS[s.difficulty].strides);
-  const strideDays = coreEasy.filter((i) => !recoveryIdx.has(i)).slice(0, nStrides);
+  const strideDays = coreEasy.filter((i) => !recoveryIdx.has(i) && !busy.has(i)).slice(0, nStrides);
   const strideReps = s.difficulty >= 3 ? 6 : 4;
   // Strides (and their walk-backs) are part of the day's miles, not on top.
   const strideExtra = round2(buildDay({ kind: "easy", distance_mi: 2, strides: true, stride_reps: strideReps }, bctx).distance_mi - 2);
@@ -1740,7 +1781,7 @@ function generateWeek(
     const flex = lay.slots[i].flex;
     const rec = recoveryIdx.has(i);
     const st = !flex && strideDays.includes(i);
-    const total = flex ? MIN_RUN_MI : rec ? round025(recoveryFinal) : round025(share.get(i) ?? easyMin);
+    const total = Math.min(flex ? MIN_RUN_MI : rec ? round025(recoveryFinal) : round025(share.get(i) ?? easyMin), busy.has(i) ? busyCap : Infinity);
     const d = st ? Math.max(MIN_RUN_MI, round025(total - strideExtra)) : total;
     const mediumLong = !flex && !rec && long > 0 && total >= 4 && total >= long * MEDIUM_LONG_MIN;
     specs[i] = {
@@ -2798,7 +2839,10 @@ export function driftConsistency(pct: number): number {
  * `stride_delta`); hard days from the work reps.
  */
 export function gradeSession(day: Day, i: GradeInputs): Grade {
-  const completion = completionScore(day.distance_mi, i.actual_distance_mi);
+  // "Your own run" (flexible plans): any distance from 1 mi is complete.
+  const completion = day.spec?.own_run
+    ? i.actual_distance_mi >= MIN_RUN_MI ? 100 : completionScore(MIN_RUN_MI, i.actual_distance_mi)
+    : completionScore(day.distance_mi, i.actual_distance_mi);
   let onTarget: number | null = null;
   let paceDelta: number | null = null;
   let hrDelta: number | null = null;
@@ -3474,3 +3518,656 @@ ${PLAN_RULES.filter((r) => r.level === "hard").map((r) => `- [${r.id}] (${r.evid
 Conventions (you may deviate with a stated reason):
 ${PLAN_RULES.filter((r) => r.level === "convention").map((r) => `[${r.id}] (${r.evidence}) ${r.text}`).join("\n")}
 Never state a number the tools didn't compute. Never give medical or dosing advice; pain and illness are the runner's call.`;
+
+// ─── Flexible plans (Dec 2 2026, /p/mad-run-plans-flex-contract) ───────────
+
+export const SCHEDULE_MODES = ["fixed", "flexible"] as const;
+export type ScheduleMode = (typeof SCHEDULE_MODES)[number];
+export const PATTERN_KINDS = ["rest", "busy", "no_hard"] as const;
+export type PatternKind = (typeof PATTERN_KINDS)[number];
+export const MAX_PATTERNS = 14;
+export const MAX_DAY_NOTES = 30;
+export const MAX_NOTE_CHARS = 120;
+export const MAX_BUSY_DAYS = 5;
+export interface SchedulePattern {
+  id: string;
+  weekday: number;
+  kind: PatternKind;
+  note: string | null;
+  source: "user" | "coach";
+  created_at: string;
+}
+export interface DayNote {
+  local_date: string;
+  kind: PatternKind;
+  note: string | null;
+}
+export interface Schedule {
+  mode: ScheduleMode;
+  /** Fixed plans only (0 = Mon). Flexible stores []. */
+  busy_days: number[];
+  patterns: SchedulePattern[];
+  day_notes: DayNote[];
+}
+
+/** The stored `run_plans.schedule` JSON, normalized: `{}` (old plans) = fixed, nothing set. Drops anything malformed. */
+export function normalizeSchedule(raw: unknown): Schedule {
+  const r = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, any>) : {};
+  const mode: ScheduleMode = r.mode === "flexible" ? "flexible" : "fixed";
+  const wd = (x: unknown) => Number.isInteger(x) && (x as number) >= 0 && (x as number) <= 6;
+  const busy = mode === "fixed" && Array.isArray(r.busy_days) ? [...new Set(r.busy_days.filter(wd) as number[])].sort((a, b) => a - b).slice(0, MAX_BUSY_DAYS) : [];
+  const note = (x: unknown) => (typeof x === "string" && x.trim() ? x.trim().slice(0, MAX_NOTE_CHARS) : null);
+  const patterns = (Array.isArray(r.patterns) ? r.patterns : [])
+    .filter((p: any) => p && typeof p.id === "string" && wd(p.weekday) && PATTERN_KINDS.includes(p.kind))
+    .slice(0, MAX_PATTERNS)
+    .map((p: any) => ({ id: p.id, weekday: p.weekday, kind: p.kind, note: note(p.note), source: p.source === "coach" ? "coach" : "user", created_at: typeof p.created_at === "string" ? p.created_at : "" }) as SchedulePattern);
+  const day_notes = (Array.isArray(r.day_notes) ? r.day_notes : [])
+    .filter((n: any) => n && isIsoDate(n.local_date) && PATTERN_KINDS.includes(n.kind))
+    .slice(0, MAX_DAY_NOTES)
+    .map((n: any) => ({ local_date: n.local_date, kind: n.kind, note: note(n.note) }) as DayNote)
+    .sort((a: DayNote, b: DayNote) => a.local_date.localeCompare(b.local_date));
+  return { mode, busy_days: busy, patterns, day_notes };
+}
+
+/** Weekday sets the generator honours: `avoid` = no hard / long (busy days, busy + no_hard patterns), `busy` = easy ≤ 30 min, `rest` = walk. */
+export function scheduleWeekdays(sch: Schedule | null | undefined): { avoid: Set<number>; busy: Set<number>; rest: Set<number> } {
+  const avoid = new Set<number>(), busy = new Set<number>(), rest = new Set<number>();
+  if (!sch) return { avoid, busy, rest };
+  if (sch.mode === "fixed") for (const d of sch.busy_days) (avoid.add(d), busy.add(d));
+  for (const p of sch.patterns) {
+    if (p.kind === "rest") rest.add(p.weekday);
+    else {
+      avoid.add(p.weekday);
+      if (p.kind === "busy") busy.add(p.weekday);
+    }
+  }
+  return { avoid, busy, rest };
+}
+
+/** A busy day's easy run: 30 minutes at the easy pace, at least 1 mi (quarter miles). */
+export function busyCapMi(p: Paces): number {
+  return Math.max(MIN_RUN_MI, Math.floor((1800 / easyMid(p)) * 4) / 4);
+}
+
+/** What a date allows on a flexible plan: its day note, else its weekday's pattern (rest > busy > no_hard). */
+export function constraintFor(sch: Schedule, date: string): PatternKind | null {
+  const n = sch.day_notes.find((x) => x.local_date === date);
+  if (n) return n.kind;
+  const ks = sch.patterns.filter((p) => p.weekday === weekdayIndex(date)).map((p) => p.kind);
+  return ks.includes("rest") ? "rest" : ks.includes("busy") ? "busy" : ks.includes("no_hard") ? "no_hard" : null;
+}
+
+// ── Rest bank (derived at read, never stored) ──
+
+export interface RestBank {
+  days: number;
+  progress: number;
+  cap: number;
+  earn_per_run: number;
+  rest_days_per_week: number;
+  used_this_week: number;
+  /** Additive: days this week with no run and nothing in the bank. */
+  missed_this_week: number;
+  text: string;
+}
+export const REST_BANK_MIN_MI = 0.5;
+/**
+ * R = 7 − runs/week; each run day (≥ 0.5 mi) earns max(R, 1)/runs rest days;
+ * a day without one spends 1 (or is a missed day when the bank is empty).
+ * Cap max(R, 1) + 2 (≤ 6), so 7/6/5/3 runs a week cap at 3/3/4/6; the bank
+ * starts at min(cap, max(R, 1)). Today counts once it has a run.
+ */
+export function restBank(runsPerWeek: number, startDate: string, today: string, milesByDate: Map<string, number>): RestBank {
+  const rpw = clamp(Math.round(runsPerWeek), 1, 7);
+  const R = 7 - rpw;
+  const earn = Math.max(R, 1);
+  const rate = earn / rpw;
+  const cap = Math.min(earn + 2, 6);
+  let bal = Math.min(cap, earn);
+  let used = 0, missed = 0;
+  const monday = weekStart(today);
+  const ran = (d: string) => (milesByDate.get(d) ?? 0) >= REST_BANK_MIN_MI;
+  if (startDate < today) {
+    for (const d of dateRange(startDate, addDays(today, -1))) {
+      if (ran(d)) bal = Math.min(cap, bal + rate);
+      else if (bal >= 1 - 1e-9) {
+        bal = Math.max(0, bal - 1);
+        if (d >= monday) used++;
+      } else if (d >= monday) missed++;
+    }
+  }
+  if (today >= startDate && ran(today)) bal = Math.min(cap, bal + rate);
+  const days = Math.floor(bal + 1e-9);
+  const progress = days >= cap ? 0 : clamp(Math.round((bal - days) * 100) / 100, 0, 0.99);
+  const every = Number.isInteger(rpw / earn) ? `1 every ${rpw / earn} run day${rpw / earn === 1 ? "" : "s"}` : `${earn} every ${rpw} run days`;
+  return {
+    days,
+    progress,
+    cap,
+    earn_per_run: Math.round(rate * 10000) / 10000,
+    rest_days_per_week: R,
+    used_this_week: used,
+    missed_this_week: missed,
+    text: `${days} rest day${days === 1 ? "" : "s"} banked (up to ${cap}). You earn ${every}.`,
+  };
+}
+
+// ── Zone 2 balance (last 28 days up to yesterday) ──
+
+export interface Zone2Balance {
+  window_days: number;
+  planned_min: number;
+  done_min: number;
+  short_min: number;
+  short_mi: number;
+  text: string;
+}
+const steadyMinutes = (day: Day) => day.segments.filter((sg) => sg.kind === "steady").reduce((a, sg) => a + (sg.duration_s ?? (sg.distance_mi ?? 0) * (sg.target_pace_s ?? 600)), 0) / 60;
+/**
+ * Planned = the easy / long / recovery days' steady minutes at target pace
+ * (plus easy miles a flex pick dropped and couldn't fit, `flex_carry_mi`);
+ * done = each such day's zone 2 seconds from its grade (`time_in_zone_s[1]`),
+ * else its runs' moving minutes.
+ */
+export function zone2Balance(today: string, days: Map<string, Day>, runs: ActualRun[], zone2SecondsByDate: Map<string, number | null>, easyPaceS: number): Zone2Balance {
+  const WINDOW = 28;
+  let planned = 0, done = 0;
+  for (const d of dateRange(addDays(today, -WINDOW), addDays(today, -1))) {
+    const day = days.get(d);
+    if (!day) continue;
+    if (day.flex_carry_mi) planned += (day.flex_carry_mi * easyPaceS) / 60;
+    if (day.kind !== "easy" && day.kind !== "long") continue;
+    planned += steadyMinutes(day);
+    const rs = runs.filter((r) => r.local_date === d);
+    if (!rs.length) continue;
+    const z2 = zone2SecondsByDate.get(d);
+    done += (z2 != null ? z2 : rs.reduce((a, r) => a + (r.moving_s ?? r.duration_s), 0)) / 60;
+  }
+  const p = Math.round(planned), dn = Math.round(done);
+  const short = Math.max(0, p - dn);
+  return {
+    window_days: WINDOW,
+    planned_min: p,
+    done_min: dn,
+    short_min: short,
+    short_mi: round1((short * 60) / Math.max(240, easyPaceS)),
+    text: `Zone 2 this month: ${dn} of ${p} min.`,
+  };
+}
+
+// ── Week budget (flexible plans) ──
+
+export interface WeekBudgetItem {
+  local_date: string;
+  kind: DayKind;
+  title: string;
+  distance_mi: number;
+  is_key: boolean;
+  status: "left" | "done" | "dropped" | "rest";
+}
+export interface WeekBudget {
+  monday: string;
+  items: WeekBudgetItem[];
+  miles_planned: number;
+  miles_done: number;
+  text: string;
+}
+export function weekBudget(today: string, days: Map<string, Day>, runs: ActualRun[]): WeekBudget {
+  const monday = weekStart(today);
+  const items: WeekBudgetItem[] = [];
+  for (const d of dateRange(monday, addDays(monday, 6))) {
+    const day = days.get(d);
+    if (!day) continue;
+    for (const x of day.flex_dropped ?? []) items.push({ local_date: x.local_date, kind: x.kind, title: x.title, distance_mi: x.distance_mi, is_key: x.is_key, status: "dropped" });
+    if (day.kind === "walk") {
+      if (day.flex_rest) items.push({ local_date: d, kind: "walk", title: "Rest day", distance_mi: 0, is_key: false, status: "rest" });
+      continue;
+    }
+    const st = dayStatus(day, d, today, runs.filter((r) => r.local_date === d), 0);
+    items.push({ local_date: d, kind: day.kind, title: day.title, distance_mi: day.distance_mi, is_key: day.is_key, status: st === "done" || st === "partial" ? "done" : st === "missed" ? "dropped" : "left" });
+  }
+  items.sort((a, b) => a.local_date.localeCompare(b.local_date));
+  const live = items.filter((i) => i.status === "left" || i.status === "done");
+  const planned = round1(live.reduce((a, i) => a + i.distance_mi, 0));
+  const doneMi = round1(runs.filter((r) => r.local_date >= monday && r.local_date <= today).reduce((a, r) => a + r.distance_mi, 0));
+  const long = live.find((i) => i.kind === "long");
+  const n = (k: DayKind) => live.filter((i) => i.kind === k).length;
+  const strides = live.filter((i) => i.kind === "easy" && days.get(i.local_date)?.spec?.strides).length;
+  const parts = [`This week: ${fmtMi(planned)} mi`];
+  if (long) parts.push(`long ${fmtMi(long.distance_mi)} mi`);
+  if (n("tempo")) parts.push(`${n("tempo")} tempo`);
+  if (n("intervals")) parts.push(`${n("intervals")} intervals`);
+  if (n("race")) parts.push(`${n("race")} race`);
+  if (strides) parts.push(`${strides} strides day${strides === 1 ? "" : "s"}`);
+  return { monday, items, miles_planned: planned, miles_done: doneMi, text: `${parts.join(" · ")}.` };
+}
+
+// ── Mid-run limits (served days, today onward) ──
+
+export interface DayLimits {
+  max_mi: number;
+  hard_finish_ok: boolean;
+  strides_ok: boolean;
+}
+export function dayLimits(date: string, days: Map<string, Day>, history: RunHistoryItem[]): DayLimits {
+  const day = days.get(date);
+  const hardFinish = !days.get(addDays(date, -1))?.is_hard && !days.get(addDays(date, 1))?.is_hard;
+  return { max_mi: spikeLimit(date, history), hard_finish_ok: hardFinish, strides_ok: hardFinish || day?.kind === "easy" };
+}
+/** A plan's history for the spike guard as `validateChanges` sees it (actual before today + planned from today). */
+export function planHistory(ctx: ValidationContext): RunHistoryItem[] {
+  return historyFor(ctx, ctx.days);
+}
+
+export const AUDIBLE_KINDS = ["add_strides", "fast_finish", "go_longer", "cut_short"] as const;
+const SEGMENT_KINDS: SegmentKind[] = ["warmup", "steady", "work", "recover", "cooldown", "walk"];
+/**
+ * The phone's final mid-run prescription (`segments_override`), checked: each
+ * segment sane, total ≤ max(limits.max_mi, day) + 0.25, and new work only when
+ * a hard finish is allowed (strides: `strides_ok`). Returns the field that failed.
+ */
+export function checkSegmentsOverride(day: Day, raw: unknown, limits: DayLimits, ctx: BuildContext): { ok: true; segments: Segment[]; distance_mi: number } | { ok: false; field: string } {
+  if (!Array.isArray(raw) || raw.length < 1 || raw.length > 100) return { ok: false, field: "segments_override" };
+  const num = (v: unknown) => (v == null ? null : Number.isFinite(Number(v)) ? Number(v) : NaN);
+  const segs: Segment[] = [];
+  for (const x of raw as any[]) {
+    if (!x || typeof x !== "object" || !SEGMENT_KINDS.includes(x.kind)) return { ok: false, field: "kind" };
+    const dist = num(x.distance_mi), dur = num(x.duration_s);
+    if (Number.isNaN(dist) || Number.isNaN(dur)) return { ok: false, field: "distance_mi" };
+    if (dist != null && !(dist > 0 && dist <= 30)) return { ok: false, field: "distance_mi" };
+    if (dist == null && (dur == null || dur < 10 || dur > 7200)) return { ok: false, field: "duration_s" };
+    const paces: (number | null)[] = [];
+    for (const k of ["target_pace_s", "pace_low_s", "pace_high_s"]) {
+      const v = num(x[k]);
+      if (v != null && (Number.isNaN(v) || v < 120 || v > 2400)) return { ok: false, field: k };
+      paces.push(v);
+    }
+    const hrN = (k: string) => { const v = num(x[k]); return v != null && v >= 40 && v <= 230 ? Math.round(v) : null; };
+    const int = (k: string, hi: number) => { const v = num(x[k]); return v != null && Number.isInteger(v) && v >= 0 && v <= hi ? v : null; };
+    const t = paces[0] != null ? Math.round(paces[0]) : null;
+    segs.push({
+      kind: x.kind,
+      distance_mi: dist != null ? round2(dist) : null,
+      duration_s: dist == null ? Math.round(dur!) : null,
+      rep: int("rep", 100),
+      reps: int("reps", 100),
+      target_pace_s: t,
+      pace_low_s: paces[1] != null ? Math.round(paces[1]) : t,
+      pace_high_s: paces[2] != null ? Math.round(paces[2]) : t,
+      speed_mph: t ? round1(3600 / t) : null,
+      hr_low: hrN("hr_low"),
+      hr_high: hrN("hr_high"),
+      zone: int("zone", 5),
+      score_by: ["pace", "hr", "pace_and_hr", "effort"].includes(x.score_by) ? x.score_by : null,
+      feel: typeof x.feel === "string" ? x.feel.slice(0, 200) : "",
+    });
+  }
+  const total = segDistance(segs, ctx);
+  if (total > Math.max(limits.max_mi, day.distance_mi) + 0.25 + 1e-9) return { ok: false, field: "total" };
+  const isStride = (s: Segment) => s.kind === "work" && s.duration_s != null && s.duration_s <= 30;
+  const work = (ss: Segment[]) => ss.filter((s) => s.kind === "work");
+  const added = work(segs).length - work(day.segments).length;
+  if (added > 0) {
+    const stridesAdded = work(segs).filter(isStride).length - work(day.segments).filter(isStride).length;
+    const otherAdded = added - Math.max(0, stridesAdded);
+    if (otherAdded > 0 && !limits.hard_finish_ok) return { ok: false, field: "hard_finish" };
+    if (stridesAdded > 0 && !limits.strides_ok) return { ok: false, field: "strides" };
+  }
+  return { ok: true, segments: segs, distance_mi: total };
+}
+
+// ── Today's options (flexible plans) ──
+
+export interface FlexReadiness {
+  energy: number | null;
+  soreness: number | null;
+  time_available_min: number | null;
+  fatigue: boolean;
+  from_checkin: boolean;
+}
+export interface FlexChange {
+  local_date: string;
+  before_title: string | null;
+  after: Day;
+}
+export interface FlexOption {
+  id: string;
+  kind: "session" | "rest" | "own" | "extra";
+  label: string;
+  reason: string;
+  day: Day;
+  changes: FlexChange[];
+  dropped: { local_date: string; title: string; distance_mi: number }[];
+  warnings: string[];
+  recommended: boolean;
+  /** Additive: the code's score (top = recommended). */
+  score: number;
+}
+export interface FlexInput {
+  /** The day the options are for (today or tomorrow). */
+  date: string;
+  /** The plan as `validateChanges` sees it (today = the runner's real today). */
+  vctx: ValidationContext;
+  bctx: BuildContext;
+  schedule: Schedule;
+  runs: ActualRun[];
+  readiness: FlexReadiness;
+  bank: RestBank;
+  zone2: Zone2Balance;
+}
+interface FlexItem {
+  date: string;
+  day: Day;
+}
+interface Arrangement {
+  assign: Map<string, Day | null>;
+  dropped: FlexItem[];
+  moved: number;
+  longBesideHard: number;
+}
+const MAX_FLEX_ATTEMPTS = 12;
+const KIND_WORD: Record<string, string> = { intervals: "intervals", tempo: "tempo", long: "the long run", race: "the race", calibration: "the time trial" };
+const capFirst = (x: string) => x.charAt(0).toUpperCase() + x.slice(1);
+const listWords = (xs: string[]) => (xs.length <= 1 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`);
+
+/**
+ * Today's options on a flexible plan, pure. Items = this week's stored run
+ * days from `date` on, not done; each candidate for today (each distinct
+ * item, rest, an extra easy run when nothing is left, your own run) gets the
+ * remaining items ARRANGED into the remaining days (a bounded permutation
+ * search: ≤ 6 slots, so ≤ 720 assignments): no two hard days in a row
+ * (yesterday and the day after Sunday included), each date's spike limit,
+ * rest / busy / no_hard days honoured. Preferred: fewest days moved, then the
+ * long run not beside a hard day. Items that don't fit are dropped (recovery,
+ * easy, medium-long first; a key session only when nothing key-free works),
+ * dropped easy miles go onto the remaining easy days under their caps, the
+ * rest stays on the zone 2 balance. Every option offered passes
+ * `validateChanges` as a whole change set; one that can't is not offered.
+ */
+export function flexOptions(input: FlexInput): FlexOption[] {
+  const { date, vctx, bctx, schedule: sch, runs, readiness: rd, bank, zone2 } = input;
+  const days = vctx.days;
+  const sunday = addDays(weekStart(date), 6);
+  const span = dateRange(date, sunday);
+  const doneOn = (d: string, day: Day) => runs.filter((r) => r.local_date === d).reduce((a, r) => a + r.distance_mi, 0) >= day.distance_mi * DONE_FRACTION;
+  const allItems: FlexItem[] = [];
+  for (const d of span) {
+    const day = days.get(d);
+    if (day && isRun(day.kind) && !doneOn(d, day)) allItems.push({ date: d, day });
+  }
+  // A race stays on its date: neither moved nor replaced.
+  const pinned = new Set(allItems.filter((i) => i.day.kind === "race" && !i.day.spec?.test).map((i) => i.date));
+  const items = allItems.filter((i) => !pinned.has(i.date));
+  const slots = span.filter((d) => d !== date && !pinned.has(d));
+  const stored = days.get(date) ?? null;
+  const meta = (d: Day | null) => ({ phase: d?.phase ?? "rolling", week_index: d?.week_index ?? 0, flex: false });
+  const walkOn = (d: string) => buildDay({ kind: "walk" }, bctx, meta(days.get(d) ?? stored));
+  const cap30 = busyCapMi(bctx.paces);
+  const weekDays = dateRange(weekStart(date), sunday).map((d) => days.get(d)).filter((x): x is Day => !!x && isRun(x.kind));
+  const weekLong = Math.max(0, ...weekDays.filter((x) => x.kind === "long").map((x) => x.distance_mi));
+  const weekMiles = weekDays.reduce((a, x) => a + x.distance_mi, 0);
+  const easyCapFor = (day: Day) => (weekLong > 0 ? round025(weekLong * (day.spec.medium_long ? MEDIUM_LONG_MAX : EASY_MAX)) : Infinity);
+  const allows = (d: string, day: Day): boolean => {
+    const c = constraintFor(sch, d);
+    if (c === "rest") return false;
+    if (c === "busy") return !day.is_key && !day.is_hard;
+    if (c === "no_hard") return !day.is_hard && day.kind !== "long";
+    return true;
+  };
+  /** An item placed on `d`: a busy day shrinks it to 30 min (no strides). */
+  const fit = (d: string, day: Day): Day => {
+    if (constraintFor(sch, d) === "busy" && (day.distance_mi > cap30 + 1e-9 || day.spec.strides)) {
+      return { ...buildDay({ ...day.spec, distance_mi: Math.min(day.spec.distance_mi ?? day.distance_mi, cap30), strides: false, medium_long: null, note: null }, bctx, meta(day)), note: null };
+    }
+    return day;
+  };
+  const baseHist = [...vctx.actual.filter((r) => r.local_date < vctx.today)];
+  for (const [d, day] of days) if (d >= vctx.today && day.kind !== "walk" && d !== date && !slots.includes(d)) baseHist.push({ local_date: d, distance_mi: day.distance_mi });
+  const histWith = (todayDay: Day | null, assign: Map<string, Day | null>) => {
+    const h = [...baseHist];
+    if (todayDay && todayDay.kind !== "walk" && date >= vctx.today) h.push({ local_date: date, distance_mi: todayDay.distance_mi });
+    for (const [d, x] of assign) if (x && x.kind !== "walk") h.push({ local_date: d, distance_mi: x.distance_mi });
+    return h;
+  };
+  const isHardOn = (d: string, todayDay: Day | null, assign: Map<string, Day | null>): boolean => {
+    if (d === date) return Boolean(todayDay?.is_hard);
+    if (assign.has(d)) return Boolean(assign.get(d)?.is_hard);
+    return Boolean(days.get(d)?.is_hard);
+  };
+  const kindOn = (d: string, todayDay: Day | null, assign: Map<string, Day | null>): Day | null => (d === date ? todayDay : assign.has(d) ? assign.get(d) ?? null : days.get(d) ?? null);
+
+  /** Every valid arrangement of `its` into the slots, best first. */
+  const arrangements = (its: FlexItem[], todayDay: Day | null, dropped: FlexItem[]): Arrangement[] => {
+    if (its.length > slots.length) return [];
+    const order = [...its].sort((a, b) => Number(b.day.is_key) - Number(a.day.is_key) || a.date.localeCompare(b.date));
+    const out: Arrangement[] = [];
+    const assign = new Map<string, Day | null>(slots.map((d) => [d, null]));
+    const at = new Map<FlexItem, string>();
+    const rec = (k: number) => {
+      if (k === order.length) {
+        const a = new Map(assign);
+        const hist = histWith(todayDay, a);
+        for (const [d, x] of a) if (x && x.kind !== "race" && x.distance_mi > spikeLimit(d, hist) + 1e-6) return;
+        let moved = 0, lbh = 0;
+        for (const it of order) if (at.get(it) !== it.date) moved++;
+        for (const d of [date, ...slots]) {
+          const x = kindOn(d, todayDay, a);
+          if (x?.kind === "long" && (isHardOn(addDays(d, -1), todayDay, a) || isHardOn(addDays(d, 1), todayDay, a))) lbh++;
+        }
+        out.push({ assign: a, dropped, moved, longBesideHard: lbh });
+        return;
+      }
+      const it = order[k];
+      for (const d of slots) {
+        if (assign.get(d) || !allows(d, it.day)) continue;
+        const x = fit(d, it.day);
+        if (x.is_hard && (isHardOn(addDays(d, -1), todayDay, assign) || isHardOn(addDays(d, 1), todayDay, assign))) continue;
+        assign.set(d, x);
+        at.set(it, d);
+        rec(k + 1);
+        assign.set(d, null);
+        at.delete(it);
+      }
+    };
+    rec(0);
+    return out.sort((a, b) => a.moved - b.moved || a.longBesideHard - b.longBesideHard);
+  };
+
+  /** The best arrangements for the remaining items, dropping as few (and as little key) as possible. */
+  const arrange = (remaining: FlexItem[], todayDay: Day | null): Arrangement[] => {
+    const all = arrangements(remaining, todayDay, []);
+    if (all.length) return all;
+    const prio = (it: FlexItem) => (it.day.spec.recovery ? 0 : it.day.spec.medium_long ? 2 : 1);
+    const nonKey = remaining.filter((i) => !i.day.is_key).sort((a, b) => prio(a) - prio(b) || b.date.localeCompare(a.date));
+    const keys = remaining.filter((i) => i.day.is_key);
+    for (let k = 1; k <= nonKey.length; k++) {
+      const drop = nonKey.slice(0, k);
+      const r = arrangements(remaining.filter((i) => !drop.includes(i)), todayDay, drop);
+      if (r.length) return r;
+    }
+    for (let kk = 1; kk <= keys.length; kk++) {
+      for (const kd of combinations(keys, kk)) {
+        for (let k = 0; k <= nonKey.length; k++) {
+          const drop = [...kd, ...nonKey.slice(0, k)];
+          const r = arrangements(remaining.filter((i) => !drop.includes(i)), todayDay, drop);
+          if (r.length) return r;
+        }
+      }
+    }
+    return [];
+  };
+
+  type Cand = { id: string; kind: FlexOption["kind"]; day: Day; consumes: FlexItem | null };
+  const cands: Cand[] = [];
+  const todayWord = date === vctx.today ? "today" : "tomorrow";
+  const cToday = constraintFor(sch, date);
+  const seen = new Set<string>();
+  const storedItem = items.find((i) => i.date === date) ?? null;
+  const ordered = storedItem ? [storedItem, ...items.filter((i) => i !== storedItem)] : items;
+  for (const it of ordered) {
+    const key = `${it.day.kind}|${it.day.title}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (!allows(date, it.day)) continue;
+    const d = fit(date, it.day);
+    if (d.is_hard && (days.get(addDays(date, -1))?.is_hard || (!slots.includes(addDays(date, 1)) && days.get(addDays(date, 1))?.is_hard))) continue;
+    cands.push({ id: `session:${it.date}`, kind: "session", day: d, consumes: it });
+  }
+  if (bank.days >= 1 || slots.length + 1 > items.length) cands.push({ id: "rest", kind: "rest", day: { ...walkOn(date), flex_rest: true, title: "Rest day", subtitle: "From your rest bank" }, consumes: null });
+  const easyItems = items.filter((i) => i.day.kind === "easy");
+  const easyShare = easyItems.length ? round025(easyItems.reduce((a, i) => a + i.day.distance_mi, 0) / easyItems.length) : 2;
+  const todayLimit = spikeLimit(date, histWith(null, new Map()));
+  if (!items.length) {
+    const mi = Math.max(MIN_RUN_MI, Math.min(cToday === "busy" ? cap30 : easyShare, Math.floor(todayLimit * 4) / 4));
+    cands.push({ id: "extra", kind: "extra", day: buildDay({ kind: "easy", distance_mi: mi }, bctx, meta(stored)), consumes: null });
+  }
+  {
+    const base = stored && isRun(stored.kind) ? stored.distance_mi : easyShare;
+    const mi = Math.max(MIN_RUN_MI, Math.min(round025(base), Math.floor(todayLimit * 4) / 4));
+    const consumes = storedItem && !storedItem.day.is_key ? storedItem : null;
+    cands.push({ id: "own", kind: "own", day: buildDay({ kind: "easy", distance_mi: mi, own_run: true }, bctx, meta(stored)), consumes });
+  }
+
+  const good = rd.energy != null && rd.energy - (rd.soreness ?? 0) >= 4 && !rd.fatigue;
+  const tired = (rd.soreness != null && rd.soreness >= 6) || (rd.energy != null && rd.energy <= 3) || rd.fatigue;
+  const keyKinds = items.filter((i) => i.day.is_key);
+  const constrainedSlot = slots.find((d) => constraintFor(sch, d) != null);
+
+  const build = (c: Cand): FlexOption | null => {
+    const remaining = items.filter((i) => i !== c.consumes);
+    const arrs = arrange(remaining, c.day);
+    for (const arr of arrs.slice(0, MAX_FLEX_ATTEMPTS)) {
+      const assign = new Map(arr.assign);
+      // Easy days take the recovery role when they follow a hard day (and lose it when they don't).
+      for (const [d, x] of assign) {
+        if (!x || x.kind !== "easy" || x.spec.own_run) continue;
+        const want = isHardOn(addDays(d, -1), c.day, assign);
+        if (Boolean(x.spec.recovery) !== want) assign.set(d, buildDay({ ...x.spec, recovery: want ? true : null, note: null }, bctx, meta(x)));
+      }
+      // Dropped easy miles: onto the remaining easy days, each under its cap and spike limit.
+      let carry = round025(arr.dropped.filter((i) => !i.day.is_key).reduce((a, i) => a + i.day.distance_mi, 0));
+      for (const d of slots) {
+        if (carry < 0.25) break;
+        const x = assign.get(d);
+        if (!x || x.kind !== "easy" || x.spec.own_run || constraintFor(sch, d) === "busy") continue;
+        const room = Math.min(easyCapFor(x) - x.distance_mi, spikeLimit(d, histWith(c.day, assign)) - x.distance_mi);
+        const add = Math.floor(Math.min(room, carry) * 4 + 1e-9) / 4;
+        if (add < 0.25) continue;
+        assign.set(d, buildDay({ ...x.spec, distance_mi: round2((x.spec.distance_mi ?? x.distance_mi) + add), note: null }, bctx, meta(x)));
+        carry = round025(carry - add);
+      }
+      const changes: FlexChange[] = [];
+      for (const d of slots) {
+        const before = days.get(d) ?? null;
+        const after = assign.get(d) ?? (before && before.kind === "walk" ? before : walkOn(d));
+        if (before && before.kind === after.kind && before.title === after.title && Math.abs(before.distance_mi - after.distance_mi) < 0.005) continue;
+        changes.push({ local_date: d, before_title: before?.title ?? null, after });
+      }
+      const dropped = arr.dropped.map((i) => ({ local_date: i.date, title: i.day.title, distance_mi: i.day.distance_mi }));
+      let today: Day = c.day;
+      if (arr.dropped.length || carry >= 0.25) {
+        today = {
+          ...today,
+          ...(arr.dropped.length ? { flex_dropped: arr.dropped.map((i) => ({ local_date: i.date, kind: i.day.kind, title: i.day.title, distance_mi: i.day.distance_mi, is_key: i.day.is_key })) } : {}),
+          ...(carry >= 0.25 ? { flex_carry_mi: carry } : {}),
+        };
+      }
+      const v = validateChanges(vctx, [{ local_date: date, after: today }, ...changes.map((x) => ({ local_date: x.local_date, after: x.after }))]);
+      if (!v.ok) continue;
+      // Score (code). Top = recommended.
+      const warnings: string[] = [];
+      const why: string[] = [];
+      let score = 0;
+      const isKeyToday = c.day.is_key;
+      const easyLike = !c.day.is_hard && c.day.kind !== "long";
+      const mins = Math.round(c.day.est_duration_s / 60);
+      if (c.consumes?.date === date && c.kind === "session") (score += 2, why.push(`It's what the plan has ${todayWord}.`));
+      if (c.kind === "rest" && stored?.kind === "walk") (score += 2, why.push(`The plan has ${todayWord} as a walk day.`));
+      const enoughTime = rd.time_available_min == null || mins <= rd.time_available_min;
+      if (good && enoughTime && isKeyToday) (score += 2, why.push(rd.soreness != null && rd.soreness <= 2 ? "High energy and no soreness: a good day for it." : "Plenty of energy: a good day for it."));
+      if (tired) {
+        if (isKeyToday) (score -= 4, why.push("You're tired or sore: not a day for a hard session."));
+        if (easyLike && c.kind !== "own") (score += 2, why.push(c.kind === "rest" ? "A day off suits how you feel." : "An easy day suits how you feel."));
+        if (c.kind === "rest" && rd.fatigue) (score += 3, why.push("Your recovery signals are low: a rest day helps most."));
+      }
+      if (c.kind !== "rest" && rd.time_available_min != null && mins > rd.time_available_min) {
+        score -= 5;
+        warnings.push(`Needs about ${mins} min; you have ${rd.time_available_min}.`);
+      }
+      const droppedKeys = arr.dropped.filter((i) => i.day.is_key);
+      if (droppedKeys.length) {
+        score -= 3;
+        for (const k of droppedKeys) warnings.push(`${capFirst(KIND_WORD[k.day.kind] ?? k.day.title)} doesn't fit this week.`);
+      }
+      if (carry >= 0.25) warnings.push(`${fmtMi(carry)} mi of easy running doesn't fit this week; it stays on your zone 2 balance.`);
+      // Cramming: three or more key sessions on consecutive days (legal, but the week is squeezed).
+      const seq = [date, ...slots].sort();
+      let runLen = 0;
+      let cram: string[] = [];
+      for (const d of seq) {
+        const x = kindOn(d, c.day, assign);
+        if (x && x.is_key) {
+          runLen++;
+          if (runLen >= 3) cram = seq.filter((q) => q <= d && q > addDays(d, -runLen));
+        } else runLen = 0;
+      }
+      if (cram.length >= 3) {
+        score -= 2;
+        const words = cram.map((d) => KIND_WORD[kindOn(d, c.day, assign)!.kind] ?? kindOn(d, c.day, assign)!.title);
+        warnings.push(`${capFirst(listWords(words))} would all land ${weekdayName(cram[0])}–${weekdayName(cram[cram.length - 1])}.`);
+      }
+      if (isKeyToday && constrainedSlot && !droppedKeys.length && keyKinds.length >= 2) why.push(`${weekdayName(constrainedSlot)} is ${constraintFor(sch, constrainedSlot) === "rest" ? "a rest day" : "busy"}: ${todayWord} keeps the week possible.`);
+      const label = c.kind === "session" ? `${c.day.title} ${todayWord}` : c.kind === "rest" ? `Rest day${bank.days >= 1 ? " (from your bank)" : ""}` : c.kind === "extra" ? `${c.day.title} (extra)` : "Your own run";
+      if (c.kind === "rest" && bank.days < 1) warnings.push("Your rest bank is empty: this counts as a missed day.");
+      if (c.kind === "own") why.push("Run what you like, easy effort; 1 mi or more completes it.");
+      return {
+        id: c.id,
+        kind: c.kind,
+        label,
+        reason: why.join(" ") || (c.kind === "rest" ? "Take the day off; the week's sessions still fit." : "The rest of the week still fits."),
+        day: today,
+        changes,
+        dropped,
+        warnings,
+        recommended: false,
+        score,
+      };
+    }
+    return null;
+  };
+  const opts = cands.map(build).filter((o): o is FlexOption => o != null);
+  // The only option that keeps every key session: +3.
+  const keeps = opts.filter((o) => !(o.day.flex_dropped ?? []).some((x) => x.is_key));
+  if (keyKinds.length && keeps.length === 1) {
+    keeps[0].score += 3;
+    keeps[0].reason = `${keeps[0].reason} It's the only choice that keeps every key session this week.`.trim();
+  }
+  if (!opts.length) return [];
+  let top = opts[0];
+  for (const o of opts) if (o.score > top.score) top = o;
+  top.recommended = true;
+  // Make-up: zone 2 time owed, a good day, and an easy top pick → the same day a little longer.
+  if (zone2.short_mi > 0 && good && (top.kind === "session" || top.kind === "extra") && top.day.kind === "easy" && !top.day.spec.own_run) {
+    const cap = constraintFor(sch, date) === "busy" ? cap30 : easyCapFor(top.day);
+    const hist = histWith(top.day, new Map(top.changes.map((x) => [x.local_date, x.after])));
+    const room = Math.min(zone2.short_mi, cap - top.day.distance_mi, spikeLimit(date, hist) - top.day.distance_mi, weekMiles * 0.1);
+    const add = Math.floor(room * 4 + 1e-9) / 4;
+    if (add >= 0.25) {
+      const grown = { ...buildDay({ ...top.day.spec, distance_mi: round2((top.day.spec.distance_mi ?? top.day.distance_mi) + add), note: null }, bctx, meta(top.day)), ...(top.day.flex_dropped ? { flex_dropped: top.day.flex_dropped } : {}), ...(top.day.flex_carry_mi ? { flex_carry_mi: top.day.flex_carry_mi } : {}) };
+      const v = validateChanges(vctx, [{ local_date: date, after: grown }, ...top.changes.map((x) => ({ local_date: x.local_date, after: x.after }))]);
+      if (v.ok) {
+        const base = grown.title.replace(/ \+ strides$/, "");
+        opts.splice(opts.indexOf(top) + 1, 0, {
+          ...top,
+          id: `makeup:${date}`,
+          label: `${base} (+${fmtMi(add)} make-up)${grown.spec.strides ? " + strides" : ""}`,
+          reason: `You're ${fmtMi(zone2.short_mi)} mi short on zone 2 this month and it's a good day: ${fmtMi(add)} mi more, easy.`,
+          day: grown,
+          recommended: false,
+          score: top.score - 0.5,
+        });
+      }
+    }
+  }
+  return opts;
+}

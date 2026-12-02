@@ -4632,6 +4632,8 @@ export const runPlans = pgTable(
       .defaultNow()
       .notNull(),
     archivedAt: timestamp("archived_at", { withTimezone: true, mode: "string" }),
+    // Flexible plans (Dec 2 2026): { mode, busy_days, patterns, day_notes }; '{}' = fixed, no busy days.
+    schedule: jsonb().default({}).notNull(),
   },
   (table) => [
     uniqueIndex("run_plans_one_active_per_user")
