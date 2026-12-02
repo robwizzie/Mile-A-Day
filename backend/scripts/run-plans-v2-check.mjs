@@ -481,6 +481,8 @@ check("…'half ≈ ~2:00 now, from …' (never a converted 5K) and the projecte
   check("a 10K the phone judged not all-out never sets the half estimate (the 5K does)", src.effort?.distance, "5k");
   const t = E.estimateFor(src.vdot, 13.1094), riegel106 = 1560 * Math.pow(13.1094 / E.DISTANCE_MI["5k"], 1.06);
   check("a 5K stretched to a half uses Riegel 1.10 (slower than the tables' ~1.06)", t > riegel106 + 60, true);
+  const hl = E.goalEstimate(halfGoal, 0, { vdot: 36, profile: E.normalizeProfile({ ...PE, best_efforts: [effs[0], { ...effs[1], all_out: true }] }), today: TD, easy_pace_s: 700 });
+  check("a half whose estimate (from a slow 10K) misses the target, with a 5K well under goal pace → the gap is distance, not speed", [hl.limiter, hl.speed_weeks, /Your speed is already there: your 5K/.test(hl.text)], ["endurance", [0, 0], true]);
   check("…and the label names the effort", /from your 5K on Nov 10 \(26:00\)$/.test(E.goalEstimate(halfGoal, 0, { vdot: 36, profile: PE, today: TD, easy_pace_s: 700 }).now_label), true);
 }
 {

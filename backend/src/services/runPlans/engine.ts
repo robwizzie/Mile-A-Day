@@ -467,6 +467,16 @@ export function estimateSourceFor(p: FitnessProfile | null, distanceMi: number, 
   }
   return { vdot: Math.min(vdot, v), effort: best.e };
 }
+/** The best aged VDOT among hard efforts from 2.5 mi up to half of `distanceMi`, capped at `vdot`; null if none. */
+export function shorterEffortVdot(p: FitnessProfile | null, distanceMi: number, vdot: number): { vdot: number; effort: BestEffort } | null {
+  let best: { vdot: number; effort: BestEffort } | null = null;
+  for (const e of p?.best_efforts ?? []) {
+    if (e.all_out === false || (effortMi(e) ?? 0) <= SPEED_EFFORT_MAX_MI || (effortMi(e) ?? Infinity) > distanceMi / 2) continue;
+    const v = decayedVdot(e, p?.as_of);
+    if (v != null && (!best || v > best.vdot)) best = { vdot: v, effort: e };
+  }
+  return best ? { vdot: Math.min(vdot, best.vdot), effort: best.effort } : null;
+}
 export function estimateVdotFor(p: FitnessProfile | null, distanceMi: number, vdot: number): number {
   return estimateSourceFor(p, distanceMi, vdot).vdot;
 }
@@ -3109,7 +3119,15 @@ export function goalEstimate(
   base.longest_run_mi = longest;
   const need = longRunNeededMi(g);
   base.long_run_needed_mi = need;
-  const sw = speedWeeks(vEst, vNeed);
+  // Speed = can you already run the goal's pace over a SHORTER race? Judged
+  // from the best hard effort of 2.5 mi up to half the goal's distance (a 5K
+  // or 10K for a half), never from the goal-distance estimate, which is that
+  // effort stretched out and so measures endurance too. David's half said
+  // "the gap is speed" while his 5K pace (8:22/mi) was far under the half's
+  // 11:26/mi; what he lacks is holding it for 13 miles (Dec 2 2026). No
+  // shorter effort (a 5K goal): the estimate itself, as before.
+  const speedSrc = shorterEffortVdot(ctx.profile, d, ctx.vdot);
+  const sw = speedWeeks(speedSrc?.vdot ?? vEst, vNeed);
   const planWeeksToNeed = ctx.gen && (longest ?? 0) < need - 0.05 ? planLongRunWeeks(ctx.gen, ctx.today, need) : null;
   const ew: [number, number] = planWeeksToNeed != null ? [planWeeksToNeed, planWeeksToNeed + 1] : enduranceWeeks(longest, need);
   base.speed_weeks = sw;
@@ -3143,7 +3161,7 @@ export function goalEstimate(
   if (a) base.text = `Done: ${goalTxt} on ${a.local_date} (${formatDuration(a.seconds)}).`;
   else if (base.limiter == null) base.text = `You're ready for ${goalTxt} now (${base.now_label}).`;
   else if (base.limiter === "endurance")
-    base.text = `${sw[1] === 0 ? `Your speed is already there (${base.now_label}). ` : ""}The gap is distance: longest run ${longest != null ? `${fmtMi(longest)} mi` : "unknown"}, the plan builds it to ${fmtMi(need)} mi. About ${weeksText(w)}.`;
+    base.text = `${sw[1] === 0 ? (speedSrc && g.target_s ? `Your speed is already there: ${effortSourceLabel(speedSrc.effort)} is faster than the goal's ${formatPace(Math.floor(g.target_s / d))}/mi. ` : `Your speed is already there (${base.now_label}). `) : ""}The gap is distance: longest run ${longest != null ? `${fmtMi(longest)} mi` : "unknown"}, the plan builds it to ${fmtMi(need)} mi. About ${weeksText(w)}.`;
   else {
     const big = w[0] >= 26 ? `a big jump: roughly ${Math.round(w[0] / 4.35)}–${Math.round(w[1] / 4.35)} months` : `about ${weeksText(w)}`;
     base.text = `From ~${formatDuration(now)} this is ${big}.${base.checkpoints.length ? ` Checkpoints: ${base.checkpoints.map((c) => c.label.split(" ")[0]).join(", then ")}.` : ""}`;
