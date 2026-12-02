@@ -262,6 +262,12 @@ struct RunFitnessEffort {
     let date: Date
     let localDate: String
     let indoor: Bool
+    /// The stretch held an even pace (400 m chunks within 10%, `pacingCV`).
+    /// A race or test is even; the fastest 10K inside a run of alternating
+    /// 8:41 and 11:24 miles (David's Aug 2, Dec 2 2026) or of 4 easy miles
+    /// then 2 fast ones is a training run, never `all_out`. Whole-run
+    /// efforts from the history (one coarse sample) can't tell, so true.
+    var even: Bool = true
 }
 
 struct RunFitnessComputation: Sendable {
@@ -914,6 +920,8 @@ struct RunFitnessComputation: Sendable {
         // running; a hard-but-controlled run is not).
         let typical = (p.easy_pace_s ?? p.steady_segments?.median_pace_s).map(Double.init)
         func allOut(_ e: RunFitnessEffort) -> Bool? {
+            // An uneven stretch is a training run, whatever its pace.
+            if !e.even { return false }
             guard let typical, typical > 0 else { return nil }
             let pace = e.seconds / (e.meters / mile)
             // Easy pace roughly holds for ~an hour; shorter races are faster.
@@ -1147,6 +1155,7 @@ struct RunFitnessComputation: Sendable {
         let m = r.meters
         guard m.reduce(0, +) >= target else { return nil }
         var best: Double = .infinity
+        var bestRange = 0..<0
         var lo = 0
         var sum = 0.0
         for hi in 0..<m.count {
@@ -1160,14 +1169,40 @@ struct RunFitnessComputation: Sendable {
                 let over = sum - target
                 let lastFrac = m[hi] > 0 ? min(over / m[hi], 1) : 0
                 let t = Double(hi - lo + 1) * RunFitnessTimeline.bucket - lastFrac * RunFitnessTimeline.bucket
-                best = min(best, t)
+                if t < best {
+                    best = t
+                    bestRange = lo..<(hi + 1)
+                }
             }
         }
         guard best.isFinite else { return nil }
         // Implausible (faster than 4:00/mi for this runner population): a
         // GPS jump or a bad sample, not an effort.
         guard best / (target / mile) >= 240 else { return nil }
-        return RunFitnessEffort(meters: target, seconds: best, date: r.start, localDate: r.localDate, indoor: r.indoor)
+        let cv = pacingCV(Array(m[bestRange]))
+        return RunFitnessEffort(meters: target, seconds: best, date: r.start, localDate: r.localDate, indoor: r.indoor,
+                                even: cv.map { $0 <= 0.10 } ?? true)
+    }
+
+    /// Coefficient of variation of the pace over ~400 m chunks of a stretch
+    /// (bucketed metres); nil with fewer than 4 chunks.
+    static func pacingCV(_ meters: [Double]) -> Double? {
+        var paces: [Double] = []
+        var chunkM = 0.0, chunkS = 0.0
+        for x in meters {
+            chunkM += x
+            chunkS += RunFitnessTimeline.bucket
+            if chunkM >= 400 {
+                paces.append(chunkS / chunkM)
+                chunkM = 0
+                chunkS = 0
+            }
+        }
+        guard paces.count >= 4 else { return nil }
+        let mean = paces.reduce(0, +) / Double(paces.count)
+        guard mean > 0 else { return nil }
+        let sd = (paces.map { ($0 - mean) * ($0 - mean) }.reduce(0, +) / Double(paces.count)).squareRoot()
+        return sd / mean
     }
 
     private static func bestDistance(_ r: RunFitnessTimeline, seconds: Double) -> Double? {
