@@ -1,7 +1,8 @@
 import SwiftUI
 
 // Plan home (mockup screens 4, 11, 12): the tier badge, goals line, pending-
-// proposal banner, the week strip with walk days, today's card (shoe +
+// proposal banner, the week strip with walk days (flexible plans: the week
+// budget card and today's options, `RunPlanFlexViews.swift`), today's card (shoe +
 // treadmill chips, Flamey's note), walk-day suggestion cards, Start today's
 // run, and Ask Flamey (AI tiers) or the formula-tier note.
 
@@ -64,7 +65,10 @@ struct RunPlanHomeView: View {
                 showConsent = true
             }
         }
-        .refreshable { await store.refresh() }
+        .refreshable {
+            await store.refresh()
+            if store.isFlexible { await store.loadFlexOptions(force: true) }
+        }
         .preferredColorScheme(.dark)
     }
 
@@ -82,6 +86,11 @@ struct RunPlanHomeView: View {
                 .buttonStyle(.plain)
         }
         weekPager(current.plan)
+        // Flexible plan: what the week still needs (this week only).
+        if current.plan.isFlexible, weekKey == thisWeek,
+           current.plan.week_budget != nil || current.plan.rest_bank != nil || current.plan.zone2 != nil {
+            RunPlanFlexWeekCard(plan: current.plan)
+        }
         ForEach(store.suggestions) { s in
             RunPlanWalkSuggestionCard(proposal: s, busy: busyId == s.id) { apply in
                 Task { await decide(s, apply: apply) }
@@ -93,6 +102,11 @@ struct RunPlanHomeView: View {
         if selectedKey != todayKey {
             otherDay(selectedKey)
         } else if let today = current.today {
+            // Flexible plan: today's options first; the card below is the
+            // day as it stands (it changes with a pick).
+            if current.plan.isFlexible, !today.dayStatus.isComplete {
+                RunPlanFlexTodaySection(date: todayKey, title: String(localized: "Pick today's run"))
+            }
             RPV2TodayCard(day: today, treadmill: treadmill, today: todayKey)
             if today.isWalk {
                 RunPlanWalkDayStepsCard()
@@ -102,6 +116,9 @@ struct RunPlanHomeView: View {
                 seeHowItWent(id)
             }
         } else if let next = current.next_run {
+            if current.plan.isFlexible {
+                RunPlanFlexTodaySection(date: todayKey, title: String(localized: "Pick today's run"))
+            }
             nextRun(next)
         }
         if tier.isAI {
@@ -479,97 +496,6 @@ struct RunPlanWalkDayStepsCard: View {
                 .madFont(size: 11, design: .rounded)
                 .foregroundStyle(.white.opacity(0.5))
                 .padding(.top, 8)
-        }
-    }
-}
-
-// MARK: - Ask Flamey
-
-struct RunPlanChatView: View {
-    @Environment(\.dismiss) private var dismiss
-    @State private var messages: [RunPlanChatMessage] = []
-    @State private var draft = ""
-    @State private var sending = false
-    @ObservedObject private var store = RunPlanV2Store.shared
-
-    var body: some View {
-        NavigationStack {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 10) {
-                        FlameyNote(text: String(localized: "Ask me anything about your plan: why a run is there, moving a day, how a run went. If something should change, I'll suggest it and you decide."))
-                        ForEach(messages) { m in bubble(m).id(m.id) }
-                        if sending {
-                            HStack(spacing: 8) { FlameyAvatar(size: 22); ProgressView().tint(.white) }
-                        }
-                        if !store.pendingProposals.isEmpty {
-                            RPV2Notice(icon: "sparkles", text: String(localized: "Suggested changes wait on your plan. Nothing changes until you decide."),
-                                       tint: RPV2Colors.gold, fill: RPV2Colors.gold.opacity(0.1))
-                        }
-                    }
-                    .padding(16)
-                }
-                .onChange(of: messages.count) { _, _ in
-                    if let last = messages.last { withAnimation { proxy.scrollTo(last.id, anchor: .bottom) } }
-                }
-            }
-            .safeAreaInset(edge: .bottom) { composer }
-            .background(Color.black.ignoresSafeArea())
-            .navigationTitle(String(localized: "Ask Flamey"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button(String(localized: "Done")) { dismiss() } }
-            }
-        }
-        .preferredColorScheme(.dark)
-    }
-
-    private func bubble(_ m: RunPlanChatMessage) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            if m.role == .flamey { FlameyAvatar(size: 22) } else { Spacer(minLength: 40) }
-            Text(m.text)
-                .madFont(size: 14, design: .rounded)
-                .foregroundStyle(.white)
-                .padding(10)
-                .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(m.role == .user ? RPV2Colors.red.opacity(0.35) : Color.white.opacity(0.07)))
-                .fixedSize(horizontal: false, vertical: true)
-            if m.role == .flamey { Spacer(minLength: 24) }
-        }
-    }
-
-    private var composer: some View {
-        HStack(spacing: 8) {
-            TextField(String(localized: "Ask Flamey about your plan…"), text: $draft, axis: .vertical)
-                .madFont(size: 14, design: .rounded)
-                .lineLimit(1...4)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
-                .background(Capsule().fill(Color.white.opacity(0.08)))
-            Button { send() } label: {
-                Circle().fill(RPV2Colors.red).frame(width: 34, height: 34)
-                    .overlay(Image(systemName: "paperplane.fill").font(.system(size: 14, weight: .bold)).foregroundStyle(.white))
-            }
-            .accessibilityLabel(String(localized: "Send"))
-            .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || sending)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(Color.black)
-    }
-
-    private func send() {
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        draft = ""
-        let history = messages
-        messages.append(RunPlanChatMessage(role: .user, text: text))
-        sending = true
-        Task {
-            let reply = await RunPlanCoach.ask(text, history: history)
-            sending = false
-            messages.append(RunPlanChatMessage(role: .flamey, text: reply
-                ?? String(localized: "I can't answer right now. Your plan is still on, and the rules keep it safe.")))
         }
     }
 }

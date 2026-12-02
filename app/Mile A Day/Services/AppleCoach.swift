@@ -152,9 +152,27 @@ final class AppleCoach {
         return (nil, nil)
     }
 
-    /// Ask Flamey (plan home chat). Returns Flamey's reply; a change he
-    /// suggests arrives in the store as a pending proposal.
-    func ask(_ message: String, history: [RunPlanChatMessage]) async -> String? {
+    /// Patterns and day notes Flamey suggested (flexible plans, contract
+    /// §7). Nothing is saved: the chat shows each as a card and only the
+    /// runner's Save writes it (`RunPlanCoach.save`).
+    private(set) var pendingSuggestions: [RunPlanCoachSuggestion] = []
+
+    func collect(_ suggestions: [RunPlanCoachSuggestion]) {
+        for s in suggestions where !pendingSuggestions.contains(where: { $0.id == s.id }) {
+            pendingSuggestions.append(s)
+        }
+    }
+
+    /// Hands the waiting suggestions to the chat (once).
+    func takeSuggestions() -> [RunPlanCoachSuggestion] {
+        defer { pendingSuggestions = [] }
+        return pendingSuggestions
+    }
+
+    /// Ask Flamey (plan home chat). Returns Flamey's reply and the proposals
+    /// he made this turn (also in the store as pending); suggestions land in
+    /// `pendingSuggestions`.
+    func ask(_ message: String, history: [RunPlanChatMessage]) async -> (reply: String, proposals: [RunPlanV2Proposal])? {
         guard Self.isAvailable else { return nil }
         #if canImport(FoundationModels)
         if #available(iOS 26.0, *) {
@@ -233,6 +251,94 @@ final class AppleCoach {
         UserDefaults.standard.set(today, forKey: limitToldKey)
         RunPlanV2Store.shared.noteCoachFallback(String(localized:
             "You've used today's Apple Intelligence allowance, so your plan follows the formula until tomorrow."))
+    }
+}
+
+/// A pattern or a one-off day note the coach suggested (flexible plans).
+/// Never saved by the coach: the runner taps Save in the chat.
+enum RunPlanCoachSuggestion: Hashable, Identifiable {
+    case pattern(RunPlanV2PatternSuggestion)
+    case dayNote(RunPlanV2DayNoteSuggestion)
+
+    var id: String {
+        switch self {
+        case .pattern(let p): return "pattern|\(p.weekday)|\(p.kind)"
+        case .dayNote(let n): return "note|\(n.local_date)|\(n.kind)"
+        }
+    }
+}
+
+/// Flexible plans: the phone's half of planning the day with the coach
+/// (contract §4, §5, §7). Dates and weekdays are worked out here, never by
+/// the model; the options are the server's.
+enum RunPlanFlex {
+    static let kinds = ["rest", "busy", "no_hard"]
+    /// Index = the contract's weekday (0 = Monday … 6 = Sunday).
+    static let weekdays = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+
+    /// 0 = Monday … 6 = Sunday for a "YYYY-MM-DD" key.
+    static func weekdayIndex(of key: String) -> Int? {
+        guard let d = RunPlanV2Date.date(from: key) else { return nil }
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = .current
+        return (cal.component(.weekday, from: d) + 5) % 7
+    }
+
+    /// "today" / "tomorrow" / a weekday name → its next date (today
+    /// counts); `nextWeek` = the one after that.
+    static func dateKey(for day: String, nextWeek: Bool = false,
+                        today: String = RunPlanV2Date.todayKey()) -> String? {
+        let d = day.lowercased()
+        var offset: Int
+        if d == "today" {
+            offset = 0
+        } else if d == "tomorrow" {
+            offset = 1
+        } else if let target = weekdays.firstIndex(of: d), let now = weekdayIndex(of: today) {
+            offset = (target - now + 7) % 7
+        } else {
+            return nil
+        }
+        if nextWeek { offset += 7 }
+        return RunPlanV2Date.addingDays(offset, to: today)
+    }
+
+    static func cleanNote(_ s: String) -> String? {
+        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.isEmpty ? nil : String(t.prefix(120))
+    }
+
+    /// "Today is Wednesday 2026-12-02." (the model maps "Friday" to a day
+    /// name; the code maps the name to a date).
+    static func todayLine(_ today: String = RunPlanV2Date.todayKey()) -> String {
+        let name = weekdayIndex(of: today).map { weekdays[$0].capitalized } ?? ""
+        return "Today is \(name) \(today)."
+    }
+
+    static func optionIds(_ r: RunPlanV2FlexOptions) -> Set<String> {
+        Set(r.options.map(\.id))
+    }
+
+    /// `/flex/options` as compact lines for the model, ids first.
+    static func describe(_ r: RunPlanV2FlexOptions, wide: Bool) -> String {
+        var out: [String] = []
+        if let t = r.rest_bank?.text, !t.isEmpty { out.append("Rest bank: \(t)") }
+        for o in r.options.prefix(wide ? 8 : 5) {
+            var s = "id=\(o.id) \"\((o.label ?? "option").prefix(60))\""
+            if o.isRecommended { s += " [recommended]" }
+            if let day = o.day { s += " | " + AppleCoachPrompt.line(day) }
+            if let why = o.reason, !why.isEmpty { s += " | why: \(why.prefix(wide ? 300 : 140))" }
+            let moved: [String] = o.changes.compactMap { (c: RunPlanV2FlexChange) -> String? in
+                guard let d = c.local_date else { return nil }
+                return d + ((c.after?.title).map { " becomes \($0)" } ?? "")
+            }
+            if !moved.isEmpty { s += " | moves: " + moved.prefix(3).joined(separator: ", ") }
+            let dropped: [String] = o.dropped.compactMap { (d: RunPlanV2FlexDropped) -> String? in d.title }
+            if !dropped.isEmpty { s += " | drops: " + dropped.prefix(3).joined(separator: ", ") }
+            if !o.warnings.isEmpty { s += " | warning: " + o.warnings.prefix(2).joined(separator: "; ") }
+            out.append(s)
+        }
+        return out.joined(separator: "\n")
     }
 }
 
@@ -345,6 +451,17 @@ enum AppleCoachPrompt {
     at most 10% over the 30-day longest. R6 start from recent volume, about 10%/week, cutback every 4th. \
     R7 easy = zone 2 by heart rate. R8 long-run decoupling over 10% = hold. R9 target RPE easy 3, long 4, \
     tempo 7, intervals 8. R10 resting HR up 7+ on 2 of 3 days = easy instead of hard.
+    """
+
+    /// Added on flexible plans (about 140 tokens).
+    static let flexInstructions = """
+    Flexible plan: the runner picks each day's run with you.
+    - Before suggesting today's or tomorrow's run, call day_options. Choose only an id it returned (never invent \
+    a run, distance or option) and put it to the runner with propose_option.
+    - Look at the rest of the week: each option's reason says what it does to the week's key sessions.
+    - Something that repeats ("every Thursday") = call suggest_pattern. A one-off ("dinner Friday") = call \
+    suggest_day_note. Both only ask: nothing is saved until the runner taps Save, so ask if they want it saved.
+
     """
 
     /// What the on-device model gets instead of `instructions`.
@@ -971,6 +1088,188 @@ final class ProposalBox: @unchecked Sendable {
     var all: [RunPlanV2Proposal] { lock.lock(); defer { lock.unlock() }; return items }
 }
 
+/// One turn's flexible-plan state: the option ids `day_options` returned
+/// (so `propose_option` can only pick one the code computed) and the
+/// suggestions made (shown in the chat, saved only on the runner's Save).
+final class FlexTurnBox: @unchecked Sendable {
+    private let lock = OSAllocatedUnfairLock()
+    private var ids: [String: Set<String>] = [:]
+    private var items: [RunPlanCoachSuggestion] = []
+
+    func setOptions(_ optionIds: Set<String>, date: String) {
+        lock.lock(); ids[date] = optionIds; lock.unlock()
+    }
+
+    /// Nil = `day_options` wasn't called for that date this turn.
+    func knows(_ id: String, date: String) -> Bool? {
+        lock.lock(); defer { lock.unlock() }
+        return ids[date].map { $0.contains(id) }
+    }
+
+    /// False when it's a repeat or the turn already has three.
+    func add(_ s: RunPlanCoachSuggestion) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard items.count < 3, !items.contains(where: { $0.id == s.id }) else { return false }
+        items.append(s)
+        return true
+    }
+
+    var suggestions: [RunPlanCoachSuggestion] { lock.lock(); defer { lock.unlock() }; return items }
+
+    /// For the call log.
+    var summary: String {
+        suggestions.map(\.id).joined(separator: ", ")
+    }
+}
+
+// MARK: - Flexible-plan tools (contract §7)
+
+@available(iOS 26.0, *)
+struct DayOptionsTool: Tool {
+    let recorder: AppleCoachCallRecorder
+    let turn: FlexTurnBox
+    let wide: Bool
+    let name = "day_options"
+    let description = "Flexible plan: the app's computed, rule-checked run choices for a day, each with an id. Call before suggesting a run."
+
+    @Generable
+    struct Arguments {
+        @Guide(description: "Which day", .anyOf(["today", "tomorrow"]))
+        var day: String
+    }
+
+    func call(arguments: Arguments) async throws -> String {
+        guard let date = RunPlanFlex.dateKey(for: arguments.day == "tomorrow" ? "tomorrow" : "today") else {
+            return "No options for that day."
+        }
+        do {
+            let result = try await RunPlanV2Service.flexOptions(date: date)
+            turn.setOptions(RunPlanFlex.optionIds(result), date: date)
+            let text = RunPlanFlex.describe(result, wide: wide)
+            recorder.tool(name, ok: true, summary: text)
+            return text.isEmpty ? "No options for that day." : "Options for \(date):\n" + text
+        } catch {
+            recorder.tool(name, ok: false, summary: "\(error)")
+            return "No options available (\((error as? RunPlanV2Error)?.message ?? "error"))."
+        }
+    }
+}
+
+/// Puts one computed option in front of the runner as a PENDING
+/// `flex_pick` proposal (`POST /flex/propose`); the chat card applies it.
+@available(iOS 26.0, *)
+struct ProposeOptionTool: Tool {
+    let recorder: AppleCoachCallRecorder
+    let turn: FlexTurnBox
+    let proposals: ProposalBox
+    let name = "propose_option"
+    let description = "Flexible plan: suggest one option from day_options to the runner (they apply it or keep their plan)."
+
+    @Generable
+    struct Arguments {
+        @Guide(description: "The same day you asked day_options for", .anyOf(["today", "tomorrow"]))
+        var day: String
+        @Guide(description: "An id exactly as day_options returned it")
+        var option_id: String
+    }
+
+    func call(arguments: Arguments) async throws -> String {
+        guard let date = RunPlanFlex.dateKey(for: arguments.day == "tomorrow" ? "tomorrow" : "today") else {
+            return "Couldn't propose that right now."
+        }
+        let id = arguments.option_id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard turn.knows(id, date: date) == true else {
+            recorder.tool(name, ok: false, summary: "unknown option \(id) for \(date)")
+            return "That isn't an id day_options returned for \(date). Call day_options and pick one of its ids."
+        }
+        do {
+            let p = try await RunPlanV2Service.flexPropose(date: date, optionId: id, source: "apple")
+            proposals.add(p)
+            recorder.tool(name, ok: true, summary: "\(id): \(p.title ?? "proposed")")
+            return "Proposed. The runner sees it under your reply and decides."
+        } catch let e as RunPlanV2Error {
+            recorder.tool(name, ok: false, summary: e.message)
+            if case .invalid(let code) = e, code == "option_gone" {
+                return "That option is gone (the plan changed). Call day_options again."
+            }
+            return AppleCoachPrompt.violations(e) ?? "Couldn't propose that (\(e.message))."
+        } catch {
+            recorder.tool(name, ok: false, summary: "\(error)")
+            return "Couldn't propose that right now."
+        }
+    }
+}
+
+/// Writes NOTHING: the suggestion shows in the chat with a Save button.
+@available(iOS 26.0, *)
+struct SuggestPatternTool: Tool {
+    let recorder: AppleCoachCallRecorder
+    let turn: FlexTurnBox
+    let name = "suggest_pattern"
+    let description = "Flexible plan: offer to remember a weekly pattern the runner mentioned. Saved only if they tap Save."
+
+    @Generable
+    struct Arguments {
+        @Guide(description: "The weekday it repeats on", .anyOf(["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]))
+        var weekday: String
+        @Guide(description: "rest = no run; busy = short easy run only; no_hard = no hard or long run", .anyOf(["rest", "busy", "no_hard"]))
+        var kind: String
+        @Guide(description: "The runner's reason in a few words, e.g. Thursday nights out")
+        var note: String
+    }
+
+    func call(arguments: Arguments) async throws -> String {
+        guard let weekday = RunPlanFlex.weekdays.firstIndex(of: arguments.weekday.lowercased()),
+              RunPlanFlex.kinds.contains(arguments.kind) else {
+            recorder.tool(name, ok: false, summary: "bad args \(arguments.weekday) \(arguments.kind)")
+            return "Use a weekday name and one of rest, busy, no_hard."
+        }
+        let s = RunPlanV2PatternSuggestion(weekday: weekday, kind: arguments.kind,
+                                           note: RunPlanFlex.cleanNote(arguments.note))
+        let added = turn.add(.pattern(s))
+        recorder.tool(name, ok: added, summary: "\(arguments.weekday) \(arguments.kind): \(arguments.note.prefix(120))")
+        return added
+            ? "Offered. The runner sees a Save button; nothing is saved unless they tap it."
+            : "Already offered."
+    }
+}
+
+/// Writes NOTHING: the suggestion shows in the chat with a Save button.
+@available(iOS 26.0, *)
+struct SuggestDayNoteTool: Tool {
+    let recorder: AppleCoachCallRecorder
+    let turn: FlexTurnBox
+    let name = "suggest_day_note"
+    let description = "Flexible plan: offer to note a one-off day (a dinner, travel). Saved only if they tap Save."
+
+    @Generable
+    struct Arguments {
+        @Guide(description: "The day", .anyOf(["today", "tomorrow", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]))
+        var day: String
+        @Guide(description: "true only when the runner means that weekday a week later than its next one")
+        var next_week: Bool
+        @Guide(description: "rest = no run; busy = short easy run only; no_hard = no hard or long run", .anyOf(["rest", "busy", "no_hard"]))
+        var kind: String
+        @Guide(description: "The runner's reason in a few words, e.g. Dinner out")
+        var note: String
+    }
+
+    func call(arguments: Arguments) async throws -> String {
+        guard RunPlanFlex.kinds.contains(arguments.kind),
+              let date = RunPlanFlex.dateKey(for: arguments.day, nextWeek: arguments.next_week) else {
+            recorder.tool(name, ok: false, summary: "bad args \(arguments.day) \(arguments.kind)")
+            return "Use today, tomorrow or a weekday name, and one of rest, busy, no_hard."
+        }
+        let s = RunPlanV2DayNoteSuggestion(local_date: date, kind: arguments.kind,
+                                           note: RunPlanFlex.cleanNote(arguments.note))
+        let added = turn.add(.dayNote(s))
+        recorder.tool(name, ok: added, summary: "\(date) \(arguments.kind): \(arguments.note.prefix(120))")
+        return added
+            ? "Offered for \(date). The runner sees a Save button; nothing is saved unless they tap it."
+            : "Already offered."
+    }
+}
+
 // MARK: - The engine
 
 @available(iOS 26.0, *)
@@ -1000,6 +1299,27 @@ struct AppleCoachEngine {
                                                         with: AppleCoachPrompt.rulesDigestCompact)
         let s = LanguageModelSession(model: SystemLanguageModel.default, tools: tools, instructions: compact)
         return Model(session: s, name: "apple-on-device", wide: false)
+    }
+
+    /// Whether `session(size, …)` will get the cloud model (same test),
+    /// so a job can pick its tools before the session exists.
+    private func isWide(_ size: Size) -> Bool {
+        #if compiler(>=6.4)
+        if #available(iOS 27.0, *), size == .big, AppleCoach.cloudAvailable, !AppleCoach.shared.dailyLimitHitToday {
+            return true
+        }
+        #endif
+        return false
+    }
+
+    /// The four flexible-plan tools (contract §7). On-device they replace
+    /// the plan-edit tools: the window can't hold both.
+    private func flexTools(_ recorder: AppleCoachCallRecorder, turn: FlexTurnBox, proposals: ProposalBox,
+                           wide: Bool) -> [any Tool] {
+        [DayOptionsTool(recorder: recorder, turn: turn, wide: wide),
+         ProposeOptionTool(recorder: recorder, turn: turn, proposals: proposals),
+         SuggestPatternTool(recorder: recorder, turn: turn),
+         SuggestDayNoteTool(recorder: recorder, turn: turn)]
     }
 
     /// The cloud model's daily allowance ran out.
@@ -1134,12 +1454,26 @@ struct AppleCoachEngine {
         let store = RunPlanV2Store.shared
         guard let today = store.today else { return (nil, nil) }
         let recorder = AppleCoachCallRecorder()
-        let tools: [any Tool] = [GetOptionsTool(recorder: recorder), ValidateTool(recorder: recorder)]
+        // A flexible plan picks today from the server's options (contract
+        // §7), so its check-in gets the flex tools instead of free edits.
+        let flexible = RunPlanCoach.isFlexiblePlan
+        let turn = FlexTurnBox()
+        let box = ProposalBox()
+        let tools: [any Tool]
+        var instructions = AppleCoachPrompt.instructions
+        if flexible {
+            tools = flexTools(recorder, turn: turn, proposals: box, wide: isWide(.small))
+            instructions += "\n" + AppleCoachPrompt.flexInstructions
+        } else {
+            tools = [GetOptionsTool(recorder: recorder), ValidateTool(recorder: recorder)]
+        }
         // Short job: the on-device model unless the cloud one is clearly better here.
-        guard let m = session(.small, tools: tools, instructions: AppleCoachPrompt.instructions) else { return (nil, nil) }
+        guard let m = session(.small, tools: tools, instructions: instructions) else { return (nil, nil) }
         var lines = ["Today: \(AppleCoachPrompt.line(today))"]
+        if flexible { lines.append(RunPlanFlex.todayLine()) }
         if let limit = (try? await RunPlanV2Service.coachContext(daysBack: 3, daysAhead: 3))?.0 {
-            let room = promptBudget(wide: m.wide, toolCount: tools.count) - 400
+            let flexCost = flexible ? AppleCoachPrompt.tokens(AppleCoachPrompt.flexInstructions) : 0
+            let room = promptBudget(wide: m.wide, toolCount: tools.count) - 400 - flexCost
             lines.append(AppleCoachPrompt.trimmed(AppleCoachPrompt.context(limit, wide: false), budget: room))
         }
         var checkin = "Before-the-run check-in:"
@@ -1152,14 +1486,23 @@ struct AppleCoachEngine {
         if let f = formulaProposal {
             lines.append("The app's rule-based suggestion: \(f.title ?? "") — \(f.reason ?? "")")
         }
-        lines.append("Reply to the runner, and if today's run should change, propose today's new version (use get_options for numbers). Keep it within about 10% unless they asked to go further.")
+        if flexible {
+            lines.append("Reply to the runner. Call day_options for today and use propose_option for the option that fits how they feel and the rest of the week; set propose to false (the option is the change).")
+        } else {
+            lines.append("Reply to the runner, and if today's run should change, propose today's new version (use get_options for numbers). Keep it within about 10% unless they asked to go further.")
+        }
         let prompt = lines.joined(separator: "\n")
         do {
             let response = try await m.session.respond(to: prompt, generating: CheckinDecision.self)
             let d = response.content
             var proposal: RunPlanV2Proposal?
             var err: String?
-            if d.propose {
+            // Flexible: only a computed option may change the day.
+            let picked = box.all
+            picked.forEach { store.absorb($0) }
+            proposal = picked.first(where: { $0.touches(today.dateKey) }) ?? picked.first
+            AppleCoach.shared.collect(turn.suggestions)
+            if d.propose, !flexible {
                 var spec = d.today
                 spec.local_date = today.dateKey
                 let req = RunPlanV2ProposalRequest(
@@ -1176,9 +1519,11 @@ struct AppleCoachEngine {
                     err = "\(error)"
                 }
             }
+            var output = "reply=\(d.reply)\npropose=\(d.propose) \(d.title): \(d.reason)"
+            if !turn.suggestions.isEmpty { output += "\nsuggested: \(turn.summary)" }
+            let ids = Array(Set(picked.map(\.id) + (proposal.map { [$0.id] } ?? [])))
             await recorder.upload(kind: .checkin, trigger: .checkin, model: m.name, input: prompt,
-                                  output: "reply=\(d.reply)\npropose=\(d.propose) \(d.title): \(d.reason)",
-                                  error: err, dailyLimitHit: false, proposalIds: proposal.map { [$0.id] } ?? [])
+                                  output: output, error: err, dailyLimitHit: false, proposalIds: ids)
             return (proposal, d.reply.isEmpty ? nil : d.reply)
         } catch {
             await handleFailure(error, recorder: recorder, kind: .checkin, trigger: .checkin, model: m.name, input: prompt)
@@ -1188,19 +1533,32 @@ struct AppleCoachEngine {
 
     // MARK: Chat
 
-    func chat(_ message: String, history: [RunPlanChatMessage]) async -> String? {
+    func chat(_ message: String, history: [RunPlanChatMessage]) async -> (reply: String, proposals: [RunPlanV2Proposal])? {
         let recorder = AppleCoachCallRecorder()
         let box = ProposalBox()
-        let tools: [any Tool] = [GetOptionsTool(recorder: recorder), BuildDayTool(recorder: recorder),
-                                 ValidateTool(recorder: recorder), EstimateTool(recorder: recorder),
-                                 ProposeChangeTool(recorder: recorder, proposals: box)]
-        guard let m = session(.big, tools: tools, instructions: AppleCoachPrompt.instructions
-                              + "\nAnswer questions about the plan in two or three short sentences.") else { return nil }
+        let turn = FlexTurnBox()
+        let flexible = RunPlanCoach.isFlexiblePlan
+        let wide = isWide(.big)
+        var tools: [any Tool] = []
+        // On-device a flexible plan gets only the four flex tools: nine tool
+        // schemas would fill the 4,096-token window on their own.
+        if !flexible || wide {
+            tools = [GetOptionsTool(recorder: recorder), BuildDayTool(recorder: recorder),
+                     ValidateTool(recorder: recorder), EstimateTool(recorder: recorder),
+                     ProposeChangeTool(recorder: recorder, proposals: box)]
+        }
+        if flexible { tools += flexTools(recorder, turn: turn, proposals: box, wide: wide) }
+        var instructions = AppleCoachPrompt.instructions
+        if flexible { instructions += "\n" + AppleCoachPrompt.flexInstructions }
+        instructions += "\nAnswer questions about the plan in two or three short sentences."
+        guard let m = session(.big, tools: tools, instructions: instructions) else { return nil }
         var prompt = ""
         if let ctx = (try? await RunPlanV2Service.coachContext())?.0 {
-            let room = promptBudget(wide: m.wide, toolCount: tools.count) - 400
+            let flexCost = flexible ? AppleCoachPrompt.tokens(AppleCoachPrompt.flexInstructions) : 0
+            let room = promptBudget(wide: m.wide, toolCount: tools.count) - 400 - flexCost
             prompt = AppleCoachPrompt.trimmed(AppleCoachPrompt.context(ctx, wide: m.wide), budget: room) + "\n\n"
         }
+        if flexible { prompt += RunPlanFlex.todayLine() + "\n\n" }
         let recent = history.suffix(8).map { "\($0.role == .user ? "Runner" : "Flamey"): \($0.text)" }.joined(separator: "\n")
         if !recent.isEmpty { prompt += "Conversation so far:\n\(recent)\n\n" }
         prompt += "Runner: \(message.prefix(1000))"
@@ -1209,10 +1567,12 @@ struct AppleCoachEngine {
             let reply = response.content.trimmingCharacters(in: .whitespacesAndNewlines)
             let made = box.all
             made.forEach { RunPlanV2Store.shared.absorb($0) }
+            AppleCoach.shared.collect(turn.suggestions)
             let (ti, to) = tokens(response)
-            await recorder.upload(kind: .chat, trigger: .chat, model: m.name, input: prompt, output: reply,
+            let output = turn.suggestions.isEmpty ? reply : reply + "\nsuggested: \(turn.summary)"
+            await recorder.upload(kind: .chat, trigger: .chat, model: m.name, input: prompt, output: output,
                                   error: nil, dailyLimitHit: false, proposalIds: made.map(\.id), tokensIn: ti, tokensOut: to)
-            return reply
+            return (reply, made)
         } catch {
             await handleFailure(error, recorder: recorder, kind: .chat, trigger: .chat, model: m.name, input: prompt)
             return nil

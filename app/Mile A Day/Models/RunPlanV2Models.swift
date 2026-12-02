@@ -314,6 +314,9 @@ enum RunPlanV2ProposalKind: String, Codable, CaseIterable, Sendable {
     case effortFatigue = "effort_fatigue"
     /// Runs keep feeling easier than guessed: paces 3% faster.
     case effortProgression = "effort_progression"
+    /// Flexible plan: the runner picked one of today's options (applied at
+    /// once), or the coach suggested one (pending).
+    case flexPick = "flex_pick"
 
     /// Contract: unknown proposal kinds are treated as `adjust`.
     init(raw: String?) { self = raw.flatMap(RunPlanV2ProposalKind.init(rawValue:)) ?? .adjust }
@@ -818,6 +821,20 @@ struct RunPlanV2Plan: Codable, Equatable, Hashable, Sendable, Identifiable {
     /// Nov 29 2026): older servers send neither.
     var experience: String? = nil
     var experience_reason: String? = nil
+    // Flexible plan (contract `mad-run-plans-flex-contract`, Dec 2 2026).
+    // Older servers send none of these: the plan reads as fixed.
+    /// fixed | flexible
+    var schedule_mode: String? = nil
+    /// 0 = Monday … 6 = Sunday. Fixed plans only.
+    @RunPlanV2List var busy_days: [Int] = []
+    @RunPlanV2List var patterns: [RunPlanV2Pattern] = []
+    /// Today onward.
+    @RunPlanV2List var day_notes: [RunPlanV2DayNote] = []
+    /// nil on fixed plans.
+    var rest_bank: RunPlanV2RestBank? = nil
+    var zone2: RunPlanV2Zone2? = nil
+    /// nil on fixed plans.
+    var week_budget: RunPlanV2WeekBudget? = nil
 
     enum CodingKeys: String, CodingKey {
         case plan_id, status, goals, target_date, runs_per_week, difficulty, walk_mode, fixed_walk_days,
@@ -825,6 +842,7 @@ struct RunPlanV2Plan: Codable, Equatable, Hashable, Sendable, Identifiable {
              weekly_target_mi, checkpoints, created_at, updated_at
         case volume
         case experience, experience_reason
+        case schedule_mode, busy_days, patterns, day_notes, rest_bank, zone2, week_budget
         case id
     }
 
@@ -852,6 +870,13 @@ struct RunPlanV2Plan: Codable, Equatable, Hashable, Sendable, Identifiable {
         updated_at = try? c.decodeIfPresent(String.self, forKey: .updated_at)
         experience = try? c.decodeIfPresent(String.self, forKey: .experience)
         experience_reason = try? c.decodeIfPresent(String.self, forKey: .experience_reason)
+        schedule_mode = try? c.decodeIfPresent(String.self, forKey: .schedule_mode)
+        _busy_days = try c.decode(RunPlanV2List<Int>.self, forKey: .busy_days)
+        _patterns = try c.decode(RunPlanV2List<RunPlanV2Pattern>.self, forKey: .patterns)
+        _day_notes = try c.decode(RunPlanV2List<RunPlanV2DayNote>.self, forKey: .day_notes)
+        rest_bank = try? c.decodeIfPresent(RunPlanV2RestBank.self, forKey: .rest_bank)
+        zone2 = try? c.decodeIfPresent(RunPlanV2Zone2.self, forKey: .zone2)
+        week_budget = try? c.decodeIfPresent(RunPlanV2WeekBudget.self, forKey: .week_budget)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -877,9 +902,18 @@ struct RunPlanV2Plan: Codable, Equatable, Hashable, Sendable, Identifiable {
         try c.encodeIfPresent(updated_at, forKey: .updated_at)
         try c.encodeIfPresent(experience, forKey: .experience)
         try c.encodeIfPresent(experience_reason, forKey: .experience_reason)
+        try c.encodeIfPresent(schedule_mode, forKey: .schedule_mode)
+        try c.encode(busy_days, forKey: .busy_days)
+        try c.encode(patterns, forKey: .patterns)
+        try c.encode(day_notes, forKey: .day_notes)
+        try c.encodeIfPresent(rest_bank, forKey: .rest_bank)
+        try c.encodeIfPresent(zone2, forKey: .zone2)
+        try c.encodeIfPresent(week_budget, forKey: .week_budget)
     }
 
     var id: String { plan_id }
+    var scheduleMode: RunPlanV2ScheduleMode { RunPlanV2ScheduleMode(raw: schedule_mode) }
+    var isFlexible: Bool { scheduleMode == .flexible }
     var walkMode: RunPlanV2WalkMode { walk_mode.flatMap(RunPlanV2WalkMode.init(rawValue:)) ?? .builtIn }
     var difficultyLevel: RunPlanV2Difficulty {
         difficulty.flatMap(RunPlanV2Difficulty.init(rawValue:)) ?? .steady
@@ -995,6 +1029,11 @@ struct RunPlanV2Day: Codable, Equatable, Hashable, Sendable, Identifiable {
     /// The DaySpec this day was built from (contract change, Nov 25): send it
     /// back, edited, as a proposal's `after`.
     var spec: RunPlanV2DaySpec? = nil
+    /// Days dated today or later (flexible-plan contract §6): what a mid-run
+    /// change may do today.
+    var limits: RunPlanV2DayLimits? = nil
+    /// "Your own run" on a flexible plan (also in `spec.own_run`).
+    @RunPlanV2Bool var own_run: Bool? = nil
 
     var id: String { local_date ?? "\(kind ?? "day")-\(title ?? "")" }
     var dateKey: String { local_date ?? "" }
@@ -1014,6 +1053,7 @@ struct RunPlanV2Day: Codable, Equatable, Hashable, Sendable, Identifiable {
     var runShoe: RunPlanV2DayShoe? { isWalk ? nil : shoe }
     /// primary | secondary | nil: which goal this session is for.
     var forGoal: RunPlanV2GoalRole? { spec?.for_goal.flatMap(RunPlanV2GoalRole.init(rawValue:)) }
+    var isOwnRun: Bool { own_run ?? spec?.own_run ?? false }
 }
 
 // MARK: - DaySpec (§5: what the model / user sends; the server computes the rest)
@@ -1040,6 +1080,8 @@ struct RunPlanV2DaySpec: Codable, Equatable, Hashable, Sendable {
     var stride_pace_factor: Double? = nil
     var recovery: Bool? = nil
     var test: Bool? = nil
+    /// Flexible plan: "Your own run" (any distance ≥ 1 mi, easy effort).
+    var own_run: Bool? = nil
 
     init(kind: RunPlanV2DayKind, distanceMi: Double? = nil, workMi: Double? = nil, reps: Int? = nil,
          repMi: Double? = nil, repSeconds: Int? = nil, recoverSeconds: Int? = nil,
@@ -1059,6 +1101,7 @@ struct RunPlanV2DaySpec: Codable, Equatable, Hashable, Sendable {
     enum CodingKeys: String, CodingKey {
         case kind, distance_mi, work_mi, reps, rep_mi, rep_s, recover_s, pace_factor, for_goal, note
         case strides, stride_reps, stride_pace_factor, recovery, test
+        case own_run
     }
 
     init(from decoder: Decoder) throws {
@@ -1078,6 +1121,7 @@ struct RunPlanV2DaySpec: Codable, Equatable, Hashable, Sendable {
         stride_pace_factor = (try? c.decode(RunPlanV2Number.self, forKey: .stride_pace_factor))?.wrappedValue
         recovery = try? c.decodeIfPresent(Bool.self, forKey: .recovery)
         test = try? c.decodeIfPresent(Bool.self, forKey: .test)
+        own_run = try? c.decodeIfPresent(Bool.self, forKey: .own_run)
     }
 
     /// Nulls are sent explicitly, like the contract's example.
@@ -1098,6 +1142,7 @@ struct RunPlanV2DaySpec: Codable, Equatable, Hashable, Sendable {
         try c.encodeIfPresent(stride_pace_factor, forKey: .stride_pace_factor)
         try c.encodeIfPresent(recovery, forKey: .recovery)
         try c.encodeIfPresent(test, forKey: .test)
+        try c.encodeIfPresent(own_run, forKey: .own_run)
     }
 
     var dayKind: RunPlanV2DayKind { RunPlanV2DayKind(raw: kind) }
@@ -1345,10 +1390,15 @@ struct RunPlanV2CreateRequest: Codable, Equatable, Sendable {
     var initial_days: [RunPlanV2InitialDay]?
     /// formula | apple | anthropic
     var source: String
+    /// fixed (default) | flexible. Omitted when nil (older servers).
+    var schedule_mode: String? = nil
+    /// Fixed plans: 0 = Monday … 6 = Sunday, ≤ 5. Omitted when nil.
+    var busy_days: [Int]? = nil
 
     enum CodingKeys: String, CodingKey {
         case today, goals, target_date, runs_per_week, difficulty, walk_mode, fixed_walk_days,
              coach_notes, shoe_assignments, start_date, initial_days, source
+        case schedule_mode, busy_days
     }
 
     func encode(to encoder: Encoder) throws {
@@ -1366,6 +1416,8 @@ struct RunPlanV2CreateRequest: Codable, Equatable, Sendable {
         try c.encodeIfPresent(start_date, forKey: .start_date)
         try c.encode(initial_days, forKey: .initial_days)
         try c.encode(source, forKey: .source)
+        try c.encodeIfPresent(schedule_mode, forKey: .schedule_mode)
+        try c.encodeIfPresent(busy_days, forKey: .busy_days)
     }
 }
 
@@ -1381,10 +1433,15 @@ struct RunPlanV2PlanPatch: Encodable, Equatable, Sendable {
     var fixed_walk_days: [Int]?
     var coach_notes: String?
     var shoe_assignments: RunPlanV2ShoeAssignments?
+    /// fixed | flexible.
+    var schedule_mode: String?
+    /// Fixed plans only (flexible stores []).
+    var busy_days: [Int]?
 
     enum CodingKeys: String, CodingKey {
         case today, goals, target_date, runs_per_week, difficulty, walk_mode, fixed_walk_days,
              coach_notes, shoe_assignments
+        case schedule_mode, busy_days
     }
 
     func encode(to encoder: Encoder) throws {
@@ -1398,11 +1455,14 @@ struct RunPlanV2PlanPatch: Encodable, Equatable, Sendable {
         try c.encodeIfPresent(fixed_walk_days, forKey: .fixed_walk_days)
         try c.encodeIfPresent(coach_notes, forKey: .coach_notes)
         try c.encodeIfPresent(shoe_assignments, forKey: .shoe_assignments)
+        try c.encodeIfPresent(schedule_mode, forKey: .schedule_mode)
+        try c.encodeIfPresent(busy_days, forKey: .busy_days)
     }
 
     var isEmpty: Bool {
         goals == nil && target_date == nil && runs_per_week == nil && difficulty == nil && walk_mode == nil
             && fixed_walk_days == nil && coach_notes == nil && shoe_assignments == nil
+            && schedule_mode == nil && busy_days == nil
     }
 }
 
@@ -1476,6 +1536,10 @@ struct RunPlanV2GradeUpload: Codable, Equatable, Sendable {
     /// The run's 15 s series and what it shows (contract §2); additive.
     var series: PlanRunSeries? = nil
     var derived: PlanRunDerived? = nil
+    /// Mid-run changes (flexible-plan contract §6, ≤ 10) and the run's final
+    /// prescription in run order; both nil (omitted) when nothing changed.
+    var audibles: [PlanRunAudible]? = nil
+    var segments_override: [RunPlanV2OverrideSegment]? = nil
 }
 
 struct RunPlanV2GradeResult: Codable, Equatable, Sendable {
@@ -1961,6 +2025,229 @@ struct RunPlanV2AnthropicReply: Codable, Equatable, Sendable {
     @RunPlanV2List var proposals: [RunPlanV2Proposal] = []
     @RunPlanV2Int var notes_updated: Int? = nil
     var call_id: String?
+    /// Flexible plans (contract §7): offers only, nothing saved. The chat
+    /// shows each with Save, which calls `addPattern` / `addDayNote`.
+    /// Lenient lists: one malformed suggestion is skipped, never the reply.
+    @RunPlanV2List var pattern_suggestions: [RunPlanV2PatternSuggestion] = []
+    @RunPlanV2List var day_note_suggestions: [RunPlanV2DayNoteSuggestion] = []
+}
+
+// MARK: - Flexible plan (contract `mad-run-plans-flex-contract`, Dec 2 2026)
+
+/// `plan.schedule_mode`. Missing / unknown = fixed (every plan before Dec 2).
+enum RunPlanV2ScheduleMode: String, Codable, CaseIterable, Sendable {
+    case fixed, flexible
+
+    init(raw: String?) { self = raw.flatMap(RunPlanV2ScheduleMode.init(rawValue:)) ?? .fixed }
+}
+
+/// A pattern's / day note's `kind`.
+enum RunPlanV2DayRuleKind: String, Codable, CaseIterable, Sendable {
+    /// No run that day.
+    case rest
+    /// Easy only, at most 30 min.
+    case busy
+    /// No hard session and no long run.
+    case noHard = "no_hard"
+}
+
+/// A recurring weekday rule (`plan.patterns`), written only after the user
+/// taps Save (`POST /run-plans/patterns`).
+struct RunPlanV2Pattern: Codable, Equatable, Hashable, Sendable, Identifiable {
+    var id: String
+    /// 0 = Monday … 6 = Sunday.
+    @RunPlanV2Int var weekday: Int? = nil
+    /// rest | busy | no_hard
+    var kind: String?
+    var note: String?
+    /// user | coach
+    var source: String?
+    var created_at: String?
+
+    var ruleKind: RunPlanV2DayRuleKind? { kind.flatMap(RunPlanV2DayRuleKind.init(rawValue:)) }
+}
+
+/// A one-off rule for one date (`plan.day_notes`).
+struct RunPlanV2DayNote: Codable, Equatable, Hashable, Sendable, Identifiable {
+    var local_date: String?
+    var kind: String?
+    var note: String?
+
+    var id: String { "\(local_date ?? "")|\(kind ?? "")" }
+    var ruleKind: RunPlanV2DayRuleKind? { kind.flatMap(RunPlanV2DayRuleKind.init(rawValue:)) }
+}
+
+/// The rest bank (flexible plans; derived by the server at read).
+struct RunPlanV2RestBank: Codable, Equatable, Hashable, Sendable {
+    /// Whole rest days available now.
+    @RunPlanV2Int var days: Int? = nil
+    /// 0…1 toward the next one.
+    @RunPlanV2Number var progress: Double? = nil
+    @RunPlanV2Int var cap: Int? = nil
+    @RunPlanV2Number var earn_per_run: Double? = nil
+    @RunPlanV2Int var rest_days_per_week: Int? = nil
+    @RunPlanV2Int var used_this_week: Int? = nil
+    /// "2 rest days banked (up to 3). You earn 1 every 6 run days."
+    var text: String?
+}
+
+/// The 28-day zone 2 balance (both modes).
+struct RunPlanV2Zone2: Codable, Equatable, Hashable, Sendable {
+    @RunPlanV2Int var window_days: Int? = nil
+    @RunPlanV2Int var planned_min: Int? = nil
+    @RunPlanV2Int var done_min: Int? = nil
+    @RunPlanV2Int var short_min: Int? = nil
+    @RunPlanV2Number var short_mi: Double? = nil
+    /// "Zone 2 this month: 410 of 480 min."
+    var text: String?
+}
+
+/// One session of the week's budget.
+struct RunPlanV2WeekBudgetItem: Codable, Equatable, Hashable, Sendable, Identifiable {
+    var local_date: String?
+    var kind: String?
+    var title: String?
+    @RunPlanV2Number var distance_mi: Double? = nil
+    @RunPlanV2Bool var is_key: Bool? = nil
+    /// left | done | dropped | rest
+    var status: String?
+
+    var id: String { "\(local_date ?? "")|\(kind ?? "")|\(title ?? "")" }
+    var dayKind: RunPlanV2DayKind { RunPlanV2DayKind(raw: kind) }
+    var isKey: Bool { is_key ?? false }
+    var budgetStatus: Status { Status(rawValue: status ?? "") ?? .left }
+
+    enum Status: String, Sendable { case left, done, dropped, rest }
+}
+
+/// What this week needs (flexible plans): `plan.week_budget`.
+struct RunPlanV2WeekBudget: Codable, Equatable, Hashable, Sendable {
+    var monday: String?
+    @RunPlanV2List var items: [RunPlanV2WeekBudgetItem] = []
+    @RunPlanV2Number var miles_planned: Double? = nil
+    @RunPlanV2Number var miles_done: Double? = nil
+    /// "This week: 15.2 mi · long 6 mi · 1 tempo · 1 intervals · 2 strides days."
+    var text: String?
+}
+
+/// `ServedDay.limits` (days dated today or later): what a mid-run change may do.
+struct RunPlanV2DayLimits: Codable, Equatable, Hashable, Sendable {
+    /// The date's spike limit.
+    @RunPlanV2Number var max_mi: Double? = nil
+    /// Yesterday and tomorrow are not hard.
+    @RunPlanV2Bool var hard_finish_ok: Bool? = nil
+    /// `hard_finish_ok`, or the day is easy.
+    @RunPlanV2Bool var strides_ok: Bool? = nil
+}
+
+/// The readiness today's options were ranked by.
+struct RunPlanV2FlexReadiness: Codable, Equatable, Hashable, Sendable {
+    @RunPlanV2Int var energy: Int? = nil
+    @RunPlanV2Int var soreness: Int? = nil
+    @RunPlanV2Int var time_available_min: Int? = nil
+    @RunPlanV2Bool var fatigue: Bool? = nil
+    @RunPlanV2Bool var from_checkin: Bool? = nil
+}
+
+/// A later day an option moves.
+struct RunPlanV2FlexChange: Codable, Equatable, Hashable, Sendable {
+    var local_date: String?
+    var before_title: String?
+    var after: RunPlanV2Day?
+}
+
+/// A session an option leaves out of the week.
+struct RunPlanV2FlexDropped: Codable, Equatable, Hashable, Sendable {
+    var local_date: String?
+    var title: String?
+    @RunPlanV2Number var distance_mi: Double? = nil
+}
+
+/// One of today's options (`GET /run-plans/flex/options`).
+struct RunPlanV2FlexOption: Codable, Equatable, Hashable, Sendable, Identifiable {
+    /// Stable: "session:<date>", "rest", "own", "extra", "makeup:<date>".
+    var id: String
+    /// session | rest | own | extra
+    var kind: String?
+    var label: String?
+    var reason: String?
+    /// The full day today becomes.
+    var day: RunPlanV2Day?
+    @RunPlanV2List var changes: [RunPlanV2FlexChange] = []
+    @RunPlanV2List var dropped: [RunPlanV2FlexDropped] = []
+    @RunPlanV2List var warnings: [String] = []
+    @RunPlanV2Bool var recommended: Bool? = nil
+
+    var isRecommended: Bool { recommended ?? false }
+    var isRest: Bool { kind == "rest" || id == "rest" }
+    var isOwn: Bool { kind == "own" || id == "own" }
+}
+
+struct RunPlanV2FlexOptions: Codable, Equatable, Sendable {
+    var date: String?
+    var readiness: RunPlanV2FlexReadiness?
+    var rest_bank: RunPlanV2RestBank?
+    @RunPlanV2List var options: [RunPlanV2FlexOption] = []
+
+    /// The code's top pick (first `recommended`, else the first option).
+    var recommended: RunPlanV2FlexOption? { options.first(where: \.isRecommended) ?? options.first }
+    var alternatives: [RunPlanV2FlexOption] {
+        let top = recommended?.id
+        return options.filter { $0.id != top }
+    }
+}
+
+/// `POST /run-plans/flex/pick`: the applied proposal and the days it changed.
+struct RunPlanV2FlexPickResult: Codable, Equatable, Sendable {
+    var proposal: RunPlanV2Proposal?
+    @RunPlanV2List var days: [RunPlanV2Day] = []
+}
+
+/// `POST /run-plans/patterns`.
+struct RunPlanV2PatternRequest: Codable, Equatable, Sendable {
+    var today: String = RunPlanV2Date.todayKey()
+    /// 0 = Monday … 6 = Sunday.
+    var weekday: Int
+    /// rest | busy | no_hard
+    var kind: String
+    /// ≤ 120 chars.
+    var note: String?
+    /// user | coach
+    var source: String?
+}
+
+/// `POST /run-plans/day-notes` (today … +60).
+struct RunPlanV2DayNoteRequest: Codable, Equatable, Sendable {
+    var today: String = RunPlanV2Date.todayKey()
+    var local_date: String
+    /// rest | busy | no_hard
+    var kind: String
+    /// ≤ 120 chars.
+    var note: String?
+}
+
+/// The coach's `suggest_pattern` (nothing is written until the user saves).
+struct RunPlanV2PatternSuggestion: Codable, Equatable, Hashable, Sendable, Identifiable {
+    var weekday: Int
+    var kind: String
+    var note: String?
+
+    var id: String { "\(weekday)|\(kind)" }
+    var request: RunPlanV2PatternRequest {
+        RunPlanV2PatternRequest(weekday: weekday, kind: kind, note: note, source: "coach")
+    }
+}
+
+/// The coach's `suggest_day_note` (nothing is written until the user saves).
+struct RunPlanV2DayNoteSuggestion: Codable, Equatable, Hashable, Sendable, Identifiable {
+    var local_date: String
+    var kind: String
+    var note: String?
+
+    var id: String { "\(local_date)|\(kind)" }
+    var request: RunPlanV2DayNoteRequest {
+        RunPlanV2DayNoteRequest(local_date: local_date, kind: kind, note: note)
+    }
 }
 
 // MARK: - Errors (§10)
@@ -2043,6 +2330,10 @@ enum RunPlanV2Error: Error, Equatable {
         case "past_date": return String(localized: "That day has already passed.")
         case "not_for_today": return String(localized: "This change isn't for today.")
         case "invalid_today": return String(localized: "Your phone's date looks off. Check Settings.")
+        case "invalid_busy_days": return String(localized: "Pick up to 5 busy days.")
+        case "not_flexible": return String(localized: "This plan has a fixed schedule.")
+        case "option_gone": return String(localized: "That option no longer fits today. Here are the current ones.")
+        case "pattern_exists": return String(localized: "That's already saved for that day.")
         default: return String(localized: "Couldn't update your plan right now. Try again in a moment.")
         }
     }

@@ -72,6 +72,11 @@ final class RunPlanSetupModel {
     var walkMode: RunPlanV2WalkMode = .builtIn
     /// 0 = Monday … 6 = Sunday.
     var fixedWalkDays: Set<Int> = [3, 6]
+    /// Fixed schedule, or a flexible week picked day by day with the coach.
+    var scheduleMode: RunPlanV2ScheduleMode = .fixed
+    /// Fixed plans: the days the runner is usually busy (0 = Monday, ≤ 5).
+    var busyDays: Set<Int> = []
+    static let maxBusyDays = 5
     var coachNotes = ""
 
     var preview: RunPlanV2PlanWithDays?
@@ -101,6 +106,8 @@ final class RunPlanSetupModel {
         difficulty = plan.difficultyLevel
         walkMode = plan.walkMode
         if !plan.fixed_walk_days.isEmpty { fixedWalkDays = Set(plan.fixed_walk_days) }
+        scheduleMode = plan.scheduleMode
+        busyDays = Set(plan.busy_days.filter { (0..<7).contains($0) })
         coachNotes = plan.coach_notes ?? ""
     }
 
@@ -131,7 +138,21 @@ final class RunPlanSetupModel {
     }
 
     var effortValid: Bool {
-        walkMode != .fixed || fixedWalkDays.count == walkDayCount
+        // A flexible plan has no walk-day question (the rest bank replaces it).
+        scheduleMode == .flexible || walkMode != .fixed || fixedWalkDays.count == walkDayCount
+    }
+
+    /// What is sent: flexible plans store `built_in` and no fixed walk days.
+    var sentWalkMode: RunPlanV2WalkMode { scheduleMode == .flexible ? .builtIn : walkMode }
+    var sentFixedWalkDays: [Int] { sentWalkMode == .fixed ? fixedWalkDays.sorted() : [] }
+    var sentBusyDays: [Int] { scheduleMode == .fixed ? Array(busyDays.sorted().prefix(Self.maxBusyDays)) : [] }
+
+    func toggleBusyDay(_ d: Int) {
+        if busyDays.contains(d) {
+            busyDays.remove(d)
+        } else if busyDays.count < Self.maxBusyDays {
+            busyDays.insert(d)
+        }
     }
 
     /// The earliest/latest target date the server accepts.
@@ -179,11 +200,12 @@ final class RunPlanSetupModel {
             today: RunPlanV2Date.todayKey(), goals: goals,
             // Plan-level date = the primary's (they must match).
             target_date: primary.dateKey,
-            runs_per_week: runsPerWeek, difficulty: difficulty.rawValue, walk_mode: walkMode.rawValue,
-            fixed_walk_days: walkMode == .fixed ? fixedWalkDays.sorted() : [],
+            runs_per_week: runsPerWeek, difficulty: difficulty.rawValue, walk_mode: sentWalkMode.rawValue,
+            fixed_walk_days: sentFixedWalkDays,
             // No plan shoes (Nov 30 2026): the runner picks shoes on each run.
             coach_notes: String(coachNotes.prefix(2000)), shoe_assignments: nil,
-            start_date: nil, initial_days: nil, source: "formula")
+            start_date: nil, initial_days: nil, source: "formula",
+            schedule_mode: scheduleMode.rawValue, busy_days: sentBusyDays)
     }
 
     func patch() -> RunPlanV2PlanPatch {
@@ -192,8 +214,10 @@ final class RunPlanSetupModel {
         p.target_date = .some(primary.dateKey)
         p.runs_per_week = runsPerWeek
         p.difficulty = difficulty.rawValue
-        p.walk_mode = walkMode.rawValue
-        p.fixed_walk_days = walkMode == .fixed ? fixedWalkDays.sorted() : []
+        p.walk_mode = sentWalkMode.rawValue
+        p.fixed_walk_days = sentFixedWalkDays
+        p.schedule_mode = scheduleMode.rawValue
+        p.busy_days = sentBusyDays
         p.coach_notes = String(coachNotes.prefix(2000))
         return p
     }
@@ -410,22 +434,113 @@ struct RunPlanEffortStep: View {
             }
             runsCard
             difficultyCard
-            VStack(alignment: .leading, spacing: 2) {
-                Text(String(localized: "Walk days")).madFont(size: 13, weight: .bold, design: .rounded)
-                Text(String(localized: "\"Walk it off\": the days you don't run."))
-                    .madFont(size: 12, design: .rounded).foregroundStyle(.white.opacity(0.5))
+            scheduleSection
+            if model.scheduleMode == .fixed {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(String(localized: "Walk days")).madFont(size: 13, weight: .bold, design: .rounded)
+                    Text(String(localized: "\"Walk it off\": the days you don't run."))
+                        .madFont(size: 12, design: .rounded).foregroundStyle(.white.opacity(0.5))
+                }
+                walkOption(.builtIn, title: String(localized: "Built in"),
+                           text: String(localized: "The coach places them around your hard runs."))
+                walkOption(.fixed, title: String(localized: "Fixed days"), text: String(localized: "You pick the days."))
+                walkOption(.flexible, title: String(localized: "Flexible"),
+                           text: String(localized: "Walk when you want. I'll tell you when you've earned one, or when you need one."))
             }
-            walkOption(.builtIn, title: String(localized: "Built in"),
-                       text: String(localized: "The coach places them around your hard runs."))
-            walkOption(.fixed, title: String(localized: "Fixed days"), text: String(localized: "You pick the days."))
-            walkOption(.flexible, title: String(localized: "Flexible"),
-                       text: String(localized: "Walk when you want. I'll tell you when you've earned one, or when you need one."))
             RPV2Notice(icon: "figure.walk", text: String(localized: "Walk days still keep your streak: 1 mile or 10k steps."),
                        tint: RPV2Colors.mint, fill: RPV2Colors.green.opacity(0.12))
         }
         .onChange(of: model.runsPerWeek) { _, _ in model.refreshPreview() }
         .onChange(of: model.difficulty) { _, _ in model.refreshPreview() }
         .onChange(of: model.walkMode) { _, _ in model.refreshPreview() }
+        .onChange(of: model.scheduleMode) { _, _ in model.refreshPreview() }
+        .onChange(of: model.busyDays) { _, _ in model.refreshPreview() }
+    }
+
+    // MARK: Schedule (fixed vs flexible)
+
+    /// "How should your plan work?": a fixed schedule (with optional busy
+    /// days), or a flexible week picked each day with the coach.
+    private var scheduleSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(String(localized: "How should your plan work?")).madFont(size: 13, weight: .bold, design: .rounded)
+                Text(String(localized: "You can change this later in plan settings."))
+                    .madFont(size: 12, design: .rounded).foregroundStyle(.white.opacity(0.5))
+            }
+            scheduleOption(.fixed, title: String(localized: "Fixed schedule"),
+                           text: String(localized: "Set days for each run. Today's run is ready when you are."))
+            scheduleOption(.flexible, title: String(localized: "Flexible"),
+                           text: String(localized: "Pick each day's run with the coach, from what the week still needs."))
+        }
+    }
+
+    private func scheduleOption(_ mode: RunPlanV2ScheduleMode, title: String, text: String) -> some View {
+        let on = model.scheduleMode == mode
+        return VStack(alignment: .leading, spacing: 10) {
+            Button { MADHaptics.tap(); model.scheduleMode = mode } label: {
+                HStack(alignment: .top, spacing: 8) {
+                    RPV2CheckDot(on: on)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title).madFont(size: 14, weight: .black, design: .rounded)
+                        Text(text).madFont(size: 12, design: .rounded).foregroundStyle(.white.opacity(0.55))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .multilineTextAlignment(.leading)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .foregroundStyle(.white)
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(on ? .isSelected : [])
+            if on, mode == .fixed { busyDaysPicker }
+            if on, mode == .flexible {
+                Text(RunPlanFlexCopy.restBankLine(runsPerWeek: model.runsPerWeek))
+                    .madFont(size: 12, weight: .medium, design: .rounded)
+                    .foregroundStyle(RPV2Colors.mint)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 28)
+            }
+        }
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(on ? RPV2Colors.orange.opacity(0.10) : RPV2Colors.card)
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(on ? RPV2Colors.orange : .clear, lineWidth: 1.5))
+        )
+    }
+
+    /// Fixed plans: "Days you're usually busy" (optional, up to 5). No hard
+    /// session or long run lands on them.
+    private var busyDaysPicker: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(String(localized: "Days you're usually busy (optional)"))
+                .madFont(size: 12, weight: .bold, design: .rounded)
+                .foregroundStyle(.white.opacity(0.8))
+            HStack(spacing: 3) {
+                ForEach(0..<7, id: \.self) { d in
+                    let on = model.busyDays.contains(d)
+                    let full = !on && model.busyDays.count >= RunPlanSetupModel.maxBusyDays
+                    Button { MADHaptics.tap(); model.toggleBusyDay(d) } label: {
+                        Text(Self.weekdayLetters[d])
+                            .madFont(size: 11, weight: .black, design: .rounded, maxScale: 1.3)
+                            .foregroundStyle(on ? .black : .white.opacity(0.6))
+                            .frame(maxWidth: .infinity, minHeight: 28)
+                            .background(RoundedRectangle(cornerRadius: 8).fill(on ? RPV2Colors.orange : Color.white.opacity(0.05)))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(full)
+                    .opacity(full ? 0.4 : 1)
+                    .accessibilityLabel(Self.weekdayNames[d])
+                    .accessibilityAddTraits(on ? .isSelected : [])
+                }
+            }
+            Text(String(localized: "No hard runs or long runs on these days."))
+                .madFont(size: 11, design: .rounded)
+                .foregroundStyle(.white.opacity(0.5))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.leading, 28)
     }
 
     private var runsCard: some View {
@@ -461,8 +576,9 @@ struct RunPlanEffortStep: View {
 
     private var runsCaption: some View {
         Text(model.walkDayCount == 1
-             ? String(localized: "1 walk day")
-             : String(localized: "\(model.walkDayCount) walk days"))
+             ? (model.scheduleMode == .flexible ? String(localized: "about 1 rest day") : String(localized: "1 walk day"))
+             : (model.scheduleMode == .flexible ? String(localized: "about \(model.walkDayCount) rest days")
+                                                : String(localized: "\(model.walkDayCount) walk days")))
             .madFont(size: 11, weight: .heavy, design: .rounded)
             .foregroundStyle(.white.opacity(0.45))
     }

@@ -74,6 +74,9 @@ final class PlanRunCoachV2 {
     private(set) var adjustedPace: Double?
     /// A walk break the coach called: run again under this heart rate.
     private(set) var walkResumeUnder: Int?
+    /// What the runner can change mid-run (the Details page's "Change this
+    /// run"); nil = nothing (no server limits, plan done).
+    private(set) var changes: PlanRunChangeOptions?
 
     // MARK: Post-run
 
@@ -125,6 +128,10 @@ final class PlanRunCoachV2 {
             var series: PlanRunSeries?
             var derived: PlanRunDerived?
             var prescriptionVersion: Int?
+            /// Mid-run changes and the run's final prescription (contract
+            /// §6); nil when the runner changed nothing. Optional, last.
+            var audibles: [PlanRunAudible]? = nil
+            var segmentsOverride: [PlanRunSegment]? = nil
         }
     }
 
@@ -217,8 +224,12 @@ final class PlanRunCoachV2 {
     /// The runner chose today's plan. False when the day has nothing to coach.
     @discardableResult
     func arm(day: RunPlanV2Day) -> Bool {
-        guard let live = day.planRunDay, live.isForToday, !live.segments.isEmpty else { return false }
+        guard var live = day.planRunDay, live.isForToday, !live.segments.isEmpty else { return false }
+        if live.limits != nil, Thread.isMainThread {
+            live.finishBlock = MainActor.assumeIsolated { Self.finishTemplate(for: day) }
+        }
         armed = Armed(day: live, at: Date())
+        if live.limits != nil { refreshThresholdPace() }
         return true
     }
 
@@ -245,6 +256,7 @@ final class PlanRunCoachV2 {
         }
         var fresh = PlanRunCoachEngine(day: coached, fewerCues: Self.fewerCues)
         fresh.hrPerMps = Self.storedHrPerMps
+        fresh.strideSeconds = TreadmillLink.shared.isConnected ? 30 : 20
         engine = fresh
         self.workoutKey = workoutKey
         day = coached
@@ -263,9 +275,11 @@ final class PlanRunCoachV2 {
               saved.workoutKey == workoutKey, saved.snapshot.day.isForToday else { return }
         var resumed = PlanRunCoachEngine(snapshot: saved.snapshot, fewerCues: Self.fewerCues)
         resumed.hrPerMps = Self.storedHrPerMps
+        resumed.strideSeconds = TreadmillLink.shared.isConnected ? 30 : 20
         engine = resumed
         self.workoutKey = workoutKey
-        day = saved.snapshot.day
+        // With any mid-run changes (the tracker carries the revised blocks).
+        day = resumed.liveDay
         status = nil
         GhostCoach.shared.setPlanMode(true, keepsSplits: saved.snapshot.day.isEasyDay)
     }
@@ -290,7 +304,9 @@ final class PlanRunCoachV2 {
             distanceSource: distanceSource,
             series: engine.recorder.rows.isEmpty ? nil : PlanRunSeries(rows: engine.recorder.rows),
             derived: derived,
-            prescriptionVersion: day.version)
+            prescriptionVersion: day.version,
+            audibles: engine.audibles.isEmpty ? nil : engine.audibles,
+            segmentsOverride: engine.revisedSegments)
         pendingGrade = PendingGrade(date: day.date, sessionKey: sessionKey, workoutId: nil, upload: stats,
                                     attempts: 0, endedAt: Date())
         savePendingGrade()
@@ -356,6 +372,7 @@ final class PlanRunCoachV2 {
         beltMph = nil
         adjustedPace = nil
         walkResumeUnder = nil
+        changes = nil
     }
 
     // MARK: Tick
@@ -392,6 +409,8 @@ final class PlanRunCoachV2 {
         if onTreadmill != link.isConnected { onTreadmill = link.isConnected }
         let roundedBelt = belt.map { ($0 * 10).rounded() / 10 }
         if beltMph != roundedBelt { beltMph = roundedBelt }
+        let options = walker.changeOptions()
+        if changes != options { changes = options }
 
         for event in events { handle(event, status: fresh) }
         persist(force: !events.isEmpty)
@@ -440,6 +459,87 @@ final class PlanRunCoachV2 {
         // Voice off: a buzz at each change, so a pocketed phone still marks it.
         if !spoken, change {
             AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
+        }
+    }
+
+    // MARK: Mid-run changes (contract §6)
+
+    /// The runner confirmed a change on the Details page. The engine checks
+    /// it against today's limits again (the live-run version of tapping
+    /// Apply), the screens take the new blocks at once, and the coach says
+    /// what changed. False = no longer on offer (nothing changed).
+    @discardableResult
+    func applyChange(_ change: PlanRunChange) -> Bool {
+        guard var walker = engine, let before = walker.changeOptions() else { return false }
+        guard walker.revise(change) else { return false }
+        engine = walker
+        day = walker.liveDay
+        status = walker.status
+        countdown = walker.countdownLeft
+        countingDownTo = nil
+        changes = walker.changeOptions()
+        if let status {
+            let words = PlanRunLines(status: status, treadmill: onTreadmill, hasHeartRate: heartRate != nil,
+                                     day: day, pace: pace, beltMph: beltMph, adjustedPace: adjustedPace)
+            say(words.changed(change, options: before), force: true, change: true)
+        }
+        persist(force: true)
+        return true
+    }
+
+    /// The plan's tempo block for a fast finish: a tempo day's work block
+    /// this week (the server's pace, band and HR), else the plan's threshold
+    /// pace from the coach context (`refreshThresholdPace`). nil = none known.
+    @MainActor
+    static func finishTemplate(for day: RunPlanV2Day) -> PlanRunSegment? {
+        let store = RunPlanV2Store.shared
+        let days = [day] + [store.today].compactMap { $0 } + store.week
+        for candidate in days where candidate.dayKind == .tempo {
+            if let block = candidate.segments.first(where: { $0.isWork && ($0.target_pace_s ?? 0) > 0 }) {
+                return block.live(index: 0)
+            }
+        }
+        return storedThresholdPace.map(thresholdBlock)
+    }
+
+    /// A tempo block at the plan's threshold pace (the server builds its
+    /// tempo work the same way: ±8 s/mi).
+    private static func thresholdBlock(_ pace: Double) -> PlanRunSegment {
+        PlanRunSegment(index: 0, kind: "work", targetPace: pace, paceLow: pace - 8, paceHigh: pace + 8,
+                       speedMph: (3600 / pace * 10).rounded() / 10, scoreBy: "pace",
+                       feel: "Comfortably hard. You could say a few words, not sentences.")
+    }
+
+    /// The plan's threshold pace (s/mi, `paces.threshold_s`), kept so a fast
+    /// finish works offline.
+    private static let thresholdPaceKey = "planRunThresholdPaceV1"
+    static var storedThresholdPace: Double? {
+        get {
+            let v = UserDefaults.standard.double(forKey: thresholdPaceKey)
+            return v >= 180 && v <= 1200 ? v : nil
+        }
+        set { UserDefaults.standard.set(newValue ?? 0, forKey: thresholdPaceKey) }
+    }
+
+    /// Reads the plan's threshold pace from the server and hands a tempo
+    /// block to the armed day or the run in progress that has none yet.
+    private func refreshThresholdPace() {
+        Task { @MainActor [weak self] in
+            guard let context = try? await RunPlanV2Service.coachContext(daysBack: 1, daysAhead: 1).0,
+                  let seconds = context.paces?.threshold_s, seconds >= 180, seconds <= 1200 else { return }
+            Self.storedThresholdPace = Double(seconds)
+            guard let self else { return }
+            let block = Self.thresholdBlock(Double(seconds))
+            if let armed = self.armed, armed.day.finishBlock == nil {
+                var day = armed.day
+                day.finishBlock = block
+                self.armed = Armed(day: day, at: armed.at)
+            }
+            if var walker = self.engine, walker.day.finishBlock == nil {
+                walker.setFinishBlock(block)
+                self.engine = walker
+                self.changes = walker.changeOptions()
+            }
         }
     }
 
@@ -502,7 +602,9 @@ final class PlanRunCoachV2 {
             distance_source: pending.upload.distanceSource,
             prescription_version: pending.upload.prescriptionVersion,
             series: pending.upload.series,
-            derived: pending.upload.derived)
+            derived: pending.upload.derived,
+            audibles: pending.upload.audibles,
+            segments_override: pending.upload.segmentsOverride.map { $0.map(RunPlanV2OverrideSegment.init(live:)) })
         let attempts = pending.attempts
         let date = pending.date
         Task { @MainActor [weak self] in
@@ -565,6 +667,45 @@ final class PlanRunCoachV2 {
 
 // MARK: - Wire → live
 
+/// One block of `segments_override` (contract §6): the served segment shape,
+/// plus the `index` the phone's per-segment stats use (original blocks keep
+/// theirs, added ones come after the last original). In run order.
+struct RunPlanV2OverrideSegment: Codable, Equatable, Sendable {
+    var index: Int
+    var kind: String
+    var distance_mi: Double?
+    var duration_s: Int?
+    var rep: Int?
+    var reps: Int?
+    var target_pace_s: Int?
+    var pace_low_s: Int?
+    var pace_high_s: Int?
+    var speed_mph: Double?
+    var hr_low: Int?
+    var hr_high: Int?
+    var zone: Int?
+    var score_by: String?
+    var feel: String?
+
+    init(live s: PlanRunSegment) {
+        index = s.index
+        kind = s.kind
+        distance_mi = s.distanceMiles.map { ($0 * 100).rounded() / 100 }
+        duration_s = s.distanceMiles == nil ? s.durationSeconds.map { Int($0.rounded()) } : nil
+        rep = s.rep
+        reps = s.reps
+        target_pace_s = s.targetPace.map { Int($0.rounded()) }
+        pace_low_s = s.paceLow.map { Int($0.rounded()) }
+        pace_high_s = s.paceHigh.map { Int($0.rounded()) }
+        speed_mph = s.speedMph
+        hr_low = s.hrLow.map { Int($0.rounded()) }
+        hr_high = s.hrHigh.map { Int($0.rounded()) }
+        zone = s.zone
+        score_by = s.scoreBy
+        feel = s.feel
+    }
+}
+
 extension RunPlanV2Segment {
     func live(index: Int) -> PlanRunSegment {
         PlanRunSegment(
@@ -612,7 +753,8 @@ extension RunPlanV2Day {
             shoeId: nil,
             shoeName: nil,
             segments: livePlanSegments,
-            version: version)
+            version: version,
+            limits: limits.map { PlanRunLimits(maxMi: $0.max_mi, hardFinishOk: $0.hard_finish_ok, stridesOk: $0.strides_ok) })
     }
 
     /// Worth a plan run: a run (not a walk day), not already done, with
@@ -725,6 +867,47 @@ struct PlanRunLines {
 
     func finished() -> String {
         "Plan done. Nice work. Keep going, or end the run when you're ready."
+    }
+
+    /// After a mid-run change: what changed, said once. `options` = what
+    /// was on offer when it was confirmed (the blocks it made).
+    func changed(_ change: PlanRunChange, options: PlanRunChangeOptions) -> String {
+        switch change {
+        case .addStrides:
+            guard let stride = options.stride else { return "Strides added after this block." }
+            let length = Self.duration(stride.durationSeconds ?? 20, adjective: false)
+            if treadmill, let mph = Self.speed(of: stride) {
+                return "Strides added. After this block, 4 times \(length) at \(Self.speedText(mph)), with a minute's easy jog between."
+            }
+            if let pace = stride.quotedPace {
+                return "Strides added. After this block, 4 times \(length) at about \(Self.paceClock(pace)) pace, with a minute's easy jog between."
+            }
+            return "Strides added. After this block, 4 times \(length) quick and relaxed, with a minute's easy jog between."
+        case .fastFinish:
+            guard let tempo = options.fastFinish else { return "Fast finish on." }
+            let whose = options.fastFinishInCurrent ? "this block" : "your last steady block"
+            let target: String
+            if treadmill, let mph = Self.speed(of: tempo) {
+                target = Self.speedText(mph)
+            } else if let pace = tempo.quotedPace {
+                target = "\(Self.paceClock(pace)) pace"
+            } else {
+                target = "tempo effort"
+            }
+            return "Fast finish on. The last \(Self.span(tempo)) of \(whose) at \(target). Comfortably hard."
+        case .goLonger(let miles):
+            let whose: String
+            if options.longerInCurrent {
+                whose = "this block"
+            } else if options.longerBlock?.isCooldown == true {
+                whose = "the cool down"
+            } else {
+                whose = "your last easy block"
+            }
+            return "Going longer: \(Self.distance(miles)) more on \(whose). Keep it easy."
+        case .cutShort:
+            return "Cutting it short. The plan ends after this block. Nice work."
+        }
     }
 
     // MARK: Corrections

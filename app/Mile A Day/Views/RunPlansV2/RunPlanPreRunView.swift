@@ -52,6 +52,11 @@ struct RunPlanPreRunView: View {
                     if let reply = outcome?.reply, !reply.isEmpty { FlameyNote(text: reply) }
                     if let p = outcome?.proposal, !decided, p.isPending { proposalCard(p, today: today) }
                     if let error { RPV2Notice(icon: "exclamationmark.triangle.fill", text: error, tint: RPV2Colors.orange) }
+                    // Flexible plan: the options re-ranked by this check-in
+                    // (the server reads its readiness), before Start.
+                    if store.isFlexible, outcome != nil {
+                        RunPlanFlexTodaySection(date: today.dateKey, title: String(localized: "Pick today's run"))
+                    }
                     if hasCheckinInput, outcome == nil {
                         RPV2SecondaryButton(title: store.coachTier.isAI ? String(localized: "Ask Flamey for today's version")
                                                                        : String(localized: "Fit today's run to this"),
@@ -310,8 +315,11 @@ struct RunPlanPreRunView: View {
             outcome = try await RunPlanCoach.checkIn(request)
             decided = false
             if outcome?.proposal == nil, outcome?.reply == nil {
-                outcome?.reply = String(localized: "Today's run fits. Go get it.")
+                outcome?.reply = store.isFlexible ? String(localized: "Here's what fits today.")
+                                                  : String(localized: "Today's run fits. Go get it.")
             }
+            // The options use the check-in's readiness: read them again.
+            if store.isFlexible { await store.loadFlexOptions(date: day.dateKey, force: true) }
         } catch let e as RunPlanV2Error {
             error = e.message
         } catch {

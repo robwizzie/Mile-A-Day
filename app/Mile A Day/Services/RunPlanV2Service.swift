@@ -346,6 +346,55 @@ enum RunPlanV2Service {
                       body: try encode(RatingBody(today: today, rating: rating)), as: RunPlanV2RatingResult.self)
     }
 
+    // MARK: Flexible plan (contract `mad-run-plans-flex-contract` §4–5)
+
+    /// `date` = today or tomorrow. 409 `not_flexible` on a fixed plan.
+    static func flexOptions(date: String, today: String = RunPlanV2Date.todayKey()) async throws -> RunPlanV2FlexOptions {
+        try await run("/run-plans/flex/options?date=\(q(date))&today=\(q(today))", as: RunPlanV2FlexOptions.self)
+    }
+
+    private struct FlexPickBody: Encodable { let today: String; let date: String; let option_id: String }
+    /// The tap is the decision: the server applies it at once. 409
+    /// `option_gone` when the options moved since they were read.
+    static func flexPick(date: String, optionId: String,
+                         today: String = RunPlanV2Date.todayKey()) async throws -> RunPlanV2FlexPickResult {
+        try await run("/run-plans/flex/pick", method: .POST,
+                      body: try encode(FlexPickBody(today: today, date: date, option_id: optionId)),
+                      as: RunPlanV2FlexPickResult.self)
+    }
+
+    private struct FlexProposeBody: Encodable {
+        let today: String; let date: String; let option_id: String; let source: String
+    }
+    /// The coach's pick, left pending for the user. `source`: apple | anthropic.
+    static func flexPropose(date: String, optionId: String, source: String,
+                            today: String = RunPlanV2Date.todayKey()) async throws -> RunPlanV2Proposal {
+        try await run("/run-plans/flex/propose", method: .POST,
+                      body: try encode(FlexProposeBody(today: today, date: date, option_id: optionId, source: source)),
+                      as: ProposalEnvelope.self).proposal
+    }
+
+    private struct PatternsEnvelope: Decodable { @RunPlanV2List var patterns: [RunPlanV2Pattern] = [] }
+    private struct DayNotesEnvelope: Decodable { @RunPlanV2List var day_notes: [RunPlanV2DayNote] = [] }
+
+    /// Only after the user taps Save. 409 `pattern_exists` (same weekday + kind).
+    static func addPattern(_ request: RunPlanV2PatternRequest) async throws -> [RunPlanV2Pattern] {
+        try await run("/run-plans/patterns", method: .POST, body: try encode(request), as: PatternsEnvelope.self).patterns
+    }
+
+    static func deletePattern(id: String) async throws -> [RunPlanV2Pattern] {
+        try await run("/run-plans/patterns/\(path(id))", method: .DELETE, as: PatternsEnvelope.self).patterns
+    }
+
+    /// Only after the user taps Save.
+    static func addDayNote(_ request: RunPlanV2DayNoteRequest) async throws -> [RunPlanV2DayNote] {
+        try await run("/run-plans/day-notes", method: .POST, body: try encode(request), as: DayNotesEnvelope.self).day_notes
+    }
+
+    static func deleteDayNote(date: String) async throws -> [RunPlanV2DayNote] {
+        try await run("/run-plans/day-notes/\(path(date))", method: .DELETE, as: DayNotesEnvelope.self).day_notes
+    }
+
     // MARK: §9 Anthropic (server-side coach)
 
     static func anthropic(_ request: RunPlanV2AnthropicRequest) async throws -> RunPlanV2AnthropicReply {
@@ -791,6 +840,140 @@ final class RunPlanV2Store: ObservableObject {
         return result
     }
 
+    // MARK: Flexible plan
+
+    /// The plan picks each day with the runner (`schedule_mode: flexible`).
+    var isFlexible: Bool { plan?.isFlexible ?? false }
+
+    /// Today's options (`GET /flex/options`), for `flexOptionsDate`.
+    @Published private(set) var flexOptions: RunPlanV2FlexOptions?
+    @Published private(set) var flexOptionsDate: String?
+    @Published private(set) var flexOptionsLoading = false
+    /// The last read failed (the section offers a retry).
+    @Published private(set) var flexOptionsFailed = false
+    /// The option the runner picked today (cleared when the day changes).
+    @Published private(set) var pickedFlexOption: (date: String, id: String)?
+    private var flexOptionsAt: Date?
+
+    /// Reads the options for `date` on a flexible plan. Skips a read under a
+    /// minute old for the same date unless `force` (after a check-in, whose
+    /// readiness re-ranks them).
+    func loadFlexOptions(date: String = RunPlanV2Date.todayKey(), force: Bool = false) async {
+        guard isFlexible else {
+            if flexOptions != nil { flexOptions = nil; flexOptionsDate = nil }
+            return
+        }
+        if !force, flexOptionsDate == date, flexOptions != nil, let at = flexOptionsAt,
+           Date().timeIntervalSince(at) < 60 { return }
+        guard !flexOptionsLoading || force else { return }
+        let started = session
+        flexOptionsLoading = true
+        flexOptionsFailed = false
+        defer { if isCurrent(started) { flexOptionsLoading = false } }
+        do {
+            let fresh = try await call { try await RunPlanV2Service.flexOptions(date: date) }
+            guard isCurrent(started) else { return }
+            flexOptions = fresh
+            flexOptionsDate = date
+            flexOptionsAt = Date()
+            if let picked = pickedFlexOption, picked.date != date { pickedFlexOption = nil }
+        } catch RunPlanV2Error.invalid(let code) where code == "not_flexible" {
+            guard isCurrent(started) else { return }
+            flexOptions = nil
+            flexOptionsDate = nil
+            await refreshQuietly()
+        } catch {
+            guard isCurrent(started) else { return }
+            flexOptionsFailed = true
+        }
+    }
+
+    /// The runner's tap on one of today's options: the server applies it at
+    /// once (a `flex_pick` proposal, undoable like any other). Then the plan
+    /// and the options are read again. `option_gone` reloads the options
+    /// before it throws.
+    func pickFlexOption(_ option: RunPlanV2FlexOption, date: String = RunPlanV2Date.todayKey()) async throws {
+        let started = session
+        do {
+            let result = try await call { try await RunPlanV2Service.flexPick(date: date, optionId: option.id) }
+            guard isCurrent(started) else { return }
+            if let p = result.proposal { lastApplied = p }
+            pickedFlexOption = (date: date, id: option.id)
+            await refreshQuietly()
+            await loadFlexOptions(date: date, force: true)
+        } catch RunPlanV2Error.invalid(let code) where code == "option_gone" {
+            if isCurrent(started) { await loadFlexOptions(date: date, force: true) }
+            throw RunPlanV2Error.invalid(code)
+        }
+    }
+
+    /// The coach's pick, left pending (the chat shows it as a card).
+    @discardableResult
+    func proposeFlexOption(date: String, optionId: String, source: String) async throws -> RunPlanV2Proposal {
+        let started = session
+        let proposal = try await call {
+            try await RunPlanV2Service.flexPropose(date: date, optionId: optionId, source: source)
+        }
+        if isCurrent(started) { absorb(proposal) }
+        return proposal
+    }
+
+    func addPattern(_ request: RunPlanV2PatternRequest) async throws {
+        let started = session
+        let list = try await call { try await RunPlanV2Service.addPattern(request) }
+        guard isCurrent(started) else { return }
+        setSchedule(patterns: list)
+        await afterScheduleChange()
+    }
+
+    func deletePattern(id: String) async throws {
+        let started = session
+        let list = try await call { try await RunPlanV2Service.deletePattern(id: id) }
+        guard isCurrent(started) else { return }
+        setSchedule(patterns: list)
+        await afterScheduleChange()
+    }
+
+    func addDayNote(_ request: RunPlanV2DayNoteRequest) async throws {
+        let started = session
+        let list = try await call { try await RunPlanV2Service.addDayNote(request) }
+        guard isCurrent(started) else { return }
+        setSchedule(dayNotes: list)
+        await afterScheduleChange()
+    }
+
+    func deleteDayNote(date: String) async throws {
+        let started = session
+        let list = try await call { try await RunPlanV2Service.deleteDayNote(date: date) }
+        guard isCurrent(started) else { return }
+        setSchedule(dayNotes: list)
+        await afterScheduleChange()
+    }
+
+    /// The served lists, at once (the refetch after may lag).
+    private func setSchedule(patterns: [RunPlanV2Pattern]? = nil, dayNotes: [RunPlanV2DayNote]? = nil) {
+        guard var fresh = current else { return }
+        if let patterns { fresh.plan.patterns = patterns }
+        if let dayNotes { fresh.plan.day_notes = dayNotes }
+        current = fresh
+        saveCache()
+    }
+
+    /// A pattern or note can move days: re-read the plan and today's options.
+    private func afterScheduleChange() async {
+        await refreshQuietly()
+        if isFlexible { await loadFlexOptions(force: true) }
+    }
+
+    private func clearFlexState() {
+        flexOptions = nil
+        flexOptionsDate = nil
+        flexOptionsAt = nil
+        flexOptionsFailed = false
+        flexOptionsLoading = false
+        pickedFlexOption = nil
+    }
+
     func setCoachOptOut(_ optOut: Bool) async throws {
         let started = session
         let ai = try await call { try await RunPlanV2Service.setCoachOptOut(optOut) }
@@ -892,6 +1075,7 @@ final class RunPlanV2Store: ObservableObject {
         scheduledProposals = []
         lastApplied = nil
         dropOtherWeeks()
+        clearFlexState()
         if clearCache { self.clearCache() }
     }
 

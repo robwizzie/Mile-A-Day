@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// Plan settings: goals, effort + walk days, notes for the coach
+/// Plan settings: goals, schedule (fixed / flexible, busy days) + effort +
+/// walk days, saved patterns and day notes (with delete), notes for the coach
 /// (AI tiers), the AI Coach switch, end plan. The user's own edits apply
 /// directly (`PATCH /run-plans/current`, recorded as source `user`).
 /// Reached from plan home's toolbar and Settings › Workouts › Run plan.
@@ -11,12 +12,16 @@ struct RunPlanV2SettingsView: View {
     @State private var busy = false
     @State private var error: String?
     @State private var coachOn = true
+    /// The pattern / day note being deleted.
+    @State private var deletingId: String?
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 if let plan = store.plan {
                     planSection(plan)
+                    if plan.isFlexible || !plan.patterns.isEmpty { patternsSection(plan) }
+                    if !plan.day_notes.isEmpty { dayNotesSection(plan) }
                     if store.ai.mode != .off, store.ai.global_enabled != false { coachSection }
                     endSection
                 } else {
@@ -59,7 +64,7 @@ struct RunPlanV2SettingsView: View {
             .buttonStyle(.plain)
             SettingsDivider()
             NavigationLink { RunPlanEditView(part: .effort) } label: {
-                SettingsRow(icon: "figure.run", title: String(localized: "Effort and walk days"),
+                SettingsRow(icon: "figure.run", title: String(localized: "Schedule and effort"),
                             subtitle: effortSummary(plan), tint: RPV2Colors.red)
             }
             .buttonStyle(.plain)
@@ -108,12 +113,89 @@ struct RunPlanV2SettingsView: View {
     private func effortSummary(_ plan: RunPlanV2Plan) -> String {
         let runs = plan.runs_per_week ?? 0
         let mode: String
-        switch plan.walkMode {
-        case .builtIn: mode = String(localized: "walk days built in")
-        case .fixed: mode = String(localized: "fixed walk days")
-        case .flexible: mode = String(localized: "flexible walk days")
+        if plan.isFlexible {
+            mode = String(localized: "flexible, picked each day")
+        } else {
+            switch plan.walkMode {
+            case .builtIn: mode = String(localized: "walk days built in")
+            case .fixed: mode = String(localized: "fixed walk days")
+            case .flexible: mode = String(localized: "flexible walk days")
+            }
         }
-        return String(localized: "\(runs) runs a week · \(RPV2Format.difficultyLabel(plan.difficultyLevel)) · \(mode)")
+        var line = String(localized: "\(runs) runs a week · \(RPV2Format.difficultyLabel(plan.difficultyLevel)) · \(mode)")
+        if !plan.isFlexible, !plan.busy_days.isEmpty {
+            let names = plan.busy_days.sorted().filter { (0..<7).contains($0) }
+                .map { RunPlanEffortStep.weekdayNames[$0] }
+            line += " · " + String(localized: "busy \(names.joined(separator: ", "))")
+        }
+        return line
+    }
+
+    // MARK: Patterns and day notes (flexible plan contract §5)
+
+    private func patternsSection(_ plan: RunPlanV2Plan) -> some View {
+        SettingsSection(String(localized: "Your regular days"),
+                        footer: String(localized: "The coach plans around these. It only saves one when you say yes.")) {
+            if plan.patterns.isEmpty {
+                Text(String(localized: "Tell the coach about a regular commitment, like busy Thursday nights, and it can save it here."))
+                    .madFont(size: 13, design: .rounded)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.vertical, 6)
+            } else {
+                let sorted = plan.patterns.sorted { ($0.weekday ?? 7) < ($1.weekday ?? 7) }
+                ForEach(Array(sorted.enumerated()), id: \.element.id) { index, pattern in
+                    if index > 0 { SettingsDivider() }
+                    RunPlanScheduleRuleRow(title: RunPlanFlexCopy.weekdayName(pattern.weekday),
+                                           kind: pattern.ruleKind, note: pattern.note,
+                                           busy: deletingId == pattern.id) {
+                        Task { await deletePattern(pattern.id) }
+                    }
+                }
+            }
+        }
+    }
+
+    private func dayNotesSection(_ plan: RunPlanV2Plan) -> some View {
+        SettingsSection(String(localized: "Coming up")) {
+            let sorted = plan.day_notes.sorted { ($0.local_date ?? "") < ($1.local_date ?? "") }
+            ForEach(Array(sorted.enumerated()), id: \.element.id) { index, note in
+                if index > 0 { SettingsDivider() }
+                RunPlanScheduleRuleRow(title: note.local_date.map(RPV2Format.dayHeader) ?? String(localized: "A day"),
+                                       kind: note.ruleKind, note: note.note,
+                                       busy: deletingId == note.id) {
+                    if let date = note.local_date { Task { await deleteDayNote(date, id: note.id) } }
+                }
+            }
+        }
+    }
+
+    private func deletePattern(_ id: String) async {
+        deletingId = id
+        error = nil
+        defer { deletingId = nil }
+        do {
+            try await store.deletePattern(id: id)
+            MADHaptics.success()
+        } catch let e as RunPlanV2Error {
+            error = e.message
+        } catch {
+            self.error = RunPlanV2Error.offline.message
+        }
+    }
+
+    private func deleteDayNote(_ date: String, id: String) async {
+        deletingId = id
+        error = nil
+        defer { deletingId = nil }
+        do {
+            try await store.deleteDayNote(date: date)
+            MADHaptics.success()
+        } catch let e as RunPlanV2Error {
+            error = e.message
+        } catch {
+            self.error = RunPlanV2Error.offline.message
+        }
     }
 
     private var coachSection: some View {
@@ -224,7 +306,7 @@ struct RunPlanEditView: View {
     private var title: String {
         switch part {
         case .goals: return String(localized: "Goals")
-        case .effort: return String(localized: "Effort and walk days")
+        case .effort: return String(localized: "Schedule and effort")
         case .notes: return String(localized: "Notes for the coach")
         }
     }
@@ -261,6 +343,8 @@ struct RunPlanEditView: View {
             p.difficulty = full.difficulty
             p.walk_mode = full.walk_mode
             p.fixed_walk_days = full.fixed_walk_days
+            p.schedule_mode = full.schedule_mode
+            p.busy_days = full.busy_days
         case .notes:
             p.coach_notes = full.coach_notes ?? ""
         }

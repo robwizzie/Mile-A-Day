@@ -14,7 +14,19 @@ enum RunPlanCoach {
         var reply: String?
     }
 
+    /// What one chat turn hands the chat: Flamey's words, the proposals he
+    /// made (pending; a `flex_pick` shows as an Apply / Keep card) and any
+    /// pattern / day-note suggestions (Save / No thanks; nothing saved yet).
+    struct ChatReply {
+        var text: String?
+        var proposals: [RunPlanV2Proposal] = []
+        var suggestions: [RunPlanCoachSuggestion] = []
+    }
+
     private static var store: RunPlanV2Store { RunPlanV2Store.shared }
+
+    /// The current plan picks each day from options (contract §2).
+    static var isFlexiblePlan: Bool { store.isFlexible }
 
     /// Before-the-run check-in. The formula's tweak always comes back from
     /// the server; an AI tier may then build its own (which supersedes it).
@@ -36,6 +48,7 @@ enum RunPlanCoach {
                     outcome.proposal = p
                 }
                 outcome.reply = reply.reply
+                AppleCoach.shared.collect(suggestions(in: reply))
             }
         }
         return outcome
@@ -51,12 +64,46 @@ enum RunPlanCoach {
         return parts.isEmpty ? nil : parts.joined(separator: ", ")
     }
 
-    /// Ask Flamey (AI tiers). Nil = no answer (offline, model unavailable).
-    static func ask(_ message: String, history: [RunPlanChatMessage]) async -> String? {
+    /// Ask Flamey (AI tiers). `text` nil = no answer (offline, model
+    /// unavailable). Suggestions left from the check-in ride along.
+    static func ask(_ message: String, history: [RunPlanChatMessage]) async -> ChatReply {
         switch store.coachTier {
-        case .formula: return nil
-        case .apple: return await AppleCoach.shared.ask(message, history: history)
-        case .anthropic: return (try? await anthropic(kind: "chat", message: message))?.reply
+        case .formula:
+            return ChatReply(text: nil)
+        case .apple:
+            let r = await AppleCoach.shared.ask(message, history: history)
+            return ChatReply(text: r?.reply, proposals: r?.proposals ?? [],
+                             suggestions: AppleCoach.shared.takeSuggestions())
+        case .anthropic:
+            guard let reply = try? await anthropic(kind: "chat", message: message) else {
+                return ChatReply(text: nil, suggestions: AppleCoach.shared.takeSuggestions())
+            }
+            AppleCoach.shared.collect(suggestions(in: reply))
+            return ChatReply(text: reply.reply, proposals: reply.proposals,
+                             suggestions: AppleCoach.shared.takeSuggestions())
+        }
+    }
+
+    /// The server coach's `pattern_suggestions` / `day_note_suggestions`.
+    private static func suggestions(in reply: RunPlanV2AnthropicReply) -> [RunPlanCoachSuggestion] {
+        let patterns = reply.pattern_suggestions.map { RunPlanCoachSuggestion.pattern($0) }
+        let notes = reply.day_note_suggestions.map { RunPlanCoachSuggestion.dayNote($0) }
+        return patterns + notes
+    }
+
+    /// The runner tapped Save on a coach suggestion (contract §5: the only
+    /// way a pattern or day note is written). The store re-reads the plan
+    /// and today's options after.
+    static func save(_ suggestion: RunPlanCoachSuggestion) async throws {
+        switch suggestion {
+        case .pattern(let p):
+            do {
+                try await store.addPattern(p.request)  // source "coach"
+            } catch RunPlanV2Error.invalid(let code) where code == "pattern_exists" {
+                // Already saved (same weekday + kind): nothing to do.
+            }
+        case .dayNote(let n):
+            try await store.addDayNote(n.request)
         }
     }
 

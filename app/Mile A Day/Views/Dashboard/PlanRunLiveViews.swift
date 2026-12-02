@@ -891,6 +891,9 @@ struct PlanRunDetailsPage: View {
                     if let day = coach.day, day.segments.count > 1 {
                         PlanRunLiveStepList(day: day, status: status, treadmill: coach.onTreadmill)
                     }
+                    if let options = coach.changes, !options.isEmpty {
+                        PlanRunChangeSection(options: options, treadmill: coach.onTreadmill)
+                    }
                     if !status.finished {
                         card(title: String(localized: "HOW IT SHOULD FEEL"),
                              text: status.segment.feel ?? PlanRunLines.defaultFeel(status.segment, day: coach.day))
@@ -971,6 +974,247 @@ struct PlanRunDetailsPage: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(PlanRunPalette.panel))
         .accessibilityElement(children: .combine)
+    }
+}
+
+// MARK: - Live: change this run
+
+/// On the Details page while a plan run is live: Add strides, Fast finish,
+/// Go longer, Cut it short (flexible-plan contract §6, only what today's
+/// server `limits` allow). Big full-width buttons, since they're hit while
+/// moving; each asks one confirm in place, then the coach announces it and
+/// both pages take the new blocks (`PlanRunCoachV2.applyChange`).
+struct PlanRunChangeSection: View {
+    let options: PlanRunChangeOptions
+    let treadmill: Bool
+
+    @State private var pending: PlanRunChange?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("CHANGE THIS RUN")
+                .madFont(size: 10, weight: .black, design: .rounded, maxScale: 1.3)
+                .tracking(1)
+                .foregroundColor(.white.opacity(0.55))
+                .lineLimit(1)
+            if let pending {
+                confirm(pending)
+            } else {
+                choices
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(PlanRunPalette.panel))
+        .animation(.easeInOut(duration: 0.2), value: pending)
+        // A choice that's no longer on offer (the block ended) drops its confirm.
+        .onChange(of: options) { _, fresh in
+            if let pending, !Self.offered(pending, in: fresh) { self.pending = nil }
+        }
+    }
+
+    // MARK: Choices
+
+    @ViewBuilder
+    private var choices: some View {
+        if let stride = options.stride {
+            choice(String(localized: "Add strides"),
+                   detail: String(localized: "4 × \(Self.seconds(stride)) quick, 1 min jog between, after this block"),
+                   icon: "bolt.fill") { pick(.addStrides) }
+        }
+        if let tempo = options.fastFinish {
+            choice(String(localized: "Fast finish"),
+                   detail: String(localized: "Last \(Self.length(tempo)) at \(target(tempo))"),
+                   icon: "flame.fill") { pick(.fastFinish) }
+        }
+        if !options.longer.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Go longer")
+                    .madFont(size: 16, weight: .black, design: .rounded, maxScale: 1.3)
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                Text(longerWhere)
+                    .madFont(size: 12, weight: .bold, design: .rounded, maxScale: 1.3)
+                    .foregroundColor(.white.opacity(0.65))
+                    .madBodyLines(2)
+                HStack(spacing: 8) {
+                    ForEach(options.longer, id: \.self) { extra in
+                        Button {
+                            pick(.goLonger(miles: extra))
+                        } label: {
+                            Text(Self.extraText(extra))
+                                .madFont(size: 20, weight: .black, design: .rounded, maxScale: 1.3)
+                                .monospacedDigit()
+                                .foregroundColor(.white)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
+                                .frame(maxWidth: .infinity, minHeight: 56)
+                                .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.white.opacity(0.14)))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(Text("Go longer, add \(Self.extraText(extra))"))
+                    }
+                }
+            }
+            .padding(.vertical, 4)
+        }
+        if options.cutShort {
+            choice(String(localized: "Cut it short"),
+                   detail: String(localized: "End the plan after this block"),
+                   icon: "flag.checkered") { pick(.cutShort) }
+        }
+    }
+
+    private func choice(_ title: String, detail: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: icon)
+                    .font(.system(size: 18, weight: .bold))
+                    .foregroundColor(PlanRunPalette.gold)
+                    .frame(width: 26)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .madFont(size: 17, weight: .black, design: .rounded, maxScale: 1.3)
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                    Text(detail)
+                        .madFont(size: 12, weight: .bold, design: .rounded, maxScale: 1.3)
+                        .foregroundColor(.white.opacity(0.65))
+                        .madBodyLines(2)
+                }
+                Spacer(minLength: 4)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.white.opacity(0.14)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+    }
+
+    // MARK: Confirm
+
+    private func confirm(_ change: PlanRunChange) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(question(change))
+                .madFont(size: 18, weight: .black, design: .rounded, maxScale: 1.3)
+                .foregroundColor(.white)
+                .madBodyLines(3)
+            Button {
+                MADHaptics.success()
+                let applied = PlanRunCoachV2.shared.applyChange(change)
+                if !applied { MADHaptics.warning() }
+                pending = nil
+            } label: {
+                Text(yes(change))
+                    .madFont(size: 18, weight: .black, design: .rounded, maxScale: 1.3)
+                    .foregroundColor(.black)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .frame(maxWidth: .infinity, minHeight: 60)
+                    .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(PlanRunPalette.gold))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            Button {
+                MADHaptics.tap()
+                pending = nil
+            } label: {
+                Text("Cancel")
+                    .madFont(size: 17, weight: .heavy, design: .rounded, maxScale: 1.3)
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, minHeight: 52)
+                    .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.white.opacity(0.14)))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func pick(_ change: PlanRunChange) {
+        MADHaptics.tap()
+        pending = change
+    }
+
+    private func question(_ change: PlanRunChange) -> String {
+        switch change {
+        case .addStrides:
+            return String(localized: "Add 4 strides after this block?")
+        case .fastFinish:
+            guard let tempo = options.fastFinish else { return String(localized: "Fast finish?") }
+            return options.fastFinishInCurrent
+                ? String(localized: "Run the last \(Self.length(tempo)) of this block at \(target(tempo))?")
+                : String(localized: "Run the last \(Self.length(tempo)) of your last steady block at \(target(tempo))?")
+        case .goLonger(let miles):
+            return String(localized: "Add \(Self.extraText(miles)) to \(longerName)?")
+        case .cutShort:
+            return String(localized: "End the plan after this block?")
+        }
+    }
+
+    private func yes(_ change: PlanRunChange) -> String {
+        switch change {
+        case .addStrides: return String(localized: "Yes, add strides")
+        case .fastFinish: return String(localized: "Yes, fast finish")
+        case .goLonger(let miles): return String(localized: "Yes, add \(Self.extraText(miles))")
+        case .cutShort: return String(localized: "Yes, end after this block")
+        }
+    }
+
+    // MARK: Words
+
+    private var longerName: String {
+        if options.longerInCurrent { return String(localized: "this block") }
+        if options.longerBlock?.isCooldown == true { return String(localized: "the cool down") }
+        return String(localized: "your last easy block")
+    }
+
+    private var longerWhere: String {
+        if options.longerInCurrent { return String(localized: "More on this block") }
+        if options.longerBlock?.isCooldown == true { return String(localized: "More on the cool down") }
+        return String(localized: "More on your last easy block")
+    }
+
+    /// Belt speed on a treadmill, else pace.
+    private func target(_ block: PlanRunSegment) -> String {
+        if treadmill, let mph = PlanRunLines.speed(of: block) {
+            return "\(PlanRunLines.speedNumber(mph)) \(PlanRunLines.speedUnit)"
+        }
+        if let pace = block.quotedPace {
+            return "\(PlanRunLines.paceClock(pace)) \(DistanceUnits.current.paceSuffix)"
+        }
+        return String(localized: "tempo effort")
+    }
+
+    /// "0.75 mi" / "1.21 km" / "5:00".
+    private static func length(_ block: PlanRunSegment) -> String {
+        if block.isDistanceBased, let miles = block.distanceMiles { return miles.distanceFormatted }
+        return PlanRunFormat.clock(block.durationSeconds ?? 0)
+    }
+
+    /// "20 s".
+    private static func seconds(_ block: PlanRunSegment) -> String {
+        String(localized: "\(Int((block.durationSeconds ?? 20).rounded())) s")
+    }
+
+    /// "+0.5 mi" / "+0.8 km", one decimal in the display unit.
+    static func extraText(_ miles: Double) -> String {
+        String(format: "+%.1f %@", miles.inDisplayUnit, DistanceUnits.current.abbreviation)
+    }
+
+    private static func offered(_ change: PlanRunChange, in options: PlanRunChangeOptions) -> Bool {
+        switch change {
+        case .addStrides: return options.stride != nil
+        case .fastFinish: return options.fastFinish != nil
+        case .goLonger(let miles): return options.longer.contains(miles)
+        case .cutShort: return options.cutShort
+        }
     }
 }
 
