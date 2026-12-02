@@ -765,7 +765,9 @@ struct PlanRunLines {
             if status.segment.isWork {
                 return "Heart rate's only \(bpm). You can push a bit harder."
             }
-            return "Heart rate's \(bpm), under \(floor). Pick it up\(beltHint) to stay in \(status.segment.zone.map { "zone \($0)" } ?? "the zone")."
+            // Zone 1 marks a recovery block, held in the bottom of zone 2.
+            let range = status.segment.zone == 1 ? "your recovery range" : status.segment.zone.map { "zone \($0)" } ?? "the zone"
+            return "Heart rate's \(bpm), under \(floor). Pick it up\(beltHint) to stay in \(range)."
         case .walk(let bpm, let resume):
             return "Heart rate's \(bpm). Walk for a minute; start running again under \(resume)."
         case .runAgain(let bpm):
