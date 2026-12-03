@@ -96,7 +96,7 @@ struct RunPlanHomeView: View {
         if current.plan.isFlexible {
             // Flexible plan (contract §9): the week, then the next few days.
             RunPlanFlexWeekHeader(plan: current.plan)
-            RunPlanFlexNextDays { flexDay = RunPlanFlexDayTarget(date: $0) }
+            flexWeekPager
                 .padding(.top, 4)
         } else {
             weekPager(current.plan)
@@ -109,7 +109,10 @@ struct RunPlanHomeView: View {
         if let error {
             RPV2Notice(icon: "exclamationmark.triangle.fill", text: error, tint: RPV2Colors.orange)
         }
-        if current.plan.isFlexible {
+        if current.plan.isFlexible, selectedKey != todayKey {
+            // A day tapped to look at (past, or too far ahead to plan).
+            otherDay(selectedKey)
+        } else if current.plan.isFlexible {
             flexToday(current)
         } else if selectedKey != todayKey {
             otherDay(selectedKey)
@@ -168,6 +171,66 @@ struct RunPlanHomeView: View {
     private var selectedKey: String { selectedDate ?? todayKey }
     private var weekKey: String { shownWeek ?? thisWeek }
     private var treadmill: Bool { (analyzer.profile?.treadmill_fraction ?? 0) >= 0.5 }
+
+    /// Flexible plans: one week at a time (all 7 days), with arrows and a
+    /// sideways swipe to past and future weeks (David, Dec 2 2026).
+    private var flexWeekPager: some View {
+        let week = weekKey
+        return VStack(alignment: .leading, spacing: 6) {
+            ZStack {
+                RunPlanFlexNextDays(week: week,
+                                    selected: selectedKey == todayKey ? nil : selectedKey,
+                                    onSelect: { flexDay = RunPlanFlexDayTarget(date: $0) },
+                                    onView: { key in select(selectedKey == key ? todayKey : key) })
+                    .id(week)
+                    .transition(.asymmetric(
+                        insertion: .move(edge: pageForward ? .trailing : .leading).combined(with: .opacity),
+                        removal: .move(edge: pageForward ? .leading : .trailing).combined(with: .opacity)))
+            }
+            .clipped()
+            .contentShape(Rectangle())
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 24)
+                    .onEnded { value in
+                        let dx = value.translation.width
+                        guard abs(dx) > 50, abs(dx) > abs(value.translation.height) * 1.5 else { return }
+                        page(dx < 0 ? 1 : -1)
+                    }
+            )
+            HStack(spacing: 8) {
+                flexPageButton(icon: "chevron.left", label: String(localized: "Previous week"), delta: -1)
+                Spacer(minLength: 4)
+                if week != thisWeek {
+                    Button { MADHaptics.tap(); backToToday() } label: {
+                        Text(String(localized: "This week"))
+                            .madFont(size: 13, weight: .black, design: .rounded)
+                            .foregroundStyle(RPV2Colors.orange)
+                            .lineLimit(1)
+                            .frame(minHeight: 36)
+                    }
+                    .buttonStyle(.plain)
+                }
+                Spacer(minLength: 4)
+                flexPageButton(icon: "chevron.right", label: String(localized: "Next week"), delta: 1)
+            }
+        }
+        .task(id: "\(week)|\(store.days(weekOf: week) == nil)") { await store.loadWeek(week) }
+    }
+
+    private func flexPageButton(icon: String, label: String, delta: Int) -> some View {
+        let target = RunPlanV2Date.addingDays(7 * delta, to: weekKey)
+        let enabled = target.map(canShow) ?? false
+        return Button { MADHaptics.tap(); page(delta) } label: {
+            Image(systemName: icon)
+                .font(.system(size: 14, weight: .black))
+                .foregroundStyle(.white.opacity(enabled ? 0.85 : 0.25))
+                .frame(width: 44, height: 36)
+                .background(Capsule().fill(Color.white.opacity(0.07)))
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .accessibilityLabel(label)
+    }
 
     /// The strip for `weekKey`: tap a day to show it below, swipe sideways
     /// for other weeks (VoiceOver: the cells' Previous / Next week actions).

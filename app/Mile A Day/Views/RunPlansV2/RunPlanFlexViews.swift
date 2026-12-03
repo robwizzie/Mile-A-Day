@@ -49,7 +49,7 @@ enum RunPlanFlexCopy {
     /// server's label.
     static func optionTitle(_ option: RunPlanV2FlexOption) -> String {
         if option.isRest { return String(localized: "Rest day") }
-        if option.isAuto { return String(localized: "Let the plan decide") }
+        if option.isAuto { return String(localized: "Remove my pick") }
         if option.kind == "session", let t = option.day?.title, !t.isEmpty { return t }
         if let l = option.label, !l.isEmpty { return l }
         if option.isOwn { return String(localized: "Your own run") }
@@ -237,17 +237,29 @@ struct RunPlanFlexDayTarget: Identifiable, Hashable {
     var id: String { date }
 }
 
-/// Five tiles from today (into next week when needed): weekday, date, a ring
-/// in the run type's colour with the miles, a short label, a lock on the
-/// runner's picks and an orange dot on days the last pick moved. A tap
-/// plans that day.
+/// One week, Monday to Sunday, always all 7 tiles (a plan that started
+/// mid-week shows its earlier days as blanks, David Dec 2 2026): weekday,
+/// date, a ring in the run type's colour with the miles, a short label, a
+/// lock on the runner's picks and an orange dot on days the last pick moved.
+/// A tap on a day that can still be planned (today … today + 6, not done)
+/// opens its plan sheet (`onSelect`); any other day is shown below
+/// (`onView`), and tapping the shown day again deselects it.
 struct RunPlanFlexNextDays: View {
     @ObservedObject private var store = RunPlanV2Store.shared
-    var count = 5
+    /// The week's Monday (`RunPlanV2Store.weekStart`).
+    let week: String
+    /// The day shown below the strip (not today), outlined.
+    var selected: String? = nil
     let onSelect: (String) -> Void
+    var onView: (String) -> Void = { _ in }
 
     private var today: String { RunPlanV2Date.todayKey() }
-    private var dates: [String] { (0..<count).compactMap { RunPlanV2Date.addingDays($0, to: today) } }
+    private var dates: [String] { (0..<7).compactMap { RunPlanV2Date.addingDays($0, to: week) } }
+    /// Days the flexible picker accepts (server: today … today + 6).
+    private func plannable(_ key: String) -> Bool {
+        guard let last = RunPlanV2Date.addingDays(6, to: today) else { return false }
+        return key >= today && key <= last
+    }
 
     /// Weeks other than this one that the tiles reach.
     private var laterWeeks: [String] {
@@ -271,7 +283,9 @@ struct RunPlanFlexNextDays: View {
         let anyMoved = !moved.isDisjoint(with: keys)
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                RPV2Eyebrow(text: String(localized: "Next few days"))
+                RPV2Eyebrow(text: week == RunPlanV2Store.weekStart(of: today)
+                            ? String(localized: "This week")
+                            : String(localized: "Week of \(RPV2Format.dayHeader(week))"))
                 Spacer(minLength: 6)
                 Text(String(localized: "tap a day to plan it"))
                     .madFont(size: 11, weight: .bold, design: .rounded, maxScale: 1.4)
@@ -279,7 +293,7 @@ struct RunPlanFlexNextDays: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
             }
-            HStack(spacing: 6) {
+            HStack(spacing: 4) {
                 ForEach(keys, id: \.self) { key in
                     tile(key, day: day(key), moved: moved.contains(key))
                 }
@@ -322,7 +336,7 @@ struct RunPlanFlexNextDays: View {
     @ViewBuilder
     private func tile(_ key: String, day: RunPlanV2Day?, moved: Bool) -> some View {
         let label = accessibility(key, day: day, moved: moved)
-        if let day, !day.dayStatus.isComplete {
+        if let day, !day.dayStatus.isComplete, plannable(key) {
             Button {
                 MADHaptics.tap()
                 onSelect(key)
@@ -332,6 +346,24 @@ struct RunPlanFlexNextDays: View {
             .buttonStyle(.plain)
             .accessibilityLabel(label)
             .accessibilityHint(String(localized: "Plans this day"))
+        } else if day != nil {
+            // Past, done, or too far ahead to plan: show it below; again = deselect.
+            Button {
+                MADHaptics.tap()
+                onView(key)
+            } label: {
+                face(key, day: day, moved: moved)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(label)
+            .accessibilityHint(selected == key ? String(localized: "Back to today") : String(localized: "Shows this day"))
+            .accessibilityAddTraits(selected == key ? .isSelected : [])
+        } else if store.days(weekOf: RunPlanV2Store.weekStart(of: key)) != nil {
+            // Loaded, no plan day (before the plan started): a blank.
+            face(key, day: nil, moved: false)
+                .opacity(0.45)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(label)
         } else if day == nil {
             Button {
                 Task { await store.loadWeek(RunPlanV2Store.weekStart(of: key)) }
@@ -388,7 +420,8 @@ struct RunPlanFlexNextDays: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(isToday ? Color(red: 0.118, green: 0.102, blue: 0.078) : RPV2Colors.card)
                 .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(isToday ? Color.white : RPV2Colors.cardStroke, lineWidth: 1))
+                    .strokeBorder(selected == key ? RPV2Colors.orange : isToday ? Color.white : RPV2Colors.cardStroke,
+                                  lineWidth: selected == key ? 2 : 1))
         )
         .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
@@ -797,14 +830,21 @@ struct RunPlanFlexDaySheet: View {
                         if busyId == auto.id {
                             ProgressView().tint(.white)
                         } else {
-                            Text(String(localized: "Let the plan decide"))
-                                .madFont(size: 13, weight: .black, design: .rounded)
-                                .foregroundStyle(.white.opacity(0.6))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.8)
+                            VStack(spacing: 2) {
+                                Label(String(localized: "Remove my pick"), systemImage: "lock.open")
+                                    .madFont(size: 14, weight: .black, design: .rounded)
+                                    .foregroundStyle(.white)
+                                Text(String(localized: "The plan picks this day again"))
+                                    .madFont(size: 11, weight: .bold, design: .rounded)
+                                    .foregroundStyle(.white.opacity(0.55))
+                            }
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                         }
                     }
-                    .frame(maxWidth: .infinity, minHeight: 40)
+                    .frame(maxWidth: .infinity, minHeight: 52)
+                    .background(RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.25), lineWidth: 1))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
