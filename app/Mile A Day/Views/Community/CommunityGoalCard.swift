@@ -174,8 +174,7 @@ struct CommunityGoalInviteRow: View {
                     Text(pace)
                         .madFont(size: 13, weight: .heavy, design: .rounded, maxScale: 1.3)
                         .foregroundColor(goal.onPace ? .green : .orange)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
+                        .madBodyLines(2)
                 }
                 if let line = goal.inviteLine {
                     Text(line)
@@ -189,7 +188,7 @@ struct CommunityGoalInviteRow: View {
             if goal.inviteLine != nil, let url = CommunityGoalCopy.shareURL {
                 ShareLink(
                     item: url,
-                    message: Text("We're walking \(goal.title) together on Mile A Day. Come help us finish!")
+                    message: Text("We're walking and running \(goal.title) together on Mile A Day. Come help us finish!")
                 ) {
                     HStack(spacing: 5) {
                         Image(systemName: "person.badge.plus")
@@ -219,7 +218,7 @@ struct CommunityGoalRewardStrip: View {
 
     private var progress: String {
         guard let next else { return "Full set earned" }
-        if goal.phase == .ended { return "\(days) days walked" }
+        if goal.phase == .ended { return "\(days) days walked or run" }
         return "\(min(days, next.days)) of \(next.days) days"
     }
 
@@ -291,8 +290,8 @@ struct CommunityRewardShowcase: View {
 
     private func line(_ reward: CommunityGoal.Reward) -> String {
         if reward.earned { return "Earned. It's yours to keep." }
-        if goal.phase == .ended { return "Walk \(reward.days) days to earn" }
-        return "\(min(days, reward.days)) of \(reward.days) days walked"
+        if goal.phase == .ended { return "Walk or run \(reward.days) days to earn" }
+        return "\(min(days, reward.days)) of \(reward.days) days walked or run"
     }
 }
 

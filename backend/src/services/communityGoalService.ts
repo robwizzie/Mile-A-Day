@@ -66,7 +66,7 @@ export const COMMUNITY_GOALS: readonly GoalSeed[] = [
   {
     goalId: "coast-to-coast-2026",
     title: "Coast to Coast",
-    description: "Every mile we walk in December carries us across the country, together.",
+    description: "Every mile we walk or run in December carries us across the country, together.",
     // About 80% of what the community walked in the 30 days to Nov 6, 2026
     // (3,318 eligible miles), scaled to 31 days. Also the rough width of the US.
     targetMiles: 2800,
