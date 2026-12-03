@@ -152,6 +152,12 @@ enum CommunityGoalCopy {
         "\(Int(miles.inDisplayUnit).formatted()) \(DistanceUnits.current.abbreviation)"
     }
 
+    /// "14 mi", rounded UP: for distance still to cover, so "13 more" is
+    /// never a mile short of what the mark needs.
+    static func wholeUp(_ miles: Double) -> String {
+        "\(Int(miles.inDisplayUnit.rounded(.up)).formatted()) \(DistanceUnits.current.abbreviation)"
+    }
+
     /// Your own part, in days toward the reward.
     static func mine(_ goal: CommunityGoal, response: CommunityGoalResponse) -> String {
         let miles = response.my_miles.distanceFormatted1

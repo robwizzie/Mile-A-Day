@@ -294,3 +294,9 @@ David's plan was about a third smaller than what he already ran. It labelled him
 - **Learning:** null-not-100 grades, the per-run series with its derived block, decoupling, zone-2 speed, stride and RPE-vs-target progression, 60-day fatigue baselines, and zones served at read time.
 
 David's fixture now plans 14.8 / 16.3 / 18.3 / 14.1 mi with 4.5 mi long runs and 1 I + 1 T. His two all-out treadmill miles (6:49, 6:51, confirmed real) set interval and rep paces only. The run-plans-v2-check test proposals that edit long or key days pass `deviation_reason`, because without it they failed depending on the date.
+
+### Community goal pace counts the part-day (Dec 2026)
+
+`goalPace` used to divide the total by whole goal days, counting today as a full day. On day 3 at 3am that's 3 days for what was really ~2.1, so the rate looked about a third lower and `walkers_needed` asked for ~33 more people when ~3 would do. It now takes the reader's wall clock (`localNowMs`: the user's offset via `USER_OFFSET_MINUTES_P1_SQL` for the app endpoint, `Date.now()` / UTC for the public one) and uses fractional days gone and left for the rate and the people count. Whole days still gate the projection (`PROJECTION_MIN_DAYS`) and drive `status` / `miles_per_day_needed`. The app and site also compute the people count client-side from the same live rate, falling back to the server's.
+
+The seed sync (`seedCommunityGoals`) always updates `description` (copy, e.g. "walk" → "walk or run" on a goal already running) but still freezes `reward_tiers` once a goal starts. Prod's MCP role can't write `community_goals` (RLS), so copy fixes to a live goal ship through this seed at boot.

@@ -1,6 +1,6 @@
 import { PostgresService } from "./DbService.js";
 import { countedWorkoutSql } from "./mileTime.js";
-import { userOffsetMinutesSql } from "./dailyResetTime.js";
+import { USER_OFFSET_MINUTES_P1_SQL, userOffsetMinutesSql } from "./dailyResetTime.js";
 import { STREAK_QUALIFYING_MILES } from "./streakFeatureCore.js";
 import { grantStreakAssist } from "./streakFeatureService.js";
 import {
@@ -90,8 +90,9 @@ export const COMMUNITY_GOALS: readonly GoalSeed[] = [
 
 /**
  * Inserts catalog goals missing from the table. Rewards can still change until
- * the goal starts; from then on the row is what people have earned against, so
- * it's never touched.
+ * the goal starts; from then on they're what people have earned against, so
+ * they're never touched. The description is copy and always follows the
+ * catalog (it's how "walk" became "walk or run" on a running goal).
  */
 export async function seedCommunityGoals(): Promise<void> {
   try {
@@ -100,9 +101,13 @@ export async function seedCommunityGoals(): Promise<void> {
         `INSERT INTO community_goals
            (goal_id, title, description, target_miles, starts_on, ends_on, checkpoints, reward_tiers)
          VALUES ($1, $2, $3, $4, $5::date, $6::date, $7::jsonb, $8::jsonb)
-         ON CONFLICT (goal_id) DO UPDATE SET reward_tiers = EXCLUDED.reward_tiers
-           WHERE community_goals.starts_on > CURRENT_DATE
-             AND community_goals.reward_tiers IS DISTINCT FROM EXCLUDED.reward_tiers`,
+         ON CONFLICT (goal_id) DO UPDATE SET
+             reward_tiers = CASE WHEN community_goals.starts_on > CURRENT_DATE
+                                 THEN EXCLUDED.reward_tiers ELSE community_goals.reward_tiers END,
+             description = EXCLUDED.description
+           WHERE (community_goals.starts_on > CURRENT_DATE
+                  AND community_goals.reward_tiers IS DISTINCT FROM EXCLUDED.reward_tiers)
+              OR community_goals.description IS DISTINCT FROM EXCLUDED.description`,
         [
           g.goalId,
           g.title,
@@ -287,7 +292,7 @@ export async function getCommunityGoalForUser(userId: string) {
 
   const badgeIds = goal.reward_tiers.map((t) => t.badge_id);
   const active = goalState(goal, today) === "active";
-  const [mine, earned, walkingToday, daily] = await Promise.all([
+  const [mine, earned, walkingToday, daily, clock] = await Promise.all([
     db.query<{ miles: string | null; days: number }>(
       `SELECT SUM(d.miles) AS miles,
               COUNT(*) FILTER (WHERE d.miles >= ${STREAK_QUALIFYING_MILES})::int AS days
@@ -300,7 +305,14 @@ export async function getCommunityGoalForUser(userId: string) {
     ),
     active ? walkersToday(goal) : Promise.resolve(null),
     goalState(goal, today) === "upcoming" ? Promise.resolve([]) : goalDaily(goal),
+    // The user's wall clock as epoch ms, so the pace counts today as the part
+    // of it that's gone, not a whole day.
+    db.query<{ local_ms: string }>(
+      `SELECT (EXTRACT(EPOCH FROM NOW()) * 1000 + ${USER_OFFSET_MINUTES_P1_SQL} * 60000)::float8 AS local_ms`,
+      [userId],
+    ),
   ]);
+  const localNowMs = Number(clock[0]?.local_ms) || undefined;
 
   const target = Number(goal.target_miles);
   const total = Number(goal.total_miles ?? 0);
@@ -325,7 +337,7 @@ export async function getCommunityGoalForUser(userId: string) {
       percent,
       checkpoints: goal.checkpoints.map((c) => ({ ...c, reached: percent >= c.percent })),
       rewards: goal.reward_tiers.map((t) => ({ ...t, earned: held.has(t.badge_id) })),
-      pace: state === "active" ? goalPace(goal, total, today, goal.walkers ?? 0) : null,
+      pace: state === "active" ? goalPace(goal, total, today, goal.walkers ?? 0, localNowMs) : null,
       /** Day by day (`goalDaily`), empty before the start. Additive. */
       daily,
     },
@@ -344,18 +356,40 @@ export function goalPace(
   total: number,
   today: string,
   walkers = 0,
+  /**
+   * The reader's wall clock as epoch ms (their local time read as if UTC).
+   * With it the projection divides by the time actually gone (1.9 days at
+   * 9pm on day 2), not whole days: counting today as done made the rate look
+   * a third lower and asked for ten times the people. Without it, whole days.
+   */
+  localNowMs?: number,
 ) {
   const target = Number(goal.target_miles);
   const length = daysBetween(goal.starts_on, goal.ends_on) + 1;
   const elapsed = Math.min(length, Math.max(1, daysBetween(goal.starts_on, today) + 1));
   const daysLeft = Math.max(1, daysBetween(today, goal.ends_on) + 1);
+  const start = Date.parse(`${goal.starts_on}T00:00:00Z`);
+  const end = Date.parse(`${goal.ends_on}T00:00:00Z`) + 86_400_000;
+  const exact =
+    localNowMs !== undefined && Number.isFinite(localNowMs) && localNowMs > start && localNowMs < end
+      ? { gone: (localNowMs - start) / 86_400_000, left: (end - localNowMs) / 86_400_000 }
+      : { gone: elapsed, left: daysLeft };
   const expected = (target * elapsed) / length;
   const behind = total < expected * BEHIND_RATIO;
   return {
     status: behind ? ("behind" as const) : total >= expected ? ("ahead" as const) : ("on_track" as const),
     miles_per_day_needed: Math.max(0, Math.ceil((target - total) / daysLeft)),
     needs_more_walkers: behind && daysLeft <= INVITE_NUDGE_DAYS,
-    ...goalProjection({ target, total, length, elapsed, daysLeft, walkers, startsOn: goal.starts_on }),
+    ...goalProjection({
+      target,
+      total,
+      length,
+      elapsed,
+      gone: exact.gone,
+      left: exact.left,
+      walkers,
+      startsOn: goal.starts_on,
+    }),
   };
 }
 
@@ -368,20 +402,24 @@ function goalProjection(g: {
   target: number;
   total: number;
   length: number;
+  /** Whole goal days so far, today included: gates the projection. */
   elapsed: number;
-  daysLeft: number;
+  /** Days actually gone and left, fractional when the clock is known. */
+  gone: number;
+  left: number;
   walkers: number;
   startsOn: string;
 }) {
   const none = { projected_miles: null, projected_finish: null, walkers_needed: null };
   if (g.elapsed < PROJECTION_MIN_DAYS || g.total <= 0) return none;
-  const perDay = g.total / g.elapsed;
+  const perDay = g.total / g.gone;
   const projected = Math.round(perDay * g.length);
   if (projected >= g.target) {
     const finish = new Date(Date.parse(g.startsOn) + (Math.ceil(g.target / perDay) - 1) * 86_400_000);
     return { ...none, projected_miles: projected, projected_finish: finish.toISOString().slice(0, 10) };
   }
-  const shortPerDay = (g.target - g.total) / g.daysLeft - perDay;
+  const shortPerDay = (g.target - g.total) / g.left - perDay;
+  if (shortPerDay <= 0) return { ...none, projected_miles: projected };
   const perWalker = g.walkers > 0 ? perDay / g.walkers : 0;
   return {
     ...none,
@@ -428,7 +466,7 @@ export async function getPublicCommunityGoal() {
       percent,
       checkpoints: goal.checkpoints.map((c) => ({ percent: c.percent, name: c.name, reached: percent >= c.percent })),
       rewards: goal.reward_tiers.map((t) => ({ days: t.days, name: t.name, item_id: t.item_id, rarity: t.rarity })),
-      pace: goalState(goal, today) === "active" ? goalPace(goal, total, today, goal.walkers ?? 0) : null,
+      pace: goalState(goal, today) === "active" ? goalPace(goal, total, today, goal.walkers ?? 0, Date.now()) : null,
       daily,
     },
   };

@@ -12,6 +12,8 @@ function localDay(day: string): Date | null {
 }
 
 const mi = (n: number) => `${Math.floor(n).toLocaleString("en-US")} mi`;
+/** Distance still to cover rounds UP, so "14 more" is never a mile short. */
+const miUp = (n: number) => `${Math.ceil(n).toLocaleString("en-US")} mi`;
 const shortDay = (d: Date) => d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
 
 /**
@@ -39,8 +41,20 @@ export function paceNumbers(goal: PublicGoal, now: Date) {
   // What it takes to be on pace by the visitor's midnight (or the end).
   const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
   const byMidnight = Math.min(midnight.getTime(), end.getTime()) - start.getTime();
-  const todayNeeded = goal.target_miles * Math.min(1, Math.max(0, byMidnight / span)) - goal.total_miles;
-  return { mark, finish, end, lastDay, todayNeeded };
+  const midnightMark = goal.target_miles * Math.min(1, Math.max(0, byMidnight / span));
+  const todayNeeded = midnightMark - goal.total_miles;
+
+  // More people (each adding what the average walker does) to close the gap
+  // to the target, from the same live rate as the finish estimate. Mirrors
+  // the app's `walkersNeeded(now:)`.
+  let walkersNeeded: number | null = null;
+  const daysLeft = (end.getTime() - now.getTime()) / DAY_MS;
+  if (finish && finish >= end && elapsedDays >= 1 && daysLeft > 0 && goal.walkers > 0) {
+    const perDay = goal.total_miles / elapsedDays;
+    const short = (goal.target_miles - goal.total_miles) / daysLeft - perDay;
+    if (perDay > 0 && short > 0) walkersNeeded = Math.max(1, Math.ceil(short / (perDay / goal.walkers)));
+  }
+  return { mark, finish, end, lastDay, midnightMark, todayNeeded, walkersNeeded };
 }
 
 export function GoalPace({ goal }: { goal: PublicGoal }) {
@@ -54,21 +68,26 @@ export function GoalPace({ goal }: { goal: PublicGoal }) {
   const nums = now ? paceNumbers(goal, now) : null;
   if (!nums) return null;
   const gap = goal.total_miles - nums.mark;
+  // Two moments, each named: where pace puts us RIGHT NOW, and where it
+  // puts us at MIDNIGHT (what today needs). Unlabelled, "5 behind" next to
+  // "13 more today" read as a contradiction.
   const markLine =
     Math.abs(gap) < 1
-      ? `${mi(nums.mark)} would be on pace. We're right on it.`
-      : `${mi(nums.mark)} would be on pace (${mi(Math.abs(gap))} ${gap < 0 ? "behind" : "ahead"})`;
+      ? `On pace right now: ${mi(nums.mark)} (we're right on it)`
+      : gap < 0
+        ? `On pace right now: ${mi(nums.mark)} (we're ${miUp(-gap)} behind)`
+        : `On pace right now: ${mi(nums.mark)} (we're ${mi(gap)} ahead)`;
+  const midnightLine =
+    nums.todayNeeded > 0
+      ? `On pace by midnight: ${mi(nums.midnightMark)} (${miUp(nums.todayNeeded)} more today)`
+      : `On pace by midnight: ${mi(nums.midnightMark)} (already there)`;
   const onTime = nums.finish ? nums.finish < nums.end : null;
-  const needed = goal.pace?.walkers_needed;
+  const needed = nums.walkersNeeded ?? goal.pace?.walkers_needed;
 
   return (
     <>
       <p className="text-sm font-semibold text-white/80">{markLine}</p>
-      <p className="text-sm font-semibold text-white/80">
-        {nums.todayNeeded >= 1
-          ? `${mi(nums.todayNeeded)} more today puts us on pace by midnight.`
-          : "We're already on pace for today."}
-      </p>
+      <p className="text-sm font-semibold text-white/80">{midnightLine}</p>
       {nums.finish && (
         <p className={`text-base font-bold ${onTime ? "text-[#4ade80]" : "text-[#ffb547]"}`}>
           Estimated finish: {shortDay(nums.finish)}

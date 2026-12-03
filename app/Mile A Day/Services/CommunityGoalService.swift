@@ -181,9 +181,11 @@ struct CommunityGoal: Codable {
                                                     to: Calendar.current.startOfDay(for: now)),
               end > start else { return nil }
         let share = min(1, max(0, min(midnight, end).timeIntervalSince(start) / end.timeIntervalSince(start)))
-        let needed = target_miles * share - total_miles
-        guard needed >= 1 else { return String(localized: "We're already on pace for today.") }
-        return String(localized: "\(CommunityGoalCopy.whole(needed)) more today puts us on pace by midnight.")
+        let mark = target_miles * share
+        let markText = CommunityGoalCopy.whole(mark)
+        let needed = mark - total_miles
+        guard needed > 0 else { return String(localized: "On pace by midnight: \(markText) (already there)") }
+        return String(localized: "On pace by midnight: \(markText) (\(CommunityGoalCopy.wholeUp(needed)) more today)")
     }
 
     /// The days to list, newest first, up to this phone's today (someone
@@ -211,16 +213,17 @@ struct CommunityGoal: Codable {
         Self.dayParser.date(from: day).map(Self.dayLabel.string(from:)) ?? day
     }
 
-    /// "178 mi would be on pace (17 mi behind)".
+    /// RIGHT NOW: "On pace right now: 172 mi (we're 6 mi behind)". Paired
+    /// with `todayTargetLine` (BY MIDNIGHT), so each line names its moment;
+    /// unlabelled, "5 behind" beside "13 more today" read as a contradiction.
     func onPaceLine(now: Date = Date()) -> String? {
         guard let mark = onPaceMiles(now: now) else { return nil }
         let markText = CommunityGoalCopy.whole(mark)
         let gap = total_miles - mark
-        if abs(gap) < 1 { return String(localized: "\(markText) would be on pace. We're right on it.") }
-        let gapText = CommunityGoalCopy.whole(abs(gap))
+        if abs(gap) < 1 { return String(localized: "On pace right now: \(markText) (we're right on it)") }
         return gap < 0
-            ? String(localized: "\(markText) would be on pace (\(gapText) behind)")
-            : String(localized: "\(markText) would be on pace (\(gapText) ahead)")
+            ? String(localized: "On pace right now: \(markText) (we're \(CommunityGoalCopy.wholeUp(-gap)) behind)")
+            : String(localized: "On pace right now: \(markText) (we're \(CommunityGoalCopy.whole(gap)) ahead)")
     }
 
     /// "Dec 26" — local, unlike `dayLabel` (goal days are calendar strings).
@@ -259,12 +262,30 @@ struct CommunityGoal: Codable {
         return "\(n.formatted()) walked or ran today"
     }
 
+    /// How many more people, each adding what the average walker does,
+    /// would close the gap to the target: from the same live rate as
+    /// `estimatedFinish` (the server's count judged a part-day as whole,
+    /// which read "33 more people" when about 3 would do). Nil when on time
+    /// or too early to say.
+    func walkersNeeded(now: Date = Date()) -> Int? {
+        guard estimatedFinish(now: now) != nil, !onPace(now: now), walkers > 0,
+              let start = localDay(starts_on),
+              let lastDay = localDay(ends_on),
+              let end = Calendar.current.date(byAdding: .day, value: 1, to: lastDay) else { return nil }
+        let perDay = total_miles / (now.timeIntervalSince(start) / 86_400)
+        let daysLeft = end.timeIntervalSince(now) / 86_400
+        guard daysLeft > 0, perDay > 0 else { return nil }
+        let short = (target_miles - total_miles) / daysLeft - perDay
+        guard short > 0 else { return nil }
+        return max(1, Int((short / (perDay / Double(walkers))).rounded(.up)))
+    }
+
     /// How to get there sooner. Nil once it's no longer in anyone's hands.
     var inviteLine: String? {
         switch phase {
         case .upcoming: return "More people, more miles. Bring a friend."
         case .active where !reachedTarget:
-            if !onPace, let needed = pace?.walkers_needed {
+            if !onPace, let needed = walkersNeeded() ?? pace?.walkers_needed {
                 return needed == 1 ? "1 more person gets us there" : "\(needed) more people get us there"
             }
             return "Every friend who joins gets us there sooner"
