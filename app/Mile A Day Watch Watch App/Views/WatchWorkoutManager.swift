@@ -54,6 +54,8 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
     @Published var planCountingDown: Bool = false
     /// Seconds left on the up-next countdown (the engine's, or the phone's).
     @Published var planCountdown: Double?
+    /// When that countdown reaches 0 (wall clock), what the panel draws from.
+    @Published var planCountdownEndsAt: Date?
     /// A walk break the coach called: run again under this bpm.
     @Published var planWalkResumeUnder: Int?
     /// The phone's run is on a paired treadmill: targets read as belt speed.
@@ -136,6 +138,7 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         planCue = nil
         planCountingDown = false
         planCountdown = nil
+        planCountdownEndsAt = nil
         planWalkResumeUnder = nil
         planOnTreadmill = false
         planBeltMph = nil
@@ -185,6 +188,8 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         if planPace != engine.pace { planPace = engine.pace }
         if planAdjustedPace != engine.adjustedPace { planAdjustedPace = engine.adjustedPace }
         if planCountdown != engine.countdownLeft { planCountdown = engine.countdownLeft }
+        let endsAt = engine.countdownEndClock.map { Date().addingTimeInterval($0 - elapsedTime) }
+        if !PlanRunCountdownClock.same(planCountdownEndsAt, endsAt) { planCountdownEndsAt = endsAt }
         if planWalkResumeUnder != engine.walkResumeUnder { planWalkResumeUnder = engine.walkResumeUnder }
         if planHeartRate != engine.heartRate { planHeartRate = engine.heartRate }
         guard let status = engine.status else { return }
@@ -246,6 +251,12 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             case .unwind:
                 device.play(.directionUp)
                 show("HR settled · pick it up a touch")
+            case .climbStart(let floor):
+                device.play(.directionUp)
+                show("Start quicker · bring HR up to \(floor)")
+            case .climbStep(_, let last):
+                device.play(.directionDown)
+                show(last ? "In zone · hold this pace" : "In zone · ease down a step")
             }
         case .feel(let text):
             show(text.isEmpty ? "Easy: you could still talk" : text)
@@ -537,6 +548,10 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             if planPace != run.pace { planPace = run.pace }
             if planAdjustedPace != run.adjustedPace { planAdjustedPace = run.adjustedPace }
             if planCountdown != run.countdown { planCountdown = run.countdown }
+            // The phone's number at the moment it was sent, so the delivery's
+            // lag doesn't shift it.
+            let endsAt = run.countdown.map { run.at.addingTimeInterval($0) }
+            if !PlanRunCountdownClock.same(planCountdownEndsAt, endsAt) { planCountdownEndsAt = endsAt }
             if planWalkResumeUnder != run.walkResumeUnder { planWalkResumeUnder = run.walkResumeUnder }
             let onTreadmill = run.onTreadmill ?? false
             if planOnTreadmill != onTreadmill { planOnTreadmill = onTreadmill }

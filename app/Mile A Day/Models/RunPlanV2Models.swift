@@ -602,6 +602,11 @@ struct RunPlanV2FitnessProfile: Codable, Equatable, Hashable, Sendable {
     @RunPlanV2Int var cadence_running_spm: Int? = nil
     /// Median speed with HR in zone 2, minutes 10-30 of a run.
     @RunPlanV2Number var zone2_speed_mps: Double? = nil
+    /// Median running speed while the heart rate was still CLIMBING into
+    /// zone 2 (from minute 1 until it first reached the floor, on runs that
+    /// got there in 2–8 minutes): how quick this runner starts to get there.
+    /// Seeds the plan run's start-of-run climb (`PlanRunClimb`). Phone-side.
+    @RunPlanV2Number var zone2_climb_speed_mps: Double? = nil
     /// Oldest first, one per night (nil = no data).
     var sleep_7d_h: [Double?]? = nil
     var respiratory_rate_7d: [Double?]? = nil

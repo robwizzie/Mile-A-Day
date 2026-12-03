@@ -241,12 +241,18 @@ struct PlanRunLiveRead {
     // MARK: Timing
 
     /// The next block, in the last 10 s of this one, and the seconds left:
-    /// the coach's own countdown (`PlanRunCoachV2.countdown`), which only
-    /// ever falls about a second a second, the same clock the voice's
-    /// "3, 2, 1" reads. 0 = due now (a distance block can end a beat late).
+    /// the coach's own countdown (`PlanRunCoachV2.countdown`), which falls
+    /// exactly a second a second once shown, the same clock the voice's
+    /// "3", "2", "1" are timed from. 0 = due now (a distance block can end a beat late).
     var upNext: (segment: PlanRunSegment, seconds: Int)? {
         guard !status.finished, let next = status.next, let left = coach.countdown else { return nil }
         return (next, max(0, min(10, Int(left.rounded(.up)))))
+    }
+
+    /// The panel's number at `now`, from when the countdown reaches 0
+    /// (`PlanRunCoachV2.countdownEndsAt`); nil = not known yet.
+    func upNextSeconds(at now: Date) -> Int? {
+        coach.countdownEndsAt.map { PlanRunCountdownClock.seconds(until: $0, now: now) }
     }
 
     // MARK: Words
@@ -379,6 +385,8 @@ struct PlanRunLiveRead {
 
     private func movedTitle(_ what: String, plan: Double?) -> String? {
         guard let moved, let plan else { return nil }
+        // The start-of-run climb: quicker until the heart rate is in the zone.
+        if coach.climbing { return String(localized: "\(what) · TO REACH ZONE") }
         return moved > plan ? String(localized: "\(what) · EASED FOR HR") : String(localized: "\(what) · RAISED FOR HR")
     }
 
@@ -478,7 +486,8 @@ struct PlanRunLiveRead {
             call = (String(localized: "Ease off"), .off)
         } else if let ceiling, bpm >= ceiling - 5 {
             call = (String(localized: "Near the top"), .close)
-        } else if let floor, bpm < floor - 3 {
+        } else if let floor, bpm < floor {
+            // Any bpm under the floor: the screen never calls it in zone.
             call = (String(localized: "Below zone"), .close)
         } else {
             call = (floor != nil ? String(localized: "In zone") : String(localized: "Under"), .good)
@@ -522,9 +531,14 @@ struct PlanRunGlancePage: View {
                 VStack(alignment: .leading, spacing: 8) {
                     header(read)
                     if let soon = read.upNext {
-                        PlanRunUpNextPanel(read: read, next: soon.segment, seconds: soon.seconds)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .transition(.opacity)
+                        // Redrawn from the wall clock, so each number holds a
+                        // whole second (the 1 Hz tick skipped or held them).
+                        TimelineView(.periodic(from: .now, by: 0.1)) { context in
+                            PlanRunUpNextPanel(read: read, next: soon.segment,
+                                               seconds: read.upNextSeconds(at: context.date) ?? soon.seconds)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .transition(.opacity)
                         if let row = read.rows.first { nowLine(row) }
                     } else {
                         hero(read)

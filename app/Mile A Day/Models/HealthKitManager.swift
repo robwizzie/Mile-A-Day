@@ -3223,6 +3223,67 @@ enum PlanRunHRCall: Codable, Equatable {
     /// Heart rate has settled low in the zone for 2 minutes: the eased
     /// target steps back toward the plan.
     case unwind(bpm: Int)
+    /// The run's first block starts quicker than its own speed, so the heart
+    /// rate climbs into the zone in minutes, not ten (`PlanRunClimb`).
+    case climbStart(floor: Int)
+    /// In the zone: one of three steps down to the block's own speed
+    /// (`last` = at it now).
+    case climbStep(bpm: Int, last: Bool)
+}
+
+/// The start of a run's first easy block or warm-up (Dec 3 2026): heart
+/// rate lags effort by minutes, and at the speed that HOLDS zone 2 once warm
+/// it took ~10 minutes to get there. So the block starts `factor` quicker
+/// (5–20%, never more than 0.8 mph), and once the heart rate reaches the
+/// floor it steps down to the block's speed in three steps 30 s apart,
+/// holding a step while the heart rate sits back under the floor.
+struct PlanRunClimb: Codable, Equatable {
+    var factor: Double
+    /// The start target and the block's own, s/mi.
+    var boosted: Double
+    var plan: Double
+    var floor: Double
+    var ceiling: Double?
+    var startedAt: Double
+    var reachedAt: Double?
+    var steps = 0
+    var lastStepClock = 0.0
+    var lastHRClock = 0.0
+    var overshot = false
+
+    /// Mph rounded to the belt's 0.1, as a pace.
+    static func pace(mph: Double) -> Double { 3600 / max(1, (mph * 10).rounded() / 10) }
+
+    /// The target after `steps` of 3.
+    func target(afterSteps steps: Int) -> Double {
+        let from = 3600 / boosted, to = 3600 / plan
+        return Self.pace(mph: to + (from - to) * Double(max(0, 3 - steps)) / 3)
+    }
+}
+
+/// How a climb went, for the platform to tune the next one's factor.
+struct PlanRunClimbOutcome: Codable, Equatable {
+    var factor: Double
+    /// Seconds from the start of the climb to the zone's floor; nil = never.
+    var reachSeconds: Double?
+    /// Seconds the climb ran.
+    var seconds: Double
+    /// Heart rate went over the block's ceiling while climbing.
+    var overshot: Bool
+
+    /// The next run's factor: quicker when the zone took over 7 minutes (or
+    /// never came), gentler when it came in under 2.5 or overshot.
+    var nextFactor: Double {
+        var f = factor
+        if overshot {
+            f -= 0.04
+        } else if let reach = reachSeconds {
+            if reach > 420 { f += 0.03 } else if reach < 150 { f -= 0.03 }
+        } else if seconds >= 360 {
+            f += 0.03
+        }
+        return min(max(f, PlanRunCoachEngine.climbRange.lowerBound), PlanRunCoachEngine.climbRange.upperBound)
+    }
 }
 
 /// What the coach wants said on this tick. The text is each platform's.
@@ -3395,6 +3456,8 @@ struct PlanRunSnapshot: Codable, Equatable {
     var audibles: [PlanRunAudible]? = nil
     /// The index the next added block gets.
     var nextIndex: Int? = nil
+    var climb: PlanRunClimb? = nil
+    var climbOutcome: PlanRunClimbOutcome? = nil
 }
 
 /// What else the platform knows on a tick, for the run's series
@@ -3649,7 +3712,10 @@ enum PlanRunDerivedBuilder {
 
         // Zone-2 speed, settled (minutes 10–20) and at the end (last 10).
         if let band = z2Band {
-            let inZ = running.filter { band.contains($0.hr!) }
+            // Recovery blocks (zone 1) are run under zone 2 on purpose: a
+            // speed from one is no zone-2 speed (it dragged the plan's easy
+            // pace down, Dec 3 2026).
+            let inZ = running.filter { band.contains($0.hr!) && bySeg[$0.seg]?.zone != 1 }
             let settled = inZ.filter { $0.t >= 600 && $0.t < 1200 }.compactMap(\.speed)
             let endT = (running.last?.t ?? 0) - 600
             let ending = inZ.filter { $0.t >= max(endT, 1200) }.compactMap(\.speed)
@@ -3844,6 +3910,26 @@ struct PlanRunWatchGrade: Codable, Equatable {
     var endedAt: Date
 }
 
+/// The up-next countdown's number, drawn from the wall clock: the phone and
+/// the Watch publish when it reaches 0 and redraw every 0.1 s, so each whole
+/// second shows for a whole second (the 1 Hz tick drifts against them and
+/// skipped or held numbers).
+enum PlanRunCountdownClock {
+    /// Whole seconds shown (10…1, 0 = due), from `endsAt` at `now`.
+    static func seconds(until endsAt: Date, now: Date) -> Int {
+        max(0, min(10, Int(endsAt.timeIntervalSince(now).rounded(.up))))
+    }
+
+    /// Two ends a tick's jitter apart are the same end (no republish).
+    static func same(_ a: Date?, _ b: Date?) -> Bool {
+        switch (a, b) {
+        case (nil, nil): return true
+        case let (a?, b?): return abs(a.timeIntervalSince(b)) < 0.25
+        default: return false
+        }
+    }
+}
+
 /// Decides, one tick at a time, what the plan coach should say. Rules
 /// (build spec §8, research rule 16):
 ///  - Segment changes are counted down: a lead 10 s out, then "3, 2, 1, go".
@@ -3865,9 +3951,9 @@ struct PlanRunWatchGrade: Codable, Equatable {
 ///    guard after 3 minutes of the rep, and when it fires the rep's target
 ///    eases a step like any other (every "ease off" moves the number on
 ///    screen, Dec 1 2026). No HR on reps under 2 minutes.
-///  - The 10 s countdown runs on its own clock (`countdownLeft`): anchored
-///    when it starts, then pulled toward the live estimate by at most 0.35 s
-///    a tick, so it always falls (0.65–1.35 s a second) and never jumps.
+///  - The 10 s countdown runs on its own clock (`countdownLeft`): armed
+///    hidden ~14 s out and pulled toward the live estimate by at most 0.35 s
+///    a tick, then shown at 10 and run on the clock alone (no more steering).
 ///  - No heart rate: how it should feel, at the start of a segment (the
 ///    platform adds it) and every 10 minutes on a long easy block.
 struct PlanRunCoachEngine {
@@ -3888,6 +3974,16 @@ struct PlanRunCoachEngine {
     /// The runner's own heart-rate response, bpm per m/s (a previous run's
     /// `derived.hr_per_mps`): sizes each target move. nil = 4% steps.
     var hrPerMps: Double?
+    /// How much quicker the first block starts (`PlanRunClimb`), learned per
+    /// runner by the platform; nil = 10%. Clamped to `climbRange`.
+    var climbFactor: Double?
+    /// Zone 2's floor from the profile: a warm-up carries only a ceiling.
+    var zone2Floor: Double?
+    static let climbRange: ClosedRange<Double> = 1.05...1.20
+    /// The start-of-run climb in progress; nil before, after, or never.
+    private(set) var climb: PlanRunClimb?
+    /// How it went, once it's over (one per run).
+    private(set) var climbOutcome: PlanRunClimbOutcome?
     private(set) var tracker: PlanRunTracker
     private(set) var status: PlanRunStatus?
     /// Smoothed pace (or the belt's) this tick, seconds per mile.
@@ -3922,6 +4018,10 @@ struct PlanRunCoachEngine {
     /// has a next one), what the screens show; nil while none runs. Never
     /// rises, and falls about a second a second.
     private(set) var countdownLeft: Double?
+    /// `countdownEnd` while the countdown is on screen, for screens that draw
+    /// the number from their own clock (`PlanRunCountdownClock`) instead of
+    /// the 1 Hz tick, which drifts against whole seconds and skips them.
+    var countdownEndClock: Double? { countdownLeft == nil ? nil : countdownEnd }
     private var lastCueClock = -Double.infinity
     private var lastPaceCueClock = -Double.infinity
     private var lastHRCueClock = -Double.infinity
@@ -3967,6 +4067,8 @@ struct PlanRunCoachEngine {
         audibles = snapshot.audibles ?? []
         let top = (snapshot.day.segments + snapshot.tracker.segments).map(\.index).max() ?? -1
         nextIndex = max(snapshot.nextIndex ?? 0, top + 1)
+        climb = snapshot.climb
+        climbOutcome = snapshot.climbOutcome
     }
 
     var snapshot: PlanRunSnapshot {
@@ -3976,7 +4078,8 @@ struct PlanRunCoachEngine {
                         risingCuesThisSegment: risingCuesThisSegment,
                         lastMoveClock: lastMoveClock.isFinite ? lastMoveClock : nil,
                         walkResumeUnder: walkResumeUnder, recorder: recorder, cueLog: cueLog,
-                        audibles: audibles.isEmpty ? nil : audibles, nextIndex: nextIndex)
+                        audibles: audibles.isEmpty ? nil : audibles, nextIndex: nextIndex,
+                        climb: climb, climbOutcome: climbOutcome)
     }
 
     var isFinished: Bool { tracker.finished }
@@ -4341,6 +4444,8 @@ struct PlanRunCoachEngine {
             case .walk: kind = "walk"
             case .runAgain: kind = "run_again"
             case .unwind: kind = "unwind"
+            case .climbStart: kind = "climb"
+            case .climbStep: kind = "climb_down"
             }
         case .pace(let call):
             switch call {
@@ -4362,6 +4467,7 @@ struct PlanRunCoachEngine {
     // MARK: Segments
 
     private mutating func startSegment(clock: Double, miles: Double) {
+        if climb != nil { endClimb(clock: clock) }
         segmentStartClock = clock
         segmentStartMiles = miles
         leadFired = false
@@ -4505,13 +4611,23 @@ struct PlanRunCoachEngine {
                 countdownLeft = nil
                 return nil
             }
-            countdownEnd = end + min(max(target - end, -0.35), 0.35)
-        } else if eta <= 10.5, status.segmentSeconds >= 3 {
-            countdownEnd = clock + min(eta, 10)
+            // Steered only while it's still hidden (more than 10 s out); once
+            // on screen it runs on the clock alone, exactly a second a second,
+            // so no number is skipped or held and the voice's "3, 2, 1" lands
+            // on the screen's. Re-anchored to 10 the moment it comes into
+            // view, so the panel always opens on 10 when there's room for it.
+            if end - clock > 10 {
+                let steered = end + min(max(target - end, -0.35), 0.35)
+                countdownEnd = steered - clock <= 10 ? clock + 10 : steered
+            }
+        } else if eta <= 14, status.segmentSeconds >= 3 {
+            // Armed early and hidden, so a distance estimate that lurches
+            // (GPS and the pedometer report in steps) is absorbed before the
+            // panel shows, instead of the panel opening on 8.
+            countdownEnd = clock + eta
         }
-        guard let end = countdownEnd else { countdownLeft = nil; return nil }
-        // Never above the last value shown: a nudge can't make it climb.
-        let left = max(0, min(end - clock, countdownLeft ?? .infinity))
+        guard let end = countdownEnd, end - clock <= 10 else { countdownLeft = nil; return nil }
+        let left = max(0, end - clock)
         countdownLeft = left
         return left
     }
@@ -4538,13 +4654,24 @@ struct PlanRunCoachEngine {
                 lastCueClock = clock
                 return .lead(next)
             }
-            if leadFired, !goFired, countdown <= 3.4 {
+            // A beat early: the phone speaks "3", "2", "1" one by one on the
+            // countdown's own clock (`PlanRunCoachV2.countIn`).
+            if leadFired, !goFired, countdown <= 4.2 {
                 goFired = true
                 lastCueClock = clock
                 return .go(next)
             }
         }
         if leadFired || countdown != nil { return nil }
+        // The start-of-run climb outranks the gaps (its steps are timed) and,
+        // while it runs, the heart-rate controller stays out of it.
+        if let call = climbCall(status, clock: clock) {
+            lastTargetBefore = adjustedPace ?? segment.quotedPace
+            lastHRCueClock = clock
+            lastCueClock = clock
+            return .heartRate(call)
+        }
+        if climb != nil { return nil }
         // Quiet into a change: a correction now would only collide with it.
         if status.next != nil, let left, left < 15 { return nil }
         guard clock - lastCueClock >= (fewerCues ? 25 : 12) else { return nil }
@@ -4575,6 +4702,108 @@ struct PlanRunCoachEngine {
         return nil
     }
 
+    // MARK: Climb (start of the run)
+
+    /// Starts, steps or ends the start-of-run climb (`PlanRunClimb`).
+    private mutating func climbCall(_ status: PlanRunStatus, clock: Double) -> PlanRunHRCall? {
+        let segment = status.segment
+        guard var c = climb else {
+            // Once per run, in its first block's first 2 minutes, as soon as
+            // there's a heart rate to end it by.
+            guard climbOutcome == nil, status.index == 0, status.segmentSeconds < 120, clock < 180,
+                  let bpm = heartRate, let start = Self.climbStart(segment, factor: climbFactor, zone2Floor: zone2Floor,
+                                                                  clock: clock)
+            else { return nil }
+            // Already there (a run started warm): nothing to climb.
+            // (An outcome that teaches nothing: the factor stays.)
+            guard bpm < start.floor - 2 else {
+                climbOutcome = PlanRunClimbOutcome(factor: start.factor, reachSeconds: nil, seconds: 0, overshot: false)
+                return nil
+            }
+            var started = start
+            started.lastHRClock = clock
+            climb = started
+            adjustedPace = started.boosted
+            lastMoveClock = clock
+            return .climbStart(floor: Int(started.floor.rounded()))
+        }
+        guard let bpm = heartRate else {
+            // A minute without a heart rate: back to the block's own speed.
+            if clock - c.lastHRClock > 60 {
+                adjustedPace = nil
+                endClimb(clock: clock)
+            }
+            return nil
+        }
+        c.lastHRClock = clock
+        defer { if climb != nil { climb = c } }
+        // Over the ceiling on the way up: straight to the block's speed.
+        if let ceiling = c.ceiling, bpm > ceiling {
+            c.overshot = true
+            climb = c
+            adjustedPace = nil
+            lastMoveClock = clock
+            endClimb(clock: clock)
+            return .climbStep(bpm: Int(bpm.rounded()), last: true)
+        }
+        if c.reachedAt == nil {
+            if bpm >= c.floor {
+                c.reachedAt = clock
+                return climbStep(&c, bpm: bpm, clock: clock)
+            }
+            // 12 minutes and still under: that speed is the one that gets
+            // there; the controller carries on from it.
+            if clock - c.startedAt > 12 * 60 {
+                climb = c
+                endClimb(clock: clock)
+            }
+            return nil
+        }
+        // Stepping down: 30 s apart, holding while it's back under the floor.
+        guard clock - c.lastStepClock >= 30, bpm >= c.floor - 2 else { return nil }
+        return climbStep(&c, bpm: bpm, clock: clock)
+    }
+
+    private mutating func climbStep(_ c: inout PlanRunClimb, bpm: Double, clock: Double) -> PlanRunHRCall {
+        c.steps += 1
+        c.lastStepClock = clock
+        lastMoveClock = clock
+        let last = c.steps >= 3
+        if last {
+            adjustedPace = nil
+            climb = c
+            endClimb(clock: clock)
+        } else {
+            adjustedPace = c.target(afterSteps: c.steps)
+        }
+        return .climbStep(bpm: Int(bpm.rounded()), last: last)
+    }
+
+    private mutating func endClimb(clock: Double) {
+        guard let c = climb else { return }
+        climbOutcome = PlanRunClimbOutcome(factor: c.factor, reachSeconds: c.reachedAt.map { $0 - c.startedAt },
+                                           seconds: clock - c.startedAt, overshot: c.overshot)
+        climb = nil
+    }
+
+    /// The climb a block would start with, or nil: easy running or a
+    /// warm-up with a zone-2 floor to reach (a recovery block, zone 1, is
+    /// meant to stay low; work, walks and cool-downs never climb).
+    static func climbStart(_ segment: PlanRunSegment, factor: Double?, zone2Floor: Double?,
+                           clock: Double) -> PlanRunClimb? {
+        guard segment.kind == "steady" || segment.isWarmup, segment.zone != 1,
+              let plan = segment.quotedPace, plan > 0 else { return nil }
+        let floor = (segment.hrLow ?? 0) > 0 ? segment.hrLow : zone2Floor
+        guard let floor, floor > 60 else { return nil }
+        let f = min(max(factor ?? 1.10, climbRange.lowerBound), climbRange.upperBound)
+        let planMph = 3600 / plan
+        let boostedMph = min(planMph * f, planMph + 0.8)
+        let boosted = PlanRunClimb.pace(mph: boostedMph)
+        guard boosted < plan - 1 else { return nil }
+        return PlanRunClimb(factor: f, boosted: boosted, plan: plan, floor: floor,
+                            ceiling: (segment.hrHigh ?? 0) > 0 ? segment.hrHigh : nil, startedAt: clock)
+    }
+
     /// The zone's middle: what the controller aims at.
     private static func zoneMiddle(_ segment: PlanRunSegment) -> Double? {
         let ceiling = (segment.hrHigh ?? 0) > 0 ? segment.hrHigh : nil
@@ -4601,7 +4830,7 @@ struct PlanRunCoachEngine {
 
     private mutating func heartRateCall(_ status: PlanRunStatus, clock: Double) -> PlanRunHRCall? {
         let segment = status.segment
-        guard let bpm = heartRate else { return nil }
+        guard climb == nil, let bpm = heartRate else { return nil }
         guard !segment.isShortRep else { return nil }
         // Reps are coached on pace unless the plan scores them on HR.
         if segment.isWork, !segment.scoresHeartRate { return nil }
@@ -4714,6 +4943,9 @@ struct PlanRunCoachEngine {
             walkResumeUnder = nil
             lowHalfSince = nil
             next = floorPace
+        case .climbStart, .climbStep:
+            // The climb sets its own targets (`climbCall`).
+            return
         }
         if let n = next {
             adjustedPace = min(max(n, plan / 1.35), floorPace)

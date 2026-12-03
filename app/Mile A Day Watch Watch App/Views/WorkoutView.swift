@@ -581,7 +581,12 @@ struct WatchPlanPage: View {
             .font(.system(size: 11, weight: .heavy, design: .rounded))
 
             if let soon = upNext {
-                upNextPanel(soon.next, seconds: soon.seconds)
+                // Redrawn from the wall clock, so each number holds a whole
+                // second (the 1 Hz tick skipped or held them).
+                TimelineView(.periodic(from: .now, by: 0.1)) { context in
+                    upNextPanel(soon.next, seconds: workoutManager.planCountdownEndsAt
+                        .map { PlanRunCountdownClock.seconds(until: $0, now: context.date) } ?? soon.seconds)
+                }
             } else {
                 Text(planBig)
                     .font(.system(size: 36, weight: .heavy, design: .rounded))
@@ -729,7 +734,7 @@ struct WatchPlanPage: View {
         let call: Color
         if bpm > ceiling + 2 {
             call = WatchTheme.madRedBright
-        } else if bpm >= ceiling - 5 || (floor.map { bpm < $0 - 3 } ?? false) {
+        } else if bpm >= ceiling - 5 || (floor.map { bpm < $0 } ?? false) {
             call = WatchTheme.warning
         } else {
             call = WatchTheme.success

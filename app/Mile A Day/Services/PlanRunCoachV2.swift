@@ -64,6 +64,10 @@ final class PlanRunCoachV2 {
     /// Seconds left on the up-next countdown (`PlanRunCoachEngine.countdownLeft`):
     /// the 10 s panel's number. nil = no countdown.
     private(set) var countdown: Double?
+    /// When that countdown reaches 0, on the wall clock: screens draw the
+    /// number from this (`PlanRunCountdownClock`), not from the 1 Hz tick,
+    /// which drifts against whole seconds and skipped or held numbers.
+    private(set) var countdownEndsAt: Date?
     /// A paired treadmill is feeding this run (targets in belt speed).
     private(set) var onTreadmill = false
     /// The belt's speed, mph.
@@ -72,6 +76,9 @@ final class PlanRunCoachV2 {
     /// (s/mi; `PlanRunCoachEngine.adjustedPace`). The card shows it as the
     /// target; nil = the plan's.
     private(set) var adjustedPace: Double?
+    /// The start-of-run climb is on (`PlanRunClimb`): the target is quicker
+    /// than the block's own speed until the heart rate reaches the zone.
+    private(set) var climbing = false
     /// A walk break the coach called: run again under this heart rate.
     private(set) var walkResumeUnder: Int?
     /// What the runner can change mid-run (the Details page's "Change this
@@ -196,6 +203,36 @@ final class PlanRunCoachV2 {
         set { UserDefaults.standard.set(newValue ?? 0, forKey: hrPerMpsKey) }
     }
 
+    /// How much quicker the first easy block starts (`PlanRunClimb`): tuned
+    /// after every run that climbed (`PlanRunClimbOutcome.nextFactor`), first
+    /// seeded from the runner's own runs (`zone2_climb_speed_mps` over
+    /// `zone2_speed_mps`: how fast they ran while the heart rate was still
+    /// climbing, against the speed that holds zone 2 once warm).
+    private static let climbFactorKey = "planRunClimbFactorV1"
+    static var storedClimbFactor: Double? {
+        get {
+            let v = UserDefaults.standard.double(forKey: climbFactorKey)
+            return PlanRunCoachEngine.climbRange.contains(v) ? v : nil
+        }
+        set { UserDefaults.standard.set(newValue ?? 0, forKey: climbFactorKey) }
+    }
+
+    static var climbFactor: Double? {
+        if let stored = storedClimbFactor { return stored }
+        guard Thread.isMainThread else { return nil }
+        let profile: RunPlanV2FitnessProfile? = MainActor.assumeIsolated { RunFitnessAnalyzer.shared.profile }
+        guard let climb = profile?.zone2_climb_speed_mps, let hold = profile?.zone2_speed_mps, hold > 0.5 else { return nil }
+        let ratio = climb / hold
+        return min(max(ratio, PlanRunCoachEngine.climbRange.lowerBound), PlanRunCoachEngine.climbRange.upperBound)
+    }
+
+    /// Zone 2's floor (the profile's zones), for warm-ups, which carry only
+    /// a ceiling.
+    static var zone2Floor: Double? {
+        guard Thread.isMainThread, let zones = profileZones else { return nil }
+        return zones[1].lowerBound
+    }
+
     /// The fitness profile's five HR zones, for time-in-zone.
     /// Main thread only (the tracker's finish): the analyzer is main-actor.
     static var profileZones: [ClosedRange<Double>]? {
@@ -256,6 +293,8 @@ final class PlanRunCoachV2 {
         }
         var fresh = PlanRunCoachEngine(day: coached, fewerCues: Self.fewerCues)
         fresh.hrPerMps = Self.storedHrPerMps
+        fresh.climbFactor = Self.climbFactor
+        fresh.zone2Floor = Self.zone2Floor
         fresh.strideSeconds = TreadmillLink.shared.isConnected ? 30 : 20
         engine = fresh
         self.workoutKey = workoutKey
@@ -275,6 +314,8 @@ final class PlanRunCoachV2 {
               saved.workoutKey == workoutKey, saved.snapshot.day.isForToday else { return }
         var resumed = PlanRunCoachEngine(snapshot: saved.snapshot, fewerCues: Self.fewerCues)
         resumed.hrPerMps = Self.storedHrPerMps
+        resumed.climbFactor = Self.climbFactor
+        resumed.zone2Floor = Self.zone2Floor
         resumed.strideSeconds = TreadmillLink.shared.isConnected ? 30 : 20
         engine = resumed
         self.workoutKey = workoutKey
@@ -296,6 +337,7 @@ final class PlanRunCoachV2 {
             zones: Self.profileZones, cues: engine.cueLog, source: distanceSource,
             indoor: WorkoutLocationManager.shared.isUsingPedometer, avgHRSettled: engine.averageHeartRateSettled)
         if let k = derived.hr_per_mps, k > 5, k < 120 { Self.storedHrPerMps = k }
+        if let outcome = engine.climbOutcome { Self.storedClimbFactor = outcome.nextFactor }
         let stats = PendingGrade.Stats(
             actualMiles: distance,
             segments: engine.stats,
@@ -368,9 +410,12 @@ final class PlanRunCoachV2 {
         lineWasSpoken = false
         countingDownTo = nil
         countdown = nil
+        countdownEndsAt = nil
+        cancelCountIn()
         onTreadmill = false
         beltMph = nil
         adjustedPace = nil
+        climbing = false
         walkResumeUnder = nil
         changes = nil
     }
@@ -404,7 +449,10 @@ final class PlanRunCoachV2 {
         let shownBpm = bpm.map { $0.rounded() }
         if latestHeartRate != shownBpm { latestHeartRate = shownBpm }
         if adjustedPace != walker.adjustedPace { adjustedPace = walker.adjustedPace }
+        if climbing != (walker.climb != nil) { climbing = walker.climb != nil }
         if countdown != walker.countdownLeft { countdown = walker.countdownLeft }
+        let endsAt = walker.countdownEndClock.map { Date().addingTimeInterval($0 - clock) }
+        if !PlanRunCountdownClock.same(countdownEndsAt, endsAt) { countdownEndsAt = endsAt }
         if walkResumeUnder != walker.walkResumeUnder { walkResumeUnder = walker.walkResumeUnder }
         if onTreadmill != link.isConnected { onTreadmill = link.isConnected }
         let roundedBelt = belt.map { ($0 * 10).rounded() / 10 }
@@ -428,11 +476,20 @@ final class PlanRunCoachV2 {
             countingDownTo = next
             say(words.lead(next), force: true, change: false)
         case .go(let next):
-            say(words.go(next), force: true, interrupt: true, change: true)
+            countIn(next, words: words)
         case .advanced(let countedDown):
             countingDownTo = nil
             if countedDown {
-                if let follow = words.afterCountdown() { say(follow, force: true, change: false) }
+                // The block ended before the count-in's last word (a distance
+                // block's end is an estimate): say it now, with what follows.
+                let late = countInFinal
+                cancelCountIn()
+                let follow = words.afterCountdown()
+                if let late {
+                    say([late, follow].compactMap { $0 }.joined(separator: " "), force: true, interrupt: true, change: true)
+                } else if let follow {
+                    say(follow, force: true, change: false)
+                }
             } else {
                 say(words.intro(), force: true, change: true)
             }
@@ -442,15 +499,62 @@ final class PlanRunCoachV2 {
         case .pace(let call):
             say(words.pace(call), force: false, change: false)
         case .heartRate(let call):
-            say(words.heartRate(call), force: false, change: false)
+            switch call {
+            case .climbStart, .climbStep:
+                // Timed steps the screen already shows: never dropped.
+                say(words.heartRate(call), force: true, change: false)
+            default:
+                say(words.heartRate(call), force: false, change: false)
+            }
         case .feel(let text):
             say(words.feel(text), force: false, change: false)
         }
     }
 
+    // MARK: Count-in
+
+    @ObservationIgnored private var countInItems: [DispatchWorkItem] = []
+    /// The count-in's last word ("Go.") while it's still to be said.
+    @ObservationIgnored private var countInFinal: String?
+
+    /// "3", "2", "1", "Go." as four lines, each on its second of the
+    /// countdown (`countdownEndsAt`), so the voice matches the screen: one
+    /// "3, 2, 1, go." spoken at ~3.4 s used to start on the 4 and finish by
+    /// the 2. Each is started 0.2 s early for the voice's own lead-in
+    /// (`GhostCoach.say`'s `preUtteranceDelay`).
+    private func countIn(_ next: PlanRunSegment, words: PlanRunLines) {
+        cancelCountIn()
+        line = words.go(next)
+        let deadline = countdownEndsAt ?? Date().addingTimeInterval(min(countdown ?? 3, 3))
+        let final = words.goWord(next)
+        countInFinal = final
+        let steps: [(String, Double)] = [("3", 3), ("2", 2), ("1", 1), (final, 0)]
+        for (text, before) in steps {
+            let isFinal = before == 0
+            let item = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                if isFinal { self.countInFinal = nil }
+                self.say(text, force: true, interrupt: true, change: isFinal, show: false)
+            }
+            countInItems.append(item)
+            let wait = max(0, deadline.timeIntervalSinceNow - before - 0.2)
+            // A number whose second has already gone is skipped, never said late.
+            if !isFinal, deadline.timeIntervalSinceNow - before < -0.3 { continue }
+            DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: item)
+        }
+    }
+
+    private func cancelCountIn() {
+        countInItems.forEach { $0.cancel() }
+        countInItems = []
+        countInFinal = nil
+    }
+
     /// `change`: a segment boundary (buzzes when the line wasn't spoken).
-    private func say(_ text: String, force: Bool, interrupt: Bool = false, change: Bool) {
-        line = text
+    /// `show`: false keeps the line on screen as it is (the count-in's
+    /// numbers are spoken, the screen keeps "3, 2, 1, go.").
+    private func say(_ text: String, force: Bool, interrupt: Bool = false, change: Bool, show: Bool = true) {
+        if show { line = text }
         var spoken = false
         if Self.coachModeOn {
             spoken = GhostCoach.shared.sayPlanLine(text, force: force, interrupt: interrupt)
@@ -476,6 +580,8 @@ final class PlanRunCoachV2 {
         day = walker.liveDay
         status = walker.status
         countdown = walker.countdownLeft
+        countdownEndsAt = nil
+        cancelCountIn()
         countingDownTo = nil
         changes = walker.changeOptions()
         if let status {
@@ -865,6 +971,11 @@ struct PlanRunLines {
         next.isWork ? "3, 2, 1, go." : "3, 2, 1, and ease off."
     }
 
+    /// The count-in's last word, said on 0 (`PlanRunCoachV2.countIn`).
+    func goWord(_ next: PlanRunSegment) -> String {
+        next.isWork ? "Go." : "Ease off."
+    }
+
     func finished() -> String {
         "Plan done. Nice work. Keep going, or end the run when you're ready."
     }
@@ -957,6 +1068,27 @@ struct PlanRunLines {
             return "Heart rate's back to \(bpm). Run again\(beltHint), nice and easy."
         case .unwind(let bpm):
             return "Heart rate's settled at \(bpm). You can pick it up\(beltHint)."
+        case .climbStart(let floor):
+            if treadmill, let target = adjustedPace {
+                return "Start at \(Self.speedText(3600 / target)) to bring your heart rate up to \(floor). I'll bring the belt down once you're there."
+            }
+            if let target = adjustedPace {
+                return "Start a little quicker, about \(Self.paceClock(target)) a mile, to bring your heart rate up to \(floor). I'll ease you back once you're there."
+            }
+            return "Start a little quicker to bring your heart rate up to \(floor)."
+        case .climbStep(let bpm, let last):
+            let over = (status.segment.hrHigh ?? .infinity) < Double(bpm)
+            let head = over ? "Heart rate's \(bpm)." : "Heart rate's \(bpm), you're in the zone."
+            let target = adjustedPace ?? status.segment.quotedPace
+            let to: String
+            if treadmill, let target {
+                to = "Belt to \(Self.speedText(3600 / target))"
+            } else if let target {
+                to = "Ease to about \(Self.paceClock(target)) a mile"
+            } else {
+                to = "Ease off a touch"
+            }
+            return last ? "\(head) \(to) and hold it there." : "\(head) \(to)."
         }
     }
 

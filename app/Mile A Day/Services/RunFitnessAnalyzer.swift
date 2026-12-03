@@ -868,6 +868,24 @@ struct RunFitnessComputation: Sendable {
             let recentZ2 = runs.filter { now.timeIntervalSince($0.start) <= 56 * day }.compactMap(z2Speed)
             let z2Speeds = recentZ2.count >= 3 ? recentZ2 : runs.compactMap(z2Speed)
             p.zone2_speed_mps = median(z2Speeds).map(round2)
+
+            // Zone-2 CLIMB speed (Dec 3 2026): how fast this runner goes while
+            // the heart rate is still rising into zone 2, from minute 1 until
+            // it first reaches the floor, on runs that got there in 2–8
+            // minutes (a slower climb is a plan run held at the holding speed,
+            // or a walk start; a faster one started warm). Seeds how much
+            // quicker a plan run's first easy block starts (`PlanRunClimb`).
+            func climbSpeed(_ r: RunFitnessTimeline) -> Double? {
+                let b = RunFitnessTimeline.bucket
+                guard r.fine, r.meters.count > Int(480 / b) else { return nil }
+                guard let reach = r.hr.indices.first(where: { $0 >= Int(60 / b) && (r.hr[$0] ?? 0) >= Double(lo) }),
+                      Double(reach) * b >= 120, Double(reach) * b <= 480 else { return nil }
+                let speeds = (Int(60 / b)..<reach).map { r.meters[$0] / b }.filter { $0 >= walkSpeed }
+                return speeds.count >= 6 ? median(speeds) : nil
+            }
+            let recentClimb = runs.filter { now.timeIntervalSince($0.start) <= 56 * day }.compactMap(climbSpeed)
+            let climbs = recentClimb.count >= 3 ? recentClimb : runs.compactMap(climbSpeed)
+            p.zone2_climb_speed_mps = climbs.count >= 2 ? median(climbs).map(round2) : nil
         }
 
         // LTHR estimate (audit #37; Friel's 30-min test reads the last 20
