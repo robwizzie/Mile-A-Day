@@ -233,6 +233,22 @@ try {
   check("a strong pace names the finish day", fast.projected_finish, "2026-12-16");
   check("a strong pace needs nobody extra", fast.walkers_needed, null);
   check("the first days don't project", goalPace({ target_miles: 310, starts_on: "2026-12-01", ends_on: "2026-12-31" }, 9, "2026-12-02", 5).projected_miles, null);
+  // With the reader's clock, today counts as the part of it that's gone:
+  // noon on day 3 is 2.5 days, not 3, so the rate isn't understated.
+  const dec = { target_miles: 310, starts_on: "2026-12-01", ends_on: "2026-12-31" };
+  const noonDec3 = Date.parse("2026-12-03T12:00:00Z");
+  const steadyNow = goalPace(dec, 25, "2026-12-03", 5, noonDec3);
+  check("a clock-aware rate counts the part-day", steadyNow.projected_miles, 310);
+  check("a clock-aware rate that's on time needs nobody", steadyNow.walkers_needed, null);
+  check("whole days would have called the same total short", goalPace(dec, 25, "2026-12-03", 5).walkers_needed > 0, true);
+  const shortNow = goalPace(dec, 20, "2026-12-03", 5, noonDec3);
+  check("a clock-aware gap asks for fewer people", shortNow.walkers_needed, 2);
+  check("whole days asked for more", goalPace(dec, 20, "2026-12-03", 5).walkers_needed, 3);
+  check(
+    "a clock outside the goal falls back to whole days",
+    goalPace(dec, 20, "2026-12-03", 5, Date.parse("2027-02-01T00:00:00Z")).walkers_needed,
+    3,
+  );
 
   // The website's view, and the win-back that mentions the goal.
   const publicGoal = (await getPublicCommunityGoal()).goal;
@@ -318,6 +334,16 @@ try {
   };
   check("a goal that hasn't started takes the new rewards", (await tiersAfterSeed("CURRENT_DATE + 10")).length, 4);
   check("a goal that has started keeps its rewards", (await tiersAfterSeed("CURRENT_DATE"))[0].badge_id, "old");
+  // Copy follows the catalog even once the goal is running (rewards don't).
+  await db.query(
+    `UPDATE community_goals SET description = 'Every mile we walk', reward_tiers = $2::jsonb, starts_on = CURRENT_DATE
+      WHERE goal_id = $1`,
+    [SEEDED, stale],
+  );
+  await seedCommunityGoals();
+  const [synced] = await db.query(`SELECT description, reward_tiers FROM community_goals WHERE goal_id = $1`, [SEEDED]);
+  check("a running goal takes the new description", synced.description.includes("walk or run"), true);
+  check("and still keeps its rewards", synced.reward_tiers[0].badge_id, "old");
   await db.query(`UPDATE community_goals SET starts_on = $2::date WHERE goal_id = $1`, [SEEDED, seededStart]);
   await tiersAfterSeed(`'${seededStart}'::date`);
 } catch (err) {
