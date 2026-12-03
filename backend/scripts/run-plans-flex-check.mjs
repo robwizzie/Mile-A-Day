@@ -234,8 +234,64 @@ console.log("\n— make-up: zone 2 owed, a good day and an easy pick → a littl
   check("…never past 10% of the week's miles", mu.day.distance_mi - 3 <= weekMi * 0.1 + 1e-9, true);
   const none = flex({ date: FRI, days, runs, zone2: zoneOf(5), readiness: { energy: 4, soreness: 3, time_available_min: null, fatigue: false, from_checkin: true } });
   check("no make-up on an ordinary day", none.options.some((o) => o.id.startsWith("makeup:")), false);
-  const later = flex({ date: E.addDays(D0, 6), today: FRI, days, runs, zone2: zoneOf(0) });
+  const later = flex({ date: E.addDays(D0, 5), today: FRI, days, runs, zone2: zoneOf(0) });
   check("options for tomorrow are labelled tomorrow", later.options.find((o) => o.kind === "session")?.label.endsWith("tomorrow"), true);
+  const sun = flex({ date: E.addDays(D0, 6), today: FRI, days, runs, zone2: zoneOf(0) });
+  check("…and two days out by the weekday", sun.options.find((o) => o.kind === "session")?.label.endsWith(" on Sun"), true);
+}
+
+console.log("\n— plan ahead + locks (§9): Friday's options from Wednesday");
+{
+  // Wed easy, Thu easy, Fri tempo, Sat easy, Sun long 6 (Mon + Tue done).
+  const days = weekOf([{ kind: "easy", distance_mi: 3 }, { kind: "easy", distance_mi: 3 }, { kind: "easy", distance_mi: 3 }, { kind: "easy", distance_mi: 3 }, { kind: "tempo", work_mi: 2, distance_mi: 4 }, { kind: "easy", distance_mi: 3 }, { kind: "long", distance_mi: 6 }]);
+  days.set(E.addDays(D0, 7), easy3);
+  const THU = E.addDays(D0, 3), FRI = E.addDays(D0, 4), SAT = E.addDays(D0, 5);
+  const { options, vctx } = flex({ date: FRI, today: WED, days });
+  const easyId = sid(days, WED);
+  const easyFri = options.find((o) => o.id === easyId);
+  check("Friday's options from Wednesday: the stored tempo is recommended, easy offered, no auto (Friday isn't locked)", [options.find((o) => o.recommended)?.id, Boolean(easyFri), options.some((o) => o.id === "auto")], [sid(days, FRI), true, false]);
+  check("…labelled with the weekday", options.find((o) => o.recommended)?.label.endsWith(" on Fri"), true);
+  check("every option's day comes back locked", options.every((o) => o.day.flex_locked === true), true);
+  const moved = easyFri.changes.find((c) => c.after.kind === "tempo");
+  check("easy on Friday: Friday locked, the tempo moves to another day (Wed/Thu/Sat/Sun), moved days not locked", [easyFri.day.kind, easyFri.day.flex_locked, Boolean(moved) && moved.local_date !== FRI && moved.local_date >= WED, easyFri.changes.every((c) => !c.after.flex_locked)], ["easy", true, true, true]);
+  const bad = [];
+  for (const o of options) {
+    const m = afterOf(vctx, FRI, o);
+    if (backToBack(m).length) bad.push(`${o.id}: hard ${backToBack(m).join(",")}`);
+    const v = E.validateChanges(vctx, [{ local_date: FRI, after: o.day }, ...o.changes.map((c) => ({ local_date: c.local_date, after: c.after }))]);
+    if (!v.ok) bad.push(`${o.id}: ${v.violations[0].rule}`);
+    if (o.changes.some((c) => c.local_date < WED)) bad.push(`${o.id}: moves a day before today`);
+  }
+  check("no option has two hard days in a row or fails validateChanges; nothing before today moves", bad, []);
+  // Apply the easy pick, then plan Saturday and Wednesday: Friday never moves.
+  const picked = afterOf(vctx, FRI, easyFri);
+  const sat = flex({ date: SAT, today: WED, days: picked });
+  const wed = flex({ date: WED, today: WED, days: picked });
+  const touches = [...sat.options, ...wed.options].filter((o) => o.changes.some((c) => c.local_date === FRI)).map((o) => o.id);
+  check("a later pick on another date never moves the locked Friday", [touches, sat.options.length > 0, wed.options.length > 0], [[], true, true]);
+  check("…and no auto there (only the locked date gets one)", [...sat.options, ...wed.options].some((o) => o.id === "auto"), false);
+  const again = flex({ date: FRI, today: WED, days: picked });
+  const auto = again.options.find((o) => o.id === "auto");
+  const rec = again.options.find((o) => o.recommended);
+  check("options for the locked Friday: it's free again, auto offered last = the recommended arrangement, unlocked", [auto?.kind, auto?.label, auto?.day.flex_locked, auto?.day.title === rec.day.title, JSON.stringify(auto?.changes) === JSON.stringify(rec.changes), auto?.recommended, again.options[again.options.length - 1]?.id], ["auto", "Let the plan decide", false, true, true, false, "auto"]);
+
+  const withOrig = E.flexOptions({ date: FRI, vctx: again.vctx, bctx, schedule: sched(), runs: [...histRuns, run(D0, 3), run(E.addDays(D0, 1), 3)], readiness: { energy: 8, soreness: 1, time_available_min: 60, fatigue: false, from_checkin: true }, bank: bankOf(1), zone2: zoneOf(), original: days.get(FRI) });
+  check("…with the pre-pick day as `original`, the tempo is recommended and auto puts it back on Friday", [withOrig.find((o) => o.recommended)?.day.kind, withOrig.find((o) => o.id === "auto")?.day.kind], ["tempo", "tempo"]);
+  // A locked hard day is a fixed neighbour: Thu easy, Fri tempo LOCKED, Sat easy, Sun intervals.
+  const lk = weekOf([{ kind: "easy", distance_mi: 3 }, { kind: "easy", distance_mi: 3 }, { kind: "easy", distance_mi: 3 }, { kind: "easy", distance_mi: 3 }, { kind: "tempo", work_mi: 2, distance_mi: 4 }, { kind: "easy", distance_mi: 3 }, { kind: "intervals", reps: 5, rep_mi: 0.5 }]);
+  lk.set(FRI, { ...lk.get(FRI), flex_locked: true });
+  lk.set(E.addDays(D0, 7), easy3);
+  const nb = flex({ date: WED, today: WED, days: lk });
+  const nbBad = [];
+  for (const o of nb.options) {
+    const m = afterOf(nb.vctx, WED, o);
+    if (backToBack(m).length) nbBad.push(`${o.id}: ${backToBack(m).join(",")}`);
+    if (o.changes.some((c) => c.local_date === FRI)) nbBad.push(`${o.id}: moves Fri`);
+    if (m.get(THU)?.is_hard || m.get(SAT)?.is_hard) nbBad.push(`${o.id}: hard beside the locked Fri`);
+  }
+  check("no back-to-back hard days next to a locked hard day; the locked day never moves", [nbBad, nb.options.length > 0], [[], true]);
+  const thuOpts = flex({ date: THU, today: WED, days: lk });
+  check("…a hard session is never offered on the day before it", thuOpts.options.filter((o) => o.day.is_hard).map((o) => o.id), []);
 }
 
 console.log("\n— mid-run override checks and own-run grades");
@@ -336,7 +392,9 @@ async function main() {
   const before = await dayRow(FLEX, today);
   const opt = await S.getFlexOptions(FLEX, today, today);
   check("options for today: readiness (no check-in), rest bank, options with one recommended", [opt.date, opt.readiness.from_checkin, typeof opt.rest_bank.days, opt.options.filter((o) => o.recommended).length, opt.options.some((o) => o.id === "own")], [today, false, "number", 1, true]);
-  await rejects("a date other than today / tomorrow → invalid_today", () => S.getFlexOptions(FLEX, today, E.addDays(today, 3)), "invalid_today");
+  await rejects("a date past today + 6 → invalid_today", () => S.getFlexOptions(FLEX, today, E.addDays(today, 7)), "invalid_today");
+  await rejects("a date before today → invalid_today", () => S.getFlexOptions(FLEX, today, E.addDays(today, -1)), "invalid_today");
+  await rejects("…and a pick past today + 6 too", () => S.flexPick(FLEX, today, E.addDays(today, 7), "own"), "invalid_today");
   await rejects("an option id that isn't offered → option_gone", () => S.flexPick(FLEX, today, today, "session:1999-01-01"), "option_gone");
   const pick = opt.options.find((o) => o.id === "own");
   const picked = await S.flexPick(FLEX, today, today, pick.id);
@@ -344,7 +402,7 @@ async function main() {
   check("…returns today's served day, now your own run", [picked.days.find((d) => d.local_date === today)?.title, picked.days.find((d) => d.local_date === today)?.spec.own_run], ["Your own run", true]);
   const after = await S.getFlexOptions(FLEX, today, today);
   const recBefore = opt.options.find((o) => o.recommended).id;
-  check("after a pick: it's marked current, the recommendation and order stay the plan's", [after.options.find((o) => o.current)?.id, after.options.find((o) => o.recommended)?.id, after.options.map((o) => o.id).join(",") === opt.options.map((o) => o.id).join(",")], ["own", recBefore, true]);
+  check("after a pick: it's marked current, the recommendation and order stay the plan's (minus sessions the pick dropped, + auto last: today is locked)", [after.options.find((o) => o.current)?.id, after.options.find((o) => o.recommended)?.id, after.options.map((o) => o.id).join(",") === [...opt.options.map((o) => o.id).filter((id) => !pick.dropped.some((x) => id.endsWith(`:${x.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")}`))), "auto"].join(",")], ["own", recBefore, true]);
   check("each option carries its minutes", after.options.every((o) => typeof o.minutes === "number" && (o.kind === "rest" ? o.minutes === 0 : o.minutes > 0)), true);
   const undone = await S.undoProposal(FLEX, picked.proposal.id, today);
   const restored = await dayRow(FLEX, today);
@@ -356,6 +414,32 @@ async function main() {
   const wrongSrc = await callCtl(Ctl.flexPropose, FLEX, { body: { today, date: today, option_id: opt2.options[0].id, source: "anthropic" } });
   check("…source must match the runner's AI mode", [wrongSrc.status, wrongSrc.body?.error], [403, "ai_mode_mismatch"]);
   await S.declineProposal(FLEX, prop.body.proposal.id, today);
+
+  console.log("\n— plan ahead + locks (§9): a pick two days out locks that day");
+  {
+    const D2 = E.addDays(today, 2);
+    const o1 = await S.getFlexOptions(FLEX, today, D2);
+    check("options for today + 2: served, one recommended, no auto (not locked yet), every day locked", [o1.date, o1.options.filter((o) => o.recommended).length, o1.options.some((o) => o.id === "auto"), o1.options.every((o) => o.day.flex_locked === true)], [D2, 1, false, true]);
+    const choice = o1.options.find((o) => o.kind === "session" && !o.current && o.changes.length) ?? o1.options.find((o) => !o.current) ?? o1.options[0];
+    const p1 = await S.flexPick(FLEX, today, D2, choice.id);
+    const servedD2 = p1.days.find((d) => d.local_date === D2);
+    const movedDates = p1.proposal.changes.map((c) => c.local_date).filter((d) => d !== D2);
+    const servedRange = await S.getDays(FLEX, today, E.addDays(today, 13), today);
+    check("pick → applied, the picked day stored + served with flex_locked, moved days not locked", [p1.proposal.status, (await dayRow(FLEX, D2)).day.flex_locked, servedD2?.flex_locked ?? servedRange.find((d) => d.local_date === D2)?.flex_locked, servedRange.filter((d) => movedDates.includes(d.local_date) && d.flex_locked).length], ["applied", true, true, 0]);
+    const lockedVersion = (await dayRow(FLEX, D2)).version;
+    const others = [today, E.addDays(today, 1), E.addDays(today, 3)].filter((d) => E.weekStart(d) === E.weekStart(D2));
+    let touched = 0;
+    for (const d of others) for (const o of (await S.getFlexOptions(FLEX, today, d)).options) if (o.changes.some((c) => c.local_date === D2) || o.id === "auto") touched++;
+    check("options on the other dates of that week never move the locked day (or offer auto)", touched, 0);
+    const o2 = await S.getFlexOptions(FLEX, today, D2);
+    const auto = o2.options.find((o) => o.id === "auto");
+    check("options for the locked day: auto offered (kind auto, 'Let the plan decide', unlocked)", [auto?.kind, auto?.label, auto?.day.flex_locked], ["auto", "Let the plan decide", false]);
+    const p2 = await S.flexPick(FLEX, today, D2, "auto");
+    check("picking auto unlocks the day", [(await dayRow(FLEX, D2)).day.flex_locked, (await S.getFlexOptions(FLEX, today, D2)).options.some((o) => o.id === "auto")], [false, false]);
+    check("…the lock was untouched until then", lockedVersion < (await dayRow(FLEX, D2)).version, true);
+    await S.undoProposal(FLEX, p2.proposal.id, today);
+    check("undoing auto restores the lock", (await dayRow(FLEX, D2)).day.flex_locked, true);
+  }
 
   console.log("\n— patterns and day notes (written only by these calls)");
   const p1 = await S.addPattern(FLEX, today, { weekday: 3, kind: "busy", note: "Thursday nights" });

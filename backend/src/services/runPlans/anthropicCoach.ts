@@ -174,9 +174,9 @@ export const COACH_TOOLS: Anthropic.Tool[] = [
   },
   {
     name: "day_options",
-    description: "Flexible plans: today's (or tomorrow's) computed options. Each already fits the rest of the week and passed the HARD rules; one is recommended. Saves nothing.",
+    description: "Flexible plans: a day's computed options (today through 6 days ahead; picking one locks that day). Each already fits the rest of the week and passed the HARD rules; one is recommended. Saves nothing.",
     strict: true,
-    input_schema: { type: "object", additionalProperties: false, required: ["date"], properties: { date: { type: "string", description: "YYYY-MM-DD, today or tomorrow" } } } as any,
+    input_schema: { type: "object", additionalProperties: false, required: ["date"], properties: { date: { type: "string", description: "YYYY-MM-DD, today through today + 6" } } } as any,
   },
   {
     name: "propose_option",

@@ -709,6 +709,8 @@ export interface Day {
   flex_dropped?: FlexDropped[];
   /** Flexible plans: dropped easy miles that fit nowhere this week; they stay on the zone 2 balance. */
   flex_carry_mi?: number;
+  /** Flexible plans: the runner picked this day (every `flex_pick` locks its date); never moved or re-arranged by a later pick. */
+  flex_locked?: boolean;
 }
 export interface FlexDropped {
   local_date: string;
@@ -3871,7 +3873,7 @@ export interface FlexChange {
 }
 export interface FlexOption {
   id: string;
-  kind: "session" | "rest" | "own" | "extra";
+  kind: "session" | "rest" | "own" | "extra" | "auto";
   label: string;
   reason: string;
   day: Day;
@@ -3887,7 +3889,7 @@ export interface FlexOption {
   minutes: number;
 }
 export interface FlexInput {
-  /** The day the options are for (today or tomorrow). */
+  /** The day the options are for (today … today + 6). */
   date: string;
   /** The plan as `validateChanges` sees it (today = the runner's real today). */
   vctx: ValidationContext;
@@ -3916,8 +3918,13 @@ const capFirst = (x: string) => x.charAt(0).toUpperCase() + x.slice(1);
 const listWords = (xs: string[]) => (xs.length <= 1 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`);
 
 /**
- * Today's options on a flexible plan, pure. Items = this week's stored run
- * days from `date` on, not done; each candidate for today (each distinct
+ * A day's options on a flexible plan, pure. Worked over `date`'s week from
+ * max(today, Monday): slots = those days minus `date`, locked days
+ * (`flex_locked`, the runner's picks), races and done days; items = the
+ * unlocked, not-done run days in that range. Locked days stay put and count
+ * as fixed neighbours (back-to-back hard, spike). Every option's day comes
+ * back locked; when `date` is already locked, `auto` = the recommended
+ * arrangement with the lock off. Each candidate for the day (each distinct
  * item, rest, an extra easy run when nothing is left, your own run) gets the
  * remaining items ARRANGED into the remaining days (a bounded permutation
  * search: ≤ 6 slots, so ≤ 720 assignments): no two hard days in a row
@@ -3932,19 +3939,26 @@ const listWords = (xs: string[]) => (xs.length <= 1 ? xs.join("") : `${xs.slice(
 export function flexOptions(input: FlexInput): FlexOption[] {
   const { date, vctx, bctx, schedule: sch, runs, readiness: rd, bank, zone2 } = input;
   const days = vctx.days;
-  const sunday = addDays(weekStart(date), 6);
-  const span = dateRange(date, sunday);
+  const monday = weekStart(date);
+  const sunday = addDays(monday, 6);
+  // Plan ahead (§9): the whole week from today on, not just `date` onward.
+  const span = dateRange(vctx.today > monday ? vctx.today : monday, sunday);
   const doneOn = (d: string, day: Day) => runs.filter((r) => r.local_date === d).reduce((a, r) => a + r.distance_mi, 0) >= day.distance_mi * DONE_FRACTION;
+  // The runner's picks stay put (like a race); `date` itself is being decided again.
+  const locked = new Set(span.filter((d) => d !== date && days.get(d)?.flex_locked));
+  const done = new Set<string>();
   const allItems: FlexItem[] = [];
   for (const d of span) {
     const day = days.get(d);
+    if (!day || locked.has(d)) continue;
+    if (isRun(day.kind) && doneOn(d, day)) done.add(d);
     // An own run is a pick, not one of the week's sessions: it's never offered back.
-    if (day && isRun(day.kind) && !day.spec?.own_run && !doneOn(d, day)) allItems.push({ date: d, day });
+    else if (isRun(day.kind) && !day.spec?.own_run) allItems.push({ date: d, day: day.flex_locked ? { ...day, flex_locked: undefined } : day });
   }
   // A race stays on its date: neither moved nor replaced.
   const pinned = new Set(allItems.filter((i) => i.day.kind === "race" && !i.day.spec?.test).map((i) => i.date));
   const items = allItems.filter((i) => !pinned.has(i.date));
-  const slots = span.filter((d) => d !== date && !pinned.has(d));
+  const slots = span.filter((d) => d !== date && !pinned.has(d) && !locked.has(d) && !done.has(d));
   const stored = days.get(date) ?? null;
   const meta = (d: Day | null) => ({ phase: d?.phase ?? "rolling", week_index: d?.week_index ?? 0, flex: false });
   const walkOn = (d: string) => buildDay({ kind: "walk" }, bctx, meta(days.get(d) ?? stored));
@@ -4045,7 +4059,7 @@ export function flexOptions(input: FlexInput): FlexOption[] {
 
   type Cand = { id: string; kind: FlexOption["kind"]; day: Day; consumes: FlexItem | null };
   const cands: Cand[] = [];
-  const todayWord = date === vctx.today ? "today" : "tomorrow";
+  const todayWord = date === vctx.today ? "today" : date === addDays(vctx.today, 1) ? "tomorrow" : weekdayName(date);
   const cToday = constraintFor(sch, date);
   const seen = new Set<string>();
   const storedItem = items.find((i) => i.date === date) ?? null;
@@ -4063,7 +4077,7 @@ export function flexOptions(input: FlexInput): FlexOption[] {
     seen.add(key);
     if (!allows(date, it.day)) continue;
     const d = fit(date, it.day);
-    if (d.is_hard && (days.get(addDays(date, -1))?.is_hard || (!slots.includes(addDays(date, 1)) && days.get(addDays(date, 1))?.is_hard))) continue;
+    if (d.is_hard && ((!slots.includes(addDays(date, -1)) && days.get(addDays(date, -1))?.is_hard) || (!slots.includes(addDays(date, 1)) && days.get(addDays(date, 1))?.is_hard))) continue;
     // Stable across picks: a session's id is what it is, not the date it sits on.
     cands.push({ id: `session:${it.day.kind}:${slug(it.day.title)}`, kind: "session", day: d, consumes: it });
   }
@@ -4118,7 +4132,8 @@ export function flexOptions(input: FlexInput): FlexOption[] {
         changes.push({ local_date: d, before_title: before?.title ?? null, after });
       }
       const dropped = arr.dropped.map((i) => ({ local_date: i.date, title: i.day.title, distance_mi: i.day.distance_mi }));
-      let today: Day = c.day;
+      // Every pick locks its date (§9).
+      let today: Day = { ...c.day, flex_locked: true };
       if (arr.dropped.length || carry >= 0.25) {
         today = {
           ...today,
@@ -4171,7 +4186,7 @@ export function flexOptions(input: FlexInput): FlexOption[] {
         warnings.push(`${capFirst(listWords(words))} would all land ${weekdayName(cram[0])}–${weekdayName(cram[cram.length - 1])}.`);
       }
       if (isKeyToday && constrainedSlot && !droppedKeys.length && keyKinds.length >= 2) why.push(`${weekdayName(constrainedSlot)} is ${constraintFor(sch, constrainedSlot) === "rest" ? "a rest day" : "busy"}: ${todayWord} keeps the week possible.`);
-      const label = c.kind === "session" ? `${c.day.title} ${todayWord}` : c.kind === "rest" ? `Rest day${bank.days >= 1 ? " (from your bank)" : ""}` : c.kind === "extra" ? `${c.day.title} (extra)` : "Your own run";
+      const label = c.kind === "session" ? `${c.day.title} ${/^[A-Z]/.test(todayWord) ? `on ${todayWord}` : todayWord}` : c.kind === "rest" ? `Rest day${bank.days >= 1 ? " (from your bank)" : ""}` : c.kind === "extra" ? `${c.day.title} (extra)` : "Your own run";
       if (c.kind === "rest" && bank.days < 1) warnings.push("Your rest bank is empty: this counts as a missed day.");
       if (c.kind === "own") why.push("Run what you like, easy effort; 1 mi or more completes it.");
       return {
@@ -4209,7 +4224,7 @@ export function flexOptions(input: FlexInput): FlexOption[] {
     const room = Math.min(zone2.short_mi, cap - top.day.distance_mi, spikeLimit(date, hist) - top.day.distance_mi, weekMiles * 0.1);
     const add = Math.floor(room * 4 + 1e-9) / 4;
     if (add >= 0.25) {
-      const grown = { ...buildDay({ ...top.day.spec, distance_mi: round2((top.day.spec.distance_mi ?? top.day.distance_mi) + add), note: null }, bctx, meta(top.day)), ...(top.day.flex_dropped ? { flex_dropped: top.day.flex_dropped } : {}), ...(top.day.flex_carry_mi ? { flex_carry_mi: top.day.flex_carry_mi } : {}) };
+      const grown = { ...buildDay({ ...top.day.spec, distance_mi: round2((top.day.spec.distance_mi ?? top.day.distance_mi) + add), note: null }, bctx, meta(top.day)), ...(top.day.flex_dropped ? { flex_dropped: top.day.flex_dropped } : {}), ...(top.day.flex_carry_mi ? { flex_carry_mi: top.day.flex_carry_mi } : {}), flex_locked: true };
       const v = validateChanges(vctx, [{ local_date: date, after: grown }, ...top.changes.map((x) => ({ local_date: x.local_date, after: x.after }))]);
       if (v.ok) {
         const base = grown.title.replace(/ \+ strides$/, "");
@@ -4224,6 +4239,20 @@ export function flexOptions(input: FlexInput): FlexOption[] {
         });
       }
     }
+  }
+  // `date` is the runner's pick: "Let the plan decide" = the recommended arrangement, unlocked.
+  if (stored?.flex_locked) {
+    opts.push({
+      ...top,
+      id: "auto",
+      kind: "auto",
+      label: "Let the plan decide",
+      reason: `The plan chooses: ${top.day.title}. It can move again when you plan another day.`,
+      day: { ...top.day, flex_locked: false },
+      recommended: false,
+      score: top.score - 1,
+      current: false,
+    });
   }
   return opts;
 }

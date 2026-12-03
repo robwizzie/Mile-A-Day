@@ -2858,7 +2858,8 @@ function requireFlexible(st: PlanState): Schedule {
 }
 function flexDate(raw: unknown, today: string): string {
   const date = raw == null || raw === "" ? today : raw;
-  if (!isIsoDate(date) || (date !== today && date !== addDays(today, 1))) throw new RunPlanError("invalid_today", 400, { field: "date", reason: "today or tomorrow" });
+  // Plan ahead (§9): any day from today through today + 6.
+  if (!isIsoDate(date) || date < today || date > addDays(today, 6)) throw new RunPlanError("invalid_today", 400, { field: "date", reason: "today through today + 6" });
   return date;
 }
 /** The check-in for `date` (latest), plus the fatigue signals. */
@@ -2888,7 +2889,7 @@ async function originalFlexDay(st: PlanState, date: string): Promise<Day | null>
   return rows[0]?.changes?.find((c) => c.local_date === date)?.before ?? null;
 }
 
-/** GET /run-plans/flex/options: today's (or tomorrow's) options on a flexible plan; 409 `not_flexible` on a fixed one. */
+/** GET /run-plans/flex/options: the options for a day (today … today + 6) on a flexible plan; 409 `not_flexible` on a fixed one. */
 export async function getFlexOptions(userId: string, today: string, rawDate: unknown) {
   const date = flexDate(rawDate, today);
   const st = await loadState(userId, today);
