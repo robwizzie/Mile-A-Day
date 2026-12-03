@@ -123,7 +123,8 @@ Details: docs/conventions/ios.md § Key Patterns
 - Show who spends each token via `StreakTokenKind.usage` + `TokenUsageBadge`.
 - An `EmptyView` body gets no lifecycle: first load in `init`, `.task(id:)` only for reloads.
 - Present pick confirmations FROM the `PHPickerViewController` (`ImagePicker.confirmation`), never `picker.dismiss` on confirm; one `ProfileImageCropper`; crop a `.up` copy.
-- `MADCameraView` chrome: every setting labelled in the right `sideRail` (flash, timer, FRONT & BACK toggle, yellow when on), "Walk photos" bottom-left (`CameraWalkPhotos`), labelled Flip bottom-right; never unlabelled pills.
+- `MADCameraView` chrome: every setting labelled in the right `sideRail` (flash, timer, FRONT & BACK toggle, yellow when on), "Walk photos" bottom-left (`CameraWalkPhotos`), labelled Flip bottom-right; never unlabelled pills; its root keeps `.ignoresSafeArea(.keyboard, edges: .bottom)` (a stale keyboard inset floats the shutter mid-screen).
+- Flamey's Closet sections draw tiles with the eager `tileGrid`, never `LazyVGrid` (stacked lazy grids snap the scroll to the top on a tile tap).
 - FRONT & BACK is opt-in (`allowsDual`); `MidRunPhotoStash` is time-bounded, never half-deletes a pair; draw snaps with `DualPhotoFill`; the inset snaps to corners (`dual_inset_corner`); sequential capture, never `AVCaptureMultiCamSession`; every dual save via `DualPairStore.saveToCameraRoll`, and `WorkoutPhotoImportResult` consumers handle `.acceptedPair`.
 - Dual: `pickedImage` large, `dualSecondary` inset; every photo-replacing path calls `clearDual()`; one `DualPhotoLayout`; never bake the swap glyph.
 - A pair never publishes without `dual_media_url` (`DualFrameUploadError`); transient failures keep the post as a `PostDraftStore` draft (same local day only, `.savedDraft` outcome, `PostDraftsCard`).
