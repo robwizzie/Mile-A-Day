@@ -109,8 +109,10 @@ struct CommunityGoal: Codable {
 
     /// The estimate when there is one (it judges against the end date),
     /// else the server's projection.
-    var onPace: Bool {
-        if let finish = estimatedFinish(), let end = localDay(ends_on) {
+    var onPace: Bool { onPace(now: Date()) }
+
+    func onPace(now: Date) -> Bool {
+        if let finish = estimatedFinish(now: now), let end = localDay(ends_on) {
             return finish < end.addingTimeInterval(86_400)
         }
         return (pace?.projected_miles).map { Double($0) >= target_miles } ?? false
@@ -139,6 +141,32 @@ struct CommunityGoal: Codable {
         return now.addingTimeInterval(daysToGo * 86_400)
     }
 
+    /// Where a steady pace puts the total right now: the target × the share of
+    /// the goal's time gone by, counted to the minute on this phone's clock
+    /// (the end is the close of `ends_on`), so the mark climbs through the
+    /// day. Nil outside a running goal or once the target is reached.
+    func onPaceMiles(now: Date = Date()) -> Double? {
+        guard phase == .active, !reachedTarget,
+              let start = localDay(starts_on),
+              let lastDay = localDay(ends_on),
+              let end = Calendar.current.date(byAdding: .day, value: 1, to: lastDay),
+              end > start else { return nil }
+        let share = min(1, max(0, now.timeIntervalSince(start) / end.timeIntervalSince(start)))
+        return target_miles * share
+    }
+
+    /// "178 mi would be on pace (17 mi behind)".
+    func onPaceLine(now: Date = Date()) -> String? {
+        guard let mark = onPaceMiles(now: now) else { return nil }
+        let markText = CommunityGoalCopy.whole(mark)
+        let gap = total_miles - mark
+        if abs(gap) < 1 { return String(localized: "\(markText) would be on pace. We're right on it.") }
+        let gapText = CommunityGoalCopy.whole(abs(gap))
+        return gap < 0
+            ? String(localized: "\(markText) would be on pace (\(gapText) behind)")
+            : String(localized: "\(markText) would be on pace (\(gapText) ahead)")
+    }
+
     /// "Dec 26" — local, unlike `dayLabel` (goal days are calendar strings).
     private static let estimateLabel: DateFormatter = {
         let f = DateFormatter()
@@ -148,10 +176,12 @@ struct CommunityGoal: Codable {
 
     /// The estimated finish, and whether that beats the end. Nil when it's
     /// too early to say.
-    var paceLine: String? {
-        if let finish = estimatedFinish() {
+    var paceLine: String? { paceLine(now: Date()) }
+
+    func paceLine(now: Date) -> String? {
+        if let finish = estimatedFinish(now: now) {
             let day = Self.estimateLabel.string(from: finish)
-            if onPace { return String(localized: "Estimated finish: \(day)") }
+            if onPace(now: now) { return String(localized: "Estimated finish: \(day)") }
             let end = localDay(ends_on).map(Self.estimateLabel.string(from:)) ?? ends_on
             return String(localized: "Estimated finish: \(day) (goal ends \(end))")
         }

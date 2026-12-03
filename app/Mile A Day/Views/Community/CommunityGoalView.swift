@@ -48,14 +48,26 @@ struct CommunityGoalView: View {
                 .foregroundColor(.white.opacity(0.7))
             CommunityGoalJourney(goal: goal, height: 14)
                 .padding(.top, 4)
-            if let today = goal.walkingTodayLine {
-                CommunityGoalWalkingToday(text: today)
-            }
-            if let line = goal.paceLine {
-                Text(line)
-                    .madFont(size: 15, weight: .bold, design: .rounded, maxScale: 1.4)
-                    .foregroundColor(goal.onPace ? .green : .orange)
-                    .fixedSize(horizontal: false, vertical: true)
+            // Both lines read the clock, so they tick by the minute even
+            // while the totals (refreshed every 10 minutes) stand still.
+            TimelineView(.everyMinute) { context in
+                VStack(alignment: .leading, spacing: 10) {
+                    if let mark = goal.onPaceLine(now: context.date) {
+                        Text(mark)
+                            .madFont(size: 14, weight: .semibold, design: .rounded, maxScale: 1.4)
+                            .foregroundColor(.white.opacity(0.8))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let today = goal.walkingTodayLine {
+                        CommunityGoalWalkingToday(text: today)
+                    }
+                    if let line = goal.paceLine(now: context.date) {
+                        Text(line)
+                            .madFont(size: 15, weight: .bold, design: .rounded, maxScale: 1.4)
+                            .foregroundColor(goal.onPace(now: context.date) ? .green : .orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             }
             Text(goal.description)
                 .madFont(size: 14, weight: .regular, design: .rounded, maxScale: 1.4)

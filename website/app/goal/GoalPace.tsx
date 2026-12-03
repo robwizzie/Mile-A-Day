@@ -1,0 +1,76 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import type { PublicGoal } from "./goalData";
+
+const DAY_MS = 86_400_000;
+
+/** A goal day ("2026-12-01") as the start of that day on the visitor's clock. */
+function localDay(day: string): Date | null {
+  const [y, m, d] = day.split("-").map(Number);
+  return y && m && d ? new Date(y, m - 1, d) : null;
+}
+
+const mi = (n: number) => `${Math.floor(n).toLocaleString("en-US")} mi`;
+const shortDay = (d: Date) => d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+
+/**
+ * Mirrors the app (`CommunityGoal.onPaceMiles` / `estimatedFinish`): where a
+ * steady pace puts the total right now, and when the rate since the start
+ * reaches the target. Both read the clock, so they're worked out in the
+ * browser (after mount, never on the server) and tick every minute.
+ */
+export function paceNumbers(goal: PublicGoal, now: Date) {
+  const start = goal.starts_on ? localDay(goal.starts_on) : null;
+  const lastDay = goal.ends_on ? localDay(goal.ends_on) : null;
+  if (goal.state !== "active" || goal.percent >= 100 || !start || !lastDay) return null;
+  const end = new Date(lastDay.getFullYear(), lastDay.getMonth(), lastDay.getDate() + 1);
+  const span = end.getTime() - start.getTime();
+  if (span <= 0) return null;
+  const elapsed = now.getTime() - start.getTime();
+  const mark = goal.target_miles * Math.min(1, Math.max(0, elapsed / span));
+
+  let finish: Date | null = null;
+  const elapsedDays = elapsed / DAY_MS;
+  if (elapsedDays >= 1 && goal.total_miles > 0) {
+    const daysToGo = (goal.target_miles - goal.total_miles) / (goal.total_miles / elapsedDays);
+    if (Number.isFinite(daysToGo) && daysToGo < 3650) finish = new Date(now.getTime() + daysToGo * DAY_MS);
+  }
+  return { mark, finish, end, lastDay };
+}
+
+export function GoalPace({ goal }: { goal: PublicGoal }) {
+  const [now, setNow] = useState<Date | null>(null);
+  useEffect(() => {
+    setNow(new Date());
+    const id = setInterval(() => setNow(new Date()), 60_000);
+    return () => clearInterval(id);
+  }, []);
+
+  const nums = now ? paceNumbers(goal, now) : null;
+  if (!nums) return null;
+  const gap = goal.total_miles - nums.mark;
+  const markLine =
+    Math.abs(gap) < 1
+      ? `${mi(nums.mark)} would be on pace. We're right on it.`
+      : `${mi(nums.mark)} would be on pace (${mi(Math.abs(gap))} ${gap < 0 ? "behind" : "ahead"})`;
+  const onTime = nums.finish ? nums.finish < nums.end : null;
+  const needed = goal.pace?.walkers_needed;
+
+  return (
+    <>
+      <p className="text-sm font-semibold text-white/80">{markLine}</p>
+      {nums.finish && (
+        <p className={`text-base font-bold ${onTime ? "text-[#4ade80]" : "text-[#ffb547]"}`}>
+          Estimated finish: {shortDay(nums.finish)}
+          {onTime ? "" : ` (goal ends ${shortDay(nums.lastDay)})`}
+        </p>
+      )}
+      {onTime === false && needed ? (
+        <p className="text-sm text-white/70">
+          {needed.toLocaleString("en-US")} more {needed === 1 ? "person gets" : "people get"} us there.
+        </p>
+      ) : null}
+    </>
+  );
+}
