@@ -172,9 +172,65 @@ export async function walkersToday(goal: Pick<GoalRow, "goal_id" | "starts_on" |
   return count;
 }
 
+/** How long a goal's day-by-day totals are reused (totals move every 10 min). */
+const DAILY_CACHE_MS = 10 * 60_000;
+const dailyCache = new Map<string, { until: number; days: GoalDay[] }>();
+
+export interface GoalDay {
+  /** "2026-12-01", a goal day (each person's miles land on their local day). */
+  day: string;
+  /** Counted miles added that day. */
+  miles: number;
+  /** Everyone's miles through the end of that day. */
+  total: number;
+  /** Where a steady pace would put the total at the end of that day. */
+  on_pace: number;
+}
+
+const tenth = (n: number) => Math.round(n * 10) / 10;
+
+/**
+ * The goal day by day: miles per day, the running total, and the steady-pace
+ * mark at each day's end, by the same rule as the total (`goalDaysSql`).
+ * Days run from the start through UTC tomorrow (someone's today), capped at
+ * the end; a day nobody has reached yet isn't listed. Totals only, cached.
+ */
+export async function goalDaily(
+  goal: Pick<GoalRow, "goal_id" | "starts_on" | "ends_on" | "target_miles">,
+): Promise<GoalDay[]> {
+  const hit = dailyCache.get(goal.goal_id);
+  if (hit && hit.until > Date.now()) return hit.days;
+  const utc = new Date().toISOString().slice(0, 10);
+  const to = [goal.ends_on, addDays(utc, 1)].sort()[0];
+  const rows =
+    goal.starts_on <= to
+      ? await db.query<{ day: string; miles: string }>(
+          `SELECT to_char(d.local_date, 'YYYY-MM-DD') AS day, SUM(d.miles) AS miles
+             FROM (${goalDaysSql()}) d
+            GROUP BY d.local_date`,
+          [goal.starts_on, to],
+        )
+      : [];
+  const byDay = new Map(rows.map((r) => [r.day, Number(r.miles)]));
+  // Through UTC today, or tomorrow once someone ahead of UTC has walked it.
+  const last = [to, byDay.has(addDays(utc, 1)) ? addDays(utc, 1) : utc].sort()[0];
+  const target = Number(goal.target_miles);
+  const length = daysBetween(goal.starts_on, goal.ends_on) + 1;
+  const days: GoalDay[] = [];
+  let running = 0;
+  for (let i = 0, day = goal.starts_on; day <= last; i++, day = addDays(day, 1)) {
+    const miles = byDay.get(day) ?? 0;
+    running += miles;
+    days.push({ day, miles: tenth(miles), total: tenth(running), on_pace: tenth((target * (i + 1)) / length) });
+  }
+  dailyCache.set(goal.goal_id, { until: Date.now() + DAILY_CACHE_MS, days });
+  return days;
+}
+
 /** Tests only: forget cached walkers-today counts. */
 export function clearWalkersTodayCache(): void {
   todayCache.clear();
+  dailyCache.clear();
 }
 
 interface GoalRow {
@@ -231,7 +287,7 @@ export async function getCommunityGoalForUser(userId: string) {
 
   const badgeIds = goal.reward_tiers.map((t) => t.badge_id);
   const active = goalState(goal, today) === "active";
-  const [mine, earned, walkingToday] = await Promise.all([
+  const [mine, earned, walkingToday, daily] = await Promise.all([
     db.query<{ miles: string | null; days: number }>(
       `SELECT SUM(d.miles) AS miles,
               COUNT(*) FILTER (WHERE d.miles >= ${STREAK_QUALIFYING_MILES})::int AS days
@@ -243,6 +299,7 @@ export async function getCommunityGoalForUser(userId: string) {
       [userId, badgeIds],
     ),
     active ? walkersToday(goal) : Promise.resolve(null),
+    goalState(goal, today) === "upcoming" ? Promise.resolve([]) : goalDaily(goal),
   ]);
 
   const target = Number(goal.target_miles);
@@ -269,6 +326,8 @@ export async function getCommunityGoalForUser(userId: string) {
       checkpoints: goal.checkpoints.map((c) => ({ ...c, reached: percent >= c.percent })),
       rewards: goal.reward_tiers.map((t) => ({ ...t, earned: held.has(t.badge_id) })),
       pace: state === "active" ? goalPace(goal, total, today, goal.walkers ?? 0) : null,
+      /** Day by day (`goalDaily`), empty before the start. Additive. */
+      daily,
     },
     my_miles: Number(mine[0]?.miles ?? 0),
     my_days: mine[0]?.days ?? 0,
@@ -349,7 +408,10 @@ export async function getPublicCommunityGoal() {
   const total = Number(goal.total_miles ?? 0);
   const percent = target > 0 ? Math.min(100, Math.floor((total / target) * 100)) : 0;
   const state = goalState(goal, today);
-  const walkingToday = state === "active" ? await walkersToday(goal) : null;
+  const [walkingToday, daily] = await Promise.all([
+    state === "active" ? walkersToday(goal) : Promise.resolve(null),
+    state === "upcoming" ? Promise.resolve([]) : goalDaily(goal),
+  ]);
   return {
     goal: {
       goal_id: goal.goal_id,
@@ -367,6 +429,7 @@ export async function getPublicCommunityGoal() {
       checkpoints: goal.checkpoints.map((c) => ({ percent: c.percent, name: c.name, reached: percent >= c.percent })),
       rewards: goal.reward_tiers.map((t) => ({ days: t.days, name: t.name, item_id: t.item_id, rarity: t.rarity })),
       pace: goalState(goal, today) === "active" ? goalPace(goal, total, today, goal.walkers ?? 0) : null,
+      daily,
     },
   };
 }

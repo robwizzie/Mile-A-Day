@@ -12,6 +12,8 @@
  *   5. The stored total never falls.
  *   6. Rewards need enough qualifying days, go out once, and survive a deletion.
  *   7. The route is self-only and reports a null goal between goals.
+ *   8. The day-by-day totals count by the same rule, run in order, and pace
+ *      each day's end against a steady share of the target.
  *
  * Usage (same env as ci-smoke):
  *   DATABASE_URL=... node scripts/community-goal-check.mjs
@@ -33,6 +35,7 @@ import {
   seedCommunityGoals,
   walkersToday,
   clearWalkersTodayCache,
+  goalDaily,
 } from "../dist/services/communityGoalService.js";
 
 const db = PostgresService.getInstance();
@@ -276,6 +279,25 @@ try {
   check("a walker ahead of UTC counts on their own today", (await walkersToday(goal)) - todayBase, 2);
   check("the app is told who walked today", typeof (await getCommunityGoalForUser(EARNER)).goal.walkers_today, "number");
   check("so is the website", typeof (await getPublicCommunityGoal()).goal.walkers_today, "number");
+
+  // Day by day: same counting rule, a running total, a steady-pace mark.
+  clearWalkersTodayCache();
+  const dailyBefore = await goalDaily(goal);
+  const quietDay = inWindow(7);
+  await walk(SHORT, quietDay, 2);
+  await walk(SHORT, quietDay, 4, { source: "manual" });
+  clearWalkersTodayCache();
+  const daily = await goalDaily(goal);
+  const at = (rows, day) => rows.find((r) => r.day === day);
+  const length = Math.round((Date.parse(END) - Date.parse(START)) / 86_400_000) + 1;
+  check("the days start at the goal's start", daily[0].day, START);
+  check("and run through today", daily.some((r) => r.day === iso(0)), true);
+  check("a day gains only its counted miles", Math.round((at(daily, quietDay).miles - at(dailyBefore, quietDay).miles) * 10) / 10, 2);
+  check("the running total never falls", daily.every((r, i) => i === 0 || r.total >= daily[i - 1].total), true);
+  check("the running total is the sum of the days", daily.at(-1).total, Math.round(daily.reduce((n, r) => n + r.miles, 0) * 10) / 10);
+  check("each day's end is paced against a steady share", at(daily, quietDay).on_pace, Math.round(((TARGET * (daily.findIndex((r) => r.day === quietDay) + 1)) / length) * 10) / 10);
+  check("the app gets the days", (await getCommunityGoalForUser(EARNER)).goal.daily.length, daily.length);
+  check("so does the website", (await getPublicCommunityGoal()).goal.daily.length, daily.length);
 
   // Rewards can still change before a goal starts, and never after.
   const SEEDED = "coast-to-coast-2026";

@@ -4,6 +4,7 @@ import SwiftUI
 /// Only totals are ever shown here, never another person's name or location.
 struct CommunityGoalView: View {
     private let service = CommunityGoalService.shared
+    @State private var showAllDays = false
 
     var body: some View {
         ScrollView {
@@ -11,6 +12,7 @@ struct CommunityGoalView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     hero(goal)
                     if goal.needsMoreWalkers { inviteCard(goal) }
+                    dailyCard(goal)
                     mineCard(goal, response: response)
                     rewardsCard(goal, response: response)
                     checkpointsCard(goal)
@@ -54,6 +56,12 @@ struct CommunityGoalView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     if let mark = goal.onPaceLine(now: context.date) {
                         Text(mark)
+                            .madFont(size: 14, weight: .semibold, design: .rounded, maxScale: 1.4)
+                            .foregroundColor(.white.opacity(0.8))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let todayLine = goal.todayTargetLine(now: context.date) {
+                        Text(todayLine)
                             .madFont(size: 14, weight: .semibold, design: .rounded, maxScale: 1.4)
                             .foregroundColor(.white.opacity(0.8))
                             .fixedSize(horizontal: false, vertical: true)
@@ -152,6 +160,68 @@ struct CommunityGoalView: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .communityCard()
+    }
+
+    /// Each day so far, newest first: what it added and how far from a
+    /// steady pace the total stood at its end. Three rows, then "See all".
+    @ViewBuilder
+    private func dailyCard(_ goal: CommunityGoal) -> some View {
+        let days = goal.pastDays()
+        if !days.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                label("Day by day")
+                ForEach(showAllDays ? days : Array(days.prefix(3))) { day in
+                    dailyRow(goal, day: day,
+                             isToday: goal.phase == .active && day.day == CommunityGoal.localToday())
+                }
+                if days.count > 3 {
+                    Button {
+                        MADHaptics.tap()
+                        withAnimation(.easeInOut(duration: 0.2)) { showAllDays.toggle() }
+                    } label: {
+                        Text(showAllDays ? "Show less" : "See all \(days.count) days")
+                            .madFont(size: 14, weight: .bold, design: .rounded, maxScale: 1.3)
+                            .foregroundColor(MADTheme.Colors.madRed)
+                            .frame(minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .communityCard()
+        }
+    }
+
+    private func dailyRow(_ goal: CommunityGoal, day: CommunityGoal.Day, isToday: Bool) -> some View {
+        let gap = day.gap
+        // Today's mark is where tonight's midnight should land, so a day in
+        // progress is "to go", not yet "behind".
+        let gapText = abs(gap) < 1
+            ? String(localized: "on pace")
+            : gap < 0 && isToday
+                ? String(localized: "\(CommunityGoalCopy.whole(abs(gap))) to go")
+            : gap < 0
+                ? String(localized: "\(CommunityGoalCopy.whole(abs(gap))) behind")
+                : String(localized: "\(CommunityGoalCopy.whole(gap)) ahead")
+        return HStack(alignment: .firstTextBaseline, spacing: 10) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(isToday ? String(localized: "Today so far") : goal.dayLabel(day.day))
+                    .madFont(size: 15, weight: .bold, design: .rounded, maxScale: 1.4)
+                    .foregroundColor(.white)
+                    .madNameLines()
+                Text("+\(CommunityGoalCopy.whole(day.miles)) · \(CommunityGoalCopy.whole(day.total)) total")
+                    .madFont(size: 12, weight: .medium, design: .rounded, maxScale: 1.4)
+                    .foregroundColor(.white.opacity(0.6))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            Spacer(minLength: 8)
+            Text(gapText)
+                .madFont(size: 14, weight: .heavy, design: .rounded, maxScale: 1.4)
+                .foregroundColor(gap <= -1 ? (isToday ? .white.opacity(0.8) : .orange) : .green)
+                .lineLimit(1)
+        }
+        .accessibilityElement(children: .combine)
     }
 
     private func checkpointsCard(_ goal: CommunityGoal) -> some View {

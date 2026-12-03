@@ -3,6 +3,7 @@ import { Navbar } from "@/components/navbar";
 import { Footer } from "@/components/footer";
 import { APP_STORE_URL } from "@/lib/site";
 import { ogVideos } from "../_og/video/meta";
+import { GoalDays } from "./GoalDays";
 import { GoalPace } from "./GoalPace";
 import { GoalRewards } from "./GoalRewards";
 import { loadGoal, statusLine, type PublicGoal } from "./goalData";
@@ -99,6 +100,8 @@ export default async function GoalPage({
                 ))}
               </ul>
             </section>
+
+            <GoalDays goal={goal} />
 
             <section className="flex flex-col gap-4 rounded-3xl bg-white/[0.045] p-6 sm:p-7">
               <div>

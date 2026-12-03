@@ -23,6 +23,8 @@ export type PublicGoal = {
     projected_finish: string | null;
     walkers_needed: number | null;
   } | null;
+  /** Day by day, oldest first. Optional: the site can deploy before the API. */
+  daily?: Array<{ day: string; miles: number; total: number; on_pace: number }>;
   /** Optional: the site can deploy before the API that adds it. */
   rewards?: Array<{ days: number; name: string; item_id: string | null; rarity?: string }>;
 };
