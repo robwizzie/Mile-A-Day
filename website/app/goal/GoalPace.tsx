@@ -36,7 +36,11 @@ export function paceNumbers(goal: PublicGoal, now: Date) {
     const daysToGo = (goal.target_miles - goal.total_miles) / (goal.total_miles / elapsedDays);
     if (Number.isFinite(daysToGo) && daysToGo < 3650) finish = new Date(now.getTime() + daysToGo * DAY_MS);
   }
-  return { mark, finish, end, lastDay };
+  // What it takes to be on pace by the visitor's midnight (or the end).
+  const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  const byMidnight = Math.min(midnight.getTime(), end.getTime()) - start.getTime();
+  const todayNeeded = goal.target_miles * Math.min(1, Math.max(0, byMidnight / span)) - goal.total_miles;
+  return { mark, finish, end, lastDay, todayNeeded };
 }
 
 export function GoalPace({ goal }: { goal: PublicGoal }) {
@@ -60,6 +64,11 @@ export function GoalPace({ goal }: { goal: PublicGoal }) {
   return (
     <>
       <p className="text-sm font-semibold text-white/80">{markLine}</p>
+      <p className="text-sm font-semibold text-white/80">
+        {nums.todayNeeded >= 1
+          ? `${mi(nums.todayNeeded)} more today puts us on pace by midnight.`
+          : "We're already on pace for today."}
+      </p>
       {nums.finish && (
         <p className={`text-base font-bold ${onTime ? "text-[#4ade80]" : "text-[#ffb547]"}`}>
           Estimated finish: {shortDay(nums.finish)}

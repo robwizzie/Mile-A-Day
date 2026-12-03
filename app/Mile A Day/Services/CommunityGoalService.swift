@@ -28,6 +28,21 @@ struct CommunityGoal: Codable {
     let checkpoints: [Checkpoint]
     let rewards: [Reward]
     let pace: Pace?
+    /// Day by day, oldest first. Optional: older servers don't send it.
+    let daily: [Day]?
+
+    /// One goal day: what was added, the running total at its end, and
+    /// where a steady pace would have had the total by then.
+    struct Day: Codable, Identifiable {
+        let day: String
+        let miles: Double
+        let total: Double
+        let on_pace: Double
+
+        var id: String { day }
+        /// Ahead (+) or behind (−) of a steady pace at the day's end.
+        var gap: Double { total - on_pace }
+    }
 
     struct Checkpoint: Codable, Identifiable {
         let percent: Int
@@ -153,6 +168,47 @@ struct CommunityGoal: Codable {
               end > start else { return nil }
         let share = min(1, max(0, now.timeIntervalSince(start) / end.timeIntervalSince(start)))
         return target_miles * share
+    }
+
+    /// What it takes to be on pace by midnight tonight (this phone's
+    /// midnight, or the goal's end if sooner).
+    func todayTargetLine(now: Date = Date()) -> String? {
+        guard phase == .active, !reachedTarget,
+              let start = localDay(starts_on),
+              let lastDay = localDay(ends_on),
+              let end = Calendar.current.date(byAdding: .day, value: 1, to: lastDay),
+              let midnight = Calendar.current.date(byAdding: .day, value: 1,
+                                                    to: Calendar.current.startOfDay(for: now)),
+              end > start else { return nil }
+        let share = min(1, max(0, min(midnight, end).timeIntervalSince(start) / end.timeIntervalSince(start)))
+        let needed = target_miles * share - total_miles
+        guard needed >= 1 else { return String(localized: "We're already on pace for today.") }
+        return String(localized: "\(CommunityGoalCopy.whole(needed)) more today puts us on pace by midnight.")
+    }
+
+    /// The days to list, newest first, up to this phone's today (someone
+    /// ahead of UTC can already be on tomorrow).
+    func pastDays(now: Date = Date()) -> [Day] {
+        let today = Self.localToday(now)
+        return (daily ?? []).filter { $0.day <= today }.reversed()
+    }
+
+    /// This phone's date as a goal day string ("2026-12-03").
+    static func localToday(_ now: Date = Date()) -> String {
+        dayParser.string(from: localMidnightAsUTC(now))
+    }
+
+    /// This phone's calendar date, expressed for the UTC `dayParser`.
+    private static func localMidnightAsUTC(_ date: Date) -> Date {
+        let c = Calendar.current.dateComponents([.year, .month, .day], from: date)
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(identifier: "UTC")!
+        return utc.date(from: c) ?? date
+    }
+
+    /// "Dec 3" for a goal day string.
+    func dayLabel(_ day: String) -> String {
+        Self.dayParser.date(from: day).map(Self.dayLabel.string(from:)) ?? day
     }
 
     /// "178 mi would be on pace (17 mi behind)".
