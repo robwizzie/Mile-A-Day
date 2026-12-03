@@ -347,6 +347,7 @@ console.log("\n— learning loop: grades, decoupling, zone-2 speed, strides, fat
   const oldRec = { ...zs, subtitle: "Gentle, under 148 bpm", segments: zs.segments.map((x) => ({ ...x, zone: 1, hr_low: null, hr_high: 148 })) };
   const servedRec = E.withEasyFloor(oldRec, bctx.hr, { recovery: true });
   check("a stored recovery block is served with the recovery floor and its band in the subtitle", [servedRec.segments[0].hr_low, servedRec.segments[0].hr_high, servedRec.subtitle], [E.recoveryFloor(bctx.hr), 148, `Gentle, ${E.recoveryFloor(bctx.hr)}–148 bpm`]);
+  check("derived: the start-of-run climb's cues are kept", E.normalizeDerived({ cues: [{ kind: "climb", t_s: 30 }, { kind: "climb_down", t_s: 400 }] }).cues.map((c) => c.kind), ["climb", "climb_down"]);
   check("derived: out-of-range values dropped, never thrown", [E.normalizeDerived({ decoupling_pct: 999, z2_speed_settled_mps: 1.9, cues: [{ kind: "bogus" }, { kind: "high", t_s: 600 }] }).decoupling_pct, E.normalizeDerived({ z2_speed_settled_mps: 1.9 }).z2_speed_settled_mps, E.normalizeDerived({ cues: [{ kind: "bogus" }, { kind: "high", t_s: 600 }] }).cues.length], [null, 1.9, 1]);
 }
 

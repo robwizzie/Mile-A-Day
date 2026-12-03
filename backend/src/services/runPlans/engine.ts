@@ -2731,7 +2731,8 @@ export interface RunDerived {
   [k: string]: unknown;
 }
 
-const CUE_KINDS = ["none", "high", "rising", "low", "walk", "unwind", "pace_fast", "pace_slow"];
+// climb / climb_down: the start-of-run climb (iOS `PlanRunClimb`, Dec 3 2026): a quicker start, then steps down.
+const CUE_KINDS = ["none", "high", "rising", "low", "walk", "unwind", "pace_fast", "pace_slow", "climb", "climb_down"];
 
 /**
  * Server-side fallback when the phone sent a series but no decoupling: speed/HR efficiency of the first

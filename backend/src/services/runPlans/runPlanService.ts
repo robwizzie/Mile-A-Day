@@ -1954,12 +1954,16 @@ function gradeRecord(g: GradeRow, st?: Pick<PlanState, "efforts" | "days">): Gra
   const fade = reps.length >= 2 && reps[0] > 0 ? Math.round(((reps[reps.length - 1] - reps[0]) / reps[0]) * 1000) / 10 : null;
   const kind = (g.kind ?? "easy") as GradeRecord["kind"];
   const e = st?.efforts.get(g.local_date) ?? null;
+  // A recovery day (every steady block zone 1) is run under zone 2 on purpose: its speed is no zone-2
+  // speed. Builds before Dec 3 2026 still measured one from it, which dragged the easy pace down.
+  const steady = st?.days.get(g.local_date)?.segments.filter((x) => x.kind === "steady") ?? [];
+  const recovery = steady.length > 0 && steady.every((x) => x.zone === 1);
   return {
     local_date: g.local_date, kind, score: g.score, on_target: g.on_target, pace_delta: paceDelta, hr_delta: g.inputs?.hr_delta ?? null, distance_confidence: confidence,
     hr_low_delta: g.inputs?.hr_low_delta ?? null,
     stride_delta: low ? null : g.inputs?.stride_delta ?? null,
     decoupling_pct: g.inputs?.decoupling_pct ?? g.inputs?.derived?.decoupling_pct ?? null,
-    z2_speed_mps: low ? null : g.inputs?.derived?.z2_speed_settled_mps ?? null,
+    z2_speed_mps: low || recovery ? null : g.inputs?.derived?.z2_speed_settled_mps ?? null,
     avg_hr_settled: g.inputs?.derived?.avg_hr_settled ?? null,
     rep_fade_pct: fade,
     rpe: e?.rating ?? null,
@@ -1993,7 +1997,7 @@ async function storeGrade(st: PlanState, date: string, workoutId: string | null,
 /** Contract v3 §2: the run's 15 s series (≤ 960 rows) — validated, stored server-side for re-analysis. */
 const SERIES_COLS = ["t_s", "hr", "hr_age_s", "speed_mps", "speed_src", "incline_pct", "cadence_spm", "seg", "target_pace_s", "adjusted_pace_s", "cue"];
 const SPEED_SRCS = ["ftms", "watch", "gps", "pedometer"];
-const SERIES_CUES = ["none", "high", "rising", "low", "walk", "run_again", "unwind", "pace_fast", "pace_slow"];
+const SERIES_CUES = ["none", "high", "rising", "low", "walk", "run_again", "unwind", "pace_fast", "pace_slow", "climb", "climb_down"];
 export function normalizeSeries(raw: unknown): { v: number; step_s: number; cols: string[]; rows: unknown[][] } | null {
   if (raw == null) return null;
   const bad = (field: string) => new RunPlanError("invalid_series", 400, { field });
