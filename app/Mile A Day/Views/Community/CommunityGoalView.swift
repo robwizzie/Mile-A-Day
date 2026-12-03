@@ -43,7 +43,7 @@ struct CommunityGoalView: View {
                 .foregroundColor(.white)
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
-            Text("of \(CommunityGoalCopy.whole(goal.target_miles)), walked by \(walkers(goal))")
+            Text("of \(CommunityGoalCopy.whole(goal.target_miles)), walked or run by \(walkers(goal))")
                 .madFont(size: 14, weight: .medium, design: .rounded, maxScale: 1.4)
                 .foregroundColor(.white.opacity(0.7))
             CommunityGoalJourney(goal: goal, height: 14)
@@ -55,6 +55,7 @@ struct CommunityGoalView: View {
                 Text(line)
                     .madFont(size: 15, weight: .bold, design: .rounded, maxScale: 1.4)
                     .foregroundColor(goal.onPace ? .green : .orange)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Text(goal.description)
                 .madFont(size: 14, weight: .regular, design: .rounded, maxScale: 1.4)
@@ -64,7 +65,7 @@ struct CommunityGoalView: View {
             if let url = CommunityGoalCopy.shareURL {
                 ShareLink(
                     item: url,
-                    message: Text("We're walking \(goal.title) together on Mile A Day. Come help us finish!")
+                    message: Text("We're walking and running \(goal.title) together on Mile A Day. Come help us finish!")
                 ) {
                     Label("Share this goal", systemImage: "square.and.arrow.up")
                         .madFont(size: 14, weight: .bold, design: .rounded, maxScale: 1.3)
@@ -78,7 +79,7 @@ struct CommunityGoalView: View {
     }
 
     private func walkers(_ goal: CommunityGoal) -> String {
-        goal.walkers == 1 ? "1 walker" : "\(goal.walkers.formatted()) walkers"
+        goal.walkers == 1 ? "1 person" : "\(goal.walkers.formatted()) people"
     }
 
     private func mineCard(_ goal: CommunityGoal, response: CommunityGoalResponse) -> some View {
@@ -86,7 +87,7 @@ struct CommunityGoalView: View {
             label("Your part")
             HStack(spacing: 24) {
                 stat(response.my_miles.distanceFormatted1, caption: "added")
-                stat("\(response.my_days)", caption: response.my_days == 1 ? "day walked" : "days walked")
+                stat("\(response.my_days)", caption: response.my_days == 1 ? "day walked or run" : "days walked or run")
             }
         }
         .communityCard()
@@ -109,7 +110,7 @@ struct CommunityGoalView: View {
     /// Close to the end and behind pace, the answer is more walkers.
     private func inviteCard(_ goal: CommunityGoal) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            label("We need more walkers")
+            label("We need more people")
             Text("We need about \(CommunityGoalCopy.whole(Double(goal.pace?.miles_per_day_needed ?? 0))) a day to finish. Every friend who joins gets us there faster.")
                 .madFont(size: 14, weight: .medium, design: .rounded, maxScale: 1.4)
                 .foregroundColor(.white.opacity(0.85))
@@ -133,7 +134,7 @@ struct CommunityGoalView: View {
         VStack(alignment: .leading, spacing: 12) {
             label(goal.phase == .ended ? "Rewards" : "Limited rewards, this month only")
             CommunityRewardShowcase(goal: goal, days: response.my_days)
-            Text("Reach \(CommunityGoalCopy.whole(goal.target_miles)) together and everyone who walked also gets a Streak Assist.")
+            Text("Reach \(CommunityGoalCopy.whole(goal.target_miles)) together and everyone who walked or ran also gets a Streak Assist.")
                 .madFont(size: 13, weight: .medium, design: .rounded, maxScale: 1.4)
                 .foregroundColor(.white.opacity(0.7))
                 .fixedSize(horizontal: false, vertical: true)

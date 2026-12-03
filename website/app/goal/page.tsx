@@ -7,7 +7,7 @@ import { GoalRewards } from "./GoalRewards";
 import { loadGoal, statusLine, type PublicGoal } from "./goalData";
 
 const title = "Community Goal";
-const description = "See how far the Mile A Day community has walked together, and join in.";
+const description = "See how far the Mile A Day community has walked and run together, and join in.";
 
 export const metadata: Metadata = {
   title,
@@ -34,14 +34,14 @@ function paceLine(goal: PublicGoal): string | null {
   if (goal.state !== "active" || goal.percent >= 100 || projected == null) return null;
   if (projected >= goal.target_miles) {
     const finish = goal.pace?.projected_finish;
-    if (!finish) return "On pace to finish. Every new walker gets us there sooner.";
+    if (!finish) return "On pace to finish. Every friend who joins gets us there sooner.";
     const day = new Date(`${finish}T00:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
-    return `On pace to finish by ${day}. Every new walker gets us there sooner.`;
+    return `On pace to finish by ${day}. Every friend who joins gets us there sooner.`;
   }
   const needed = goal.pace?.walkers_needed;
   const short = `At this pace we'd reach ${projected.toLocaleString("en-US")} mi.`;
   if (!needed) return short;
-  return `${short} ${needed.toLocaleString("en-US")} more ${needed === 1 ? "walker gets" : "walkers get"} us there.`;
+  return `${short} ${needed.toLocaleString("en-US")} more ${needed === 1 ? "person gets" : "people get"} us there.`;
 }
 
 /** Under this, a live count reads as an empty room, so it waits. */
@@ -50,7 +50,7 @@ const WALKING_TODAY_MIN = 3;
 function walkingToday(goal: PublicGoal): string | null {
   const n = goal.walkers_today;
   if (goal.state !== "active" || n == null || n < WALKING_TODAY_MIN) return null;
-  return `${n.toLocaleString("en-US")} walked today`;
+  return `${n.toLocaleString("en-US")} walked or ran today`;
 }
 
 export default async function GoalPage({
@@ -82,8 +82,8 @@ export default async function GoalPage({
                 {Math.floor(goal.total_miles).toLocaleString("en-US")} mi
               </p>
               <p className="text-sm text-[#a0a0a0]">
-                of {goal.target_miles.toLocaleString("en-US")} mi, walked by{" "}
-                {goal.walkers.toLocaleString("en-US")} {goal.walkers === 1 ? "walker" : "walkers"}
+                of {goal.target_miles.toLocaleString("en-US")} mi, walked or run by{" "}
+                {goal.walkers.toLocaleString("en-US")} {goal.walkers === 1 ? "person" : "people"}
               </p>
               <div
                 className="relative h-3.5 overflow-hidden rounded-full bg-white/10"

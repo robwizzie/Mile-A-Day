@@ -101,16 +101,60 @@ struct CommunityGoal: Codable {
         case .upcoming: return "Starts \(startLabel)"
         case .active: return days_left == 1 ? "Last day" : "\(days_left) days left"
         case .counting: return "Final count in progress"
-        case .ended: return reachedTarget ? "We made it" : "We walked \(percent)% of the way"
+        case .ended: return reachedTarget ? "We made it" : "We got \(percent)% of the way"
         }
     }
 
     var needsMoreWalkers: Bool { pace?.needs_more_walkers == true }
 
-    var onPace: Bool { (pace?.projected_miles).map { Double($0) >= target_miles } ?? false }
+    /// The estimate when there is one (it judges against the end date),
+    /// else the server's projection.
+    var onPace: Bool {
+        if let finish = estimatedFinish(), let end = localDay(ends_on) {
+            return finish < end.addingTimeInterval(86_400)
+        }
+        return (pace?.projected_miles).map { Double($0) >= target_miles } ?? false
+    }
 
-    /// Will we get there? Nil when it's too early to say.
+    /// A goal day ("2026-12-01") as the start of that day on THIS phone, which
+    /// is how the server counts it (each person's miles land on their local day).
+    private func localDay(_ day: String) -> Date? {
+        let parts = day.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3 else { return nil }
+        return Calendar.current.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2]))
+    }
+
+    /// When the group reaches the target at the rate it has kept since the
+    /// start: total ÷ time elapsed, counted to the minute, so it moves with
+    /// every refresh and through the day. Nil before a full day has passed
+    /// (one person's walk swings the rate) or outside a running goal.
+    func estimatedFinish(now: Date = Date()) -> Date? {
+        guard phase == .active, !reachedTarget, total_miles > 0,
+              let start = localDay(starts_on) else { return nil }
+        let elapsedDays = now.timeIntervalSince(start) / 86_400
+        guard elapsedDays >= 1 else { return nil }
+        let perDay = total_miles / elapsedDays
+        let daysToGo = (target_miles - total_miles) / perDay
+        guard daysToGo.isFinite, daysToGo < 3_650 else { return nil }
+        return now.addingTimeInterval(daysToGo * 86_400)
+    }
+
+    /// "Dec 26" — local, unlike `dayLabel` (goal days are calendar strings).
+    private static let estimateLabel: DateFormatter = {
+        let f = DateFormatter()
+        f.setLocalizedDateFormatFromTemplate("MMMd")
+        return f
+    }()
+
+    /// The estimated finish, and whether that beats the end. Nil when it's
+    /// too early to say.
     var paceLine: String? {
+        if let finish = estimatedFinish() {
+            let day = Self.estimateLabel.string(from: finish)
+            if onPace { return String(localized: "Estimated finish: \(day)") }
+            let end = localDay(ends_on).map(Self.estimateLabel.string(from:)) ?? ends_on
+            return String(localized: "Estimated finish: \(day) (goal ends \(end))")
+        }
         guard phase == .active, !reachedTarget, let projected = pace?.projected_miles else { return nil }
         if onPace {
             let day = pace?.projected_finish.flatMap(Self.dayParser.date(from:)).map(Self.dayLabel.string(from:))
@@ -123,21 +167,21 @@ struct CommunityGoal: Codable {
     /// Fewer than this reads as an empty room, so the line waits.
     static let walkingTodayMinimum = 3
 
-    /// "214 walked today". Nil until enough people have, so it never looks quiet.
+    /// "214 walked or ran today". Nil until enough people have, so it never looks quiet.
     var walkingTodayLine: String? {
         guard phase == .active, let n = walkers_today, n >= Self.walkingTodayMinimum else { return nil }
-        return "\(n.formatted()) walked today"
+        return "\(n.formatted()) walked or ran today"
     }
 
     /// How to get there sooner. Nil once it's no longer in anyone's hands.
     var inviteLine: String? {
         switch phase {
-        case .upcoming: return "More walkers, more miles. Bring a friend."
+        case .upcoming: return "More people, more miles. Bring a friend."
         case .active where !reachedTarget:
             if !onPace, let needed = pace?.walkers_needed {
-                return needed == 1 ? "1 more walker gets us there" : "\(needed) more walkers get us there"
+                return needed == 1 ? "1 more person gets us there" : "\(needed) more people get us there"
             }
-            return "Every new walker gets us there sooner"
+            return "Every friend who joins gets us there sooner"
         default: return nil
         }
     }
