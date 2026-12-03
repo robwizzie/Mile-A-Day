@@ -8,6 +8,8 @@ export type PublicGoal = {
   description: string;
   target_miles: number;
   starts_on: string;
+  /** Optional in the type only: the API has always sent it. */
+  ends_on?: string;
   days_left: number;
   state: string;
   total_miles: number;
