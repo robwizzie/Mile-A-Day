@@ -1,10 +1,12 @@
 import SwiftUI
 
 // Plan home (mockup screens 4, 11, 12): the tier badge, goals line, pending-
-// proposal banner, the week strip with walk days (flexible plans: the week
-// budget card and today's options, `RunPlanFlexViews.swift`), today's card (shoe +
+// proposal banner, the week strip with walk days, today's card (shoe +
 // treadmill chips, Flamey's note), walk-day suggestion cards, Start today's
-// run, and Ask Flamey (AI tiers) or the formula-tier note.
+// run, and Ask Flamey (AI tiers) or the formula-tier note. Flexible plans
+// swap the strip and today's card for the plan-ahead page
+// (`RunPlanFlexViews.swift`): week header, the next few days as tiles (tap
+// one to plan it), and today's locked pick or today's options.
 
 struct RunPlanHomeView: View {
     @ObservedObject private var store = RunPlanV2Store.shared
@@ -22,6 +24,8 @@ struct RunPlanHomeView: View {
     @State private var shownWeek: String?
     /// Direction of the last page turn (the strip slides that way).
     @State private var pageForward = true
+    /// Flexible plan: the day whose options sheet is open.
+    @State private var flexDay: RunPlanFlexDayTarget?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -55,6 +59,7 @@ struct RunPlanHomeView: View {
         .navigationDestination(isPresented: $showPreRun) { RunPlanPreRunView() }
         .fullScreenCover(isPresented: $showSetup) { RunPlanSetupView() }
         .sheet(isPresented: $showChat) { RunPlanChatView() }
+        .sheet(item: $flexDay) { target in RunPlanFlexDaySheet(date: target.date) }
         .sheet(isPresented: $showConsent) {
             RunPlanAnthropicConsentView { _ in showConsent = false }
         }
@@ -67,7 +72,10 @@ struct RunPlanHomeView: View {
         }
         .refreshable {
             await store.refresh()
-            if store.isFlexible { await store.loadFlexOptions(force: true) }
+            if store.isFlexible {
+                store.clearFlexMoved()
+                await store.loadFlexOptions(force: true)
+            }
         }
         .preferredColorScheme(.dark)
     }
@@ -85,11 +93,13 @@ struct RunPlanHomeView: View {
             Button { openFirst(pending) } label: { RPV2ProposalBanner(count: pending.count) }
                 .buttonStyle(.plain)
         }
-        weekPager(current.plan)
-        // Flexible plan: what the week still needs (this week only).
-        if current.plan.isFlexible, weekKey == thisWeek,
-           current.plan.week_budget != nil || current.plan.rest_bank != nil || current.plan.zone2 != nil {
-            RunPlanFlexWeekCard(plan: current.plan)
+        if current.plan.isFlexible {
+            // Flexible plan (contract §9): the week, then the next few days.
+            RunPlanFlexWeekHeader(plan: current.plan)
+            RunPlanFlexNextDays { flexDay = RunPlanFlexDayTarget(date: $0) }
+                .padding(.top, 4)
+        } else {
+            weekPager(current.plan)
         }
         ForEach(store.suggestions) { s in
             RunPlanWalkSuggestionCard(proposal: s, busy: busyId == s.id) { apply in
@@ -99,14 +109,11 @@ struct RunPlanHomeView: View {
         if let error {
             RPV2Notice(icon: "exclamationmark.triangle.fill", text: error, tint: RPV2Colors.orange)
         }
-        if selectedKey != todayKey {
+        if current.plan.isFlexible {
+            flexToday(current)
+        } else if selectedKey != todayKey {
             otherDay(selectedKey)
         } else if let today = current.today {
-            // Flexible plan: today's options first; the card below is the
-            // day as it stands (it changes with a pick).
-            if current.plan.isFlexible, !today.dayStatus.isComplete {
-                RunPlanFlexTodaySection(date: todayKey, title: String(localized: "Pick today's run"))
-            }
             RPV2TodayCard(day: today, treadmill: treadmill, today: todayKey)
             if today.isWalk {
                 RunPlanWalkDayStepsCard()
@@ -116,9 +123,6 @@ struct RunPlanHomeView: View {
                 seeHowItWent(id)
             }
         } else if let next = current.next_run {
-            if current.plan.isFlexible {
-                RunPlanFlexTodaySection(date: todayKey, title: String(localized: "Pick today's run"))
-            }
             nextRun(next)
         }
         if tier.isAI {
@@ -129,6 +133,32 @@ struct RunPlanHomeView: View {
         }
         historyLink
         RunPlanWeeklyReviewCard()
+    }
+
+    // MARK: Flexible plan: today
+
+    /// Today on a flexible plan: done → the day's card; the runner's pick
+    /// (locked) → "YOUR PICK" with Start and Change; else today's options.
+    @ViewBuilder
+    private func flexToday(_ current: RunPlanV2Current) -> some View {
+        if let today = current.today, today.dayStatus.isComplete {
+            RPV2TodayCard(day: today, treadmill: treadmill, today: todayKey)
+            if let id = today.completed?.workout_ids.first, !today.isWalk {
+                seeHowItWent(id)
+            }
+        } else if let today = current.today, today.isFlexLocked {
+            RPV2Eyebrow(text: String(localized: "Today"))
+                .padding(.top, 4)
+            RunPlanFlexLockedTodayCard(day: today,
+                                       onStart: { showPreRun = true },
+                                       onChange: { flexDay = RunPlanFlexDayTarget(date: todayKey) })
+            if today.isWalk { RunPlanWalkDayStepsCard() }
+        } else {
+            // Nothing to pick (or the read failed): the plain start path.
+            let start: (() -> Void)? = current.today?.isWalk == true ? nil : { showPreRun = true }
+            RunPlanFlexPickList(date: todayKey, title: String(localized: "Pick today's run"), onStart: start)
+                .padding(.top, 4)
+        }
     }
 
     // MARK: Week strip + selected day

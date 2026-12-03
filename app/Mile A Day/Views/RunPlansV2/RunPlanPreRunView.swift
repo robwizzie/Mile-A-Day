@@ -55,7 +55,7 @@ struct RunPlanPreRunView: View {
                     // Flexible plan: the options re-ranked by this check-in
                     // (the server reads its readiness), before Start.
                     if store.isFlexible, outcome != nil {
-                        RunPlanFlexTodaySection(date: today.dateKey, title: String(localized: "Pick today's run"))
+                        RunPlanFlexPickList(date: today.dateKey, title: String(localized: "Pick today's run"), showsCurrent: true)
                     }
                     if hasCheckinInput, outcome == nil {
                         RPV2SecondaryButton(title: store.coachTier.isAI ? String(localized: "Ask Flamey for today's version")

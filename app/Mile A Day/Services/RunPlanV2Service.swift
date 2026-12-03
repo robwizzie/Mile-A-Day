@@ -348,7 +348,8 @@ enum RunPlanV2Service {
 
     // MARK: Flexible plan (contract `mad-run-plans-flex-contract` §4–5)
 
-    /// `date` = today or tomorrow. 409 `not_flexible` on a fixed plan.
+    /// `date` = today … today + 6 (contract §9; 400 `invalid_today` outside
+    /// that). 409 `not_flexible` on a fixed plan.
     static func flexOptions(date: String, today: String = RunPlanV2Date.todayKey()) async throws -> RunPlanV2FlexOptions {
         try await run("/run-plans/flex/options?date=\(q(date))&today=\(q(today))", as: RunPlanV2FlexOptions.self)
     }
@@ -578,10 +579,11 @@ final class RunPlanV2Store: ObservableObject {
     }
 
     /// Reads one other week (`GET /days`) into `otherWeeks`. No-op when it's
-    /// this week, cached, or already loading.
-    func loadWeek(_ monday: String) async {
+    /// this week, already loading, or cached (unless `force`: a flex pick
+    /// changed it; the cached days stay on screen until the read lands).
+    func loadWeek(_ monday: String, force: Bool = false) async {
         guard monday != Self.weekStart(of: RunPlanV2Date.todayKey()),
-              otherWeeks[monday] == nil, !loadingWeeks.contains(monday),
+              force || otherWeeks[monday] == nil, !loadingWeeks.contains(monday),
               let sunday = RunPlanV2Date.addingDays(6, to: monday) else { return }
         let started = session
         let epoch = weekEpoch
@@ -854,6 +856,26 @@ final class RunPlanV2Store: ObservableObject {
     /// The option the runner picked today (cleared when the day changes).
     @Published private(set) var pickedFlexOption: (date: String, id: String)?
     private var flexOptionsAt: Date?
+    /// Dates the last pick moved (its proposal's changes, minus the picked
+    /// date), stamped with the local day they were picked on.
+    @Published private(set) var flexMoved: (day: String, dates: Set<String>)?
+
+    /// The plan page's orange dots: what the last pick moved, kept in memory
+    /// until the day changes, the next pick, or a pull to refresh.
+    var flexMovedDates: Set<String> {
+        guard let moved = flexMoved, moved.day == RunPlanV2Date.todayKey() else { return [] }
+        return moved.dates
+    }
+
+    func clearFlexMoved() {
+        if flexMoved != nil { flexMoved = nil }
+    }
+
+    /// The options for any date today … today + 6 (the day sheet holds its
+    /// own copy; the cached `flexOptions` stay today's).
+    func fetchFlexOptions(for date: String) async throws -> RunPlanV2FlexOptions {
+        try await call { try await RunPlanV2Service.flexOptions(date: date) }
+    }
 
     /// Reads the options for `date` on a flexible plan. Skips a read under a
     /// minute old for the same date unless `force` (after a check-in, whose
@@ -888,21 +910,33 @@ final class RunPlanV2Store: ObservableObject {
         }
     }
 
-    /// The runner's tap on one of today's options: the server applies it at
-    /// once (a `flex_pick` proposal, undoable like any other). Then the plan
-    /// and the options are read again. `option_gone` reloads the options
-    /// before it throws.
+    /// The runner's tap on one of a date's options (today … today + 6): the
+    /// server applies it at once (a `flex_pick` proposal, undoable like any
+    /// other) and locks that date. Then the plan, every other week the pick
+    /// touched, and today's options are read again; the moved dates get the
+    /// page's dots. `option_gone` reloads today's options before it throws
+    /// (the day sheet reloads its own).
     func pickFlexOption(_ option: RunPlanV2FlexOption, date: String = RunPlanV2Date.todayKey()) async throws {
         let started = session
+        let today = RunPlanV2Date.todayKey()
         do {
             let result = try await call { try await RunPlanV2Service.flexPick(date: date, optionId: option.id) }
             guard isCurrent(started) else { return }
             if let p = result.proposal { lastApplied = p }
             pickedFlexOption = (date: date, id: option.id)
+            var moved = Set(result.proposal?.changes.compactMap(\.local_date) ?? [])
+            moved.remove(date)
+            flexMoved = (day: today, dates: moved)
             await refreshQuietly()
-            await loadFlexOptions(date: date, force: true)
+            guard isCurrent(started) else { return }
+            let thisWeek = Self.weekStart(of: today)
+            var weeks = Set(moved.map { Self.weekStart(of: $0) })
+            weeks.insert(Self.weekStart(of: date))
+            weeks.remove(thisWeek)
+            for monday in weeks.sorted() { await loadWeek(monday, force: true) }
+            await loadFlexOptions(date: today, force: true)
         } catch RunPlanV2Error.invalid(let code) where code == "option_gone" {
-            if isCurrent(started) { await loadFlexOptions(date: date, force: true) }
+            if isCurrent(started), date == today { await loadFlexOptions(date: today, force: true) }
             throw RunPlanV2Error.invalid(code)
         }
     }
@@ -972,6 +1006,7 @@ final class RunPlanV2Store: ObservableObject {
         flexOptionsFailed = false
         flexOptionsLoading = false
         pickedFlexOption = nil
+        flexMoved = nil
     }
 
     func setCoachOptOut(_ optOut: Bool) async throws {

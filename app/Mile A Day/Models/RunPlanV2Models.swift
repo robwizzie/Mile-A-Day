@@ -1034,6 +1034,9 @@ struct RunPlanV2Day: Codable, Equatable, Hashable, Sendable, Identifiable {
     var limits: RunPlanV2DayLimits? = nil
     /// "Your own run" on a flexible plan (also in `spec.own_run`).
     @RunPlanV2Bool var own_run: Bool? = nil
+    /// Flexible plan (contract §9): the runner picked this day; later picks
+    /// never move it. Every option's `day` carries it (except `auto`).
+    @RunPlanV2Bool var flex_locked: Bool? = nil
 
     var id: String { local_date ?? "\(kind ?? "day")-\(title ?? "")" }
     var dateKey: String { local_date ?? "" }
@@ -1054,6 +1057,8 @@ struct RunPlanV2Day: Codable, Equatable, Hashable, Sendable, Identifiable {
     /// primary | secondary | nil: which goal this session is for.
     var forGoal: RunPlanV2GoalRole? { spec?.for_goal.flatMap(RunPlanV2GoalRole.init(rawValue:)) }
     var isOwnRun: Bool { own_run ?? spec?.own_run ?? false }
+    /// The runner's pick (flexible plans): shown with a lock.
+    var isFlexLocked: Bool { flex_locked ?? false }
 }
 
 // MARK: - DaySpec (§5: what the model / user sends; the server computes the rest)
@@ -2098,6 +2103,10 @@ struct RunPlanV2Zone2: Codable, Equatable, Hashable, Sendable {
     @RunPlanV2Int var done_min: Int? = nil
     @RunPlanV2Int var short_min: Int? = nil
     @RunPlanV2Number var short_mi: Double? = nil
+    /// This week's (Mon–Sun) zone 2 minutes, planned and done (the flexible
+    /// page's header line).
+    @RunPlanV2Int var week_planned_min: Int? = nil
+    @RunPlanV2Int var week_done_min: Int? = nil
     /// "Zone 2 this month: 410 of 480 min."
     var text: String?
 }
@@ -2165,9 +2174,9 @@ struct RunPlanV2FlexDropped: Codable, Equatable, Hashable, Sendable {
 
 /// One of today's options (`GET /run-plans/flex/options`).
 struct RunPlanV2FlexOption: Codable, Equatable, Hashable, Sendable, Identifiable {
-    /// Stable: "session:<date>", "rest", "own", "extra", "makeup:<date>".
+    /// Stable: "session:<date>", "rest", "own", "extra", "makeup:<date>", "auto".
     var id: String
-    /// session | rest | own | extra
+    /// session | rest | own | extra | auto
     var kind: String?
     var label: String?
     var reason: String?
@@ -2187,6 +2196,9 @@ struct RunPlanV2FlexOption: Codable, Equatable, Hashable, Sendable, Identifiable
     var isCurrent: Bool { current ?? false }
     var isRest: Bool { kind == "rest" || id == "rest" }
     var isOwn: Bool { kind == "own" || id == "own" }
+    /// "Let the plan decide" (contract §9): offered only for a locked date;
+    /// picking it unlocks the day.
+    var isAuto: Bool { kind == "auto" || id == "auto" }
 }
 
 struct RunPlanV2FlexOptions: Codable, Equatable, Sendable {
