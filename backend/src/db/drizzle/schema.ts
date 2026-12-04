@@ -5245,3 +5245,49 @@ export const clubReports = pgTable(
     ),
   ],
 );
+
+// A post shared INTO a club. The post stays its author's own post, on their
+// own feed; this row only extends who may see it to the club's members. A row
+// is the author's choice; `removed_at` is the club staff's, and is kept so the
+// author can't put a removed post straight back.
+export const clubPosts = pgTable(
+  "club_posts",
+  {
+    clubId: varchar("club_id", { length: 32 }).notNull(),
+    postId: uuid("post_id").notNull(),
+    sharedBy: text("shared_by"),
+    sharedAt: timestamp("shared_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+    removedAt: timestamp("removed_at", { withTimezone: true, mode: "string" }),
+    removedBy: text("removed_by"),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.clubId, table.postId],
+      name: "club_posts_pkey",
+    }),
+    index("idx_club_posts_feed").on(table.clubId, table.sharedAt.desc()),
+    index("idx_club_posts_post").on(table.postId),
+    foreignKey({
+      columns: [table.clubId],
+      foreignColumns: [clubs.clubId],
+      name: "club_posts_club_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.postId],
+      foreignColumns: [posts.postId],
+      name: "club_posts_post_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.sharedBy],
+      foreignColumns: [users.userId],
+      name: "club_posts_shared_by_fkey",
+    }).onDelete("set null"),
+    foreignKey({
+      columns: [table.removedBy],
+      foreignColumns: [users.userId],
+      name: "club_posts_removed_by_fkey",
+    }).onDelete("set null"),
+  ],
+);

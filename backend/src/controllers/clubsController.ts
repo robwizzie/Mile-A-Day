@@ -10,6 +10,9 @@ import {
   type LeaderboardMetric,
   type LeaderboardPeriod,
 } from "../services/leaderboardService.js";
+import { lockUnearnedPhotos } from "../services/postService.js";
+import { signMediaUrlsDeep } from "../services/mediaSigningService.js";
+import { getDailyGoalStatus } from "../services/workoutService.js";
 
 type Handler = (req: AuthenticatedRequest, res: Response) => Promise<unknown>;
 
@@ -120,6 +123,50 @@ export const report = wrap((req) =>
     req.body?.reason,
     req.body?.details,
   ),
+);
+
+const DEFAULT_FEED_LIMIT = 20;
+const MAX_FEED_LIMIT = 50;
+
+/**
+ * The club feed, in the unified feed's response shape. Today's photos stay
+ * behind the viewer's own mile, exactly as on the main feed; a stats hiccup
+ * fails open so it can never blank the whole feed.
+ */
+export const feed = wrap(async (req) => {
+  const userId = req.userId!;
+  const rawLimit = parseInt(String(req.query.limit ?? ""), 10);
+  const limit = Number.isFinite(rawLimit)
+    ? Math.min(Math.max(rawLimit, 1), MAX_FEED_LIMIT)
+    : DEFAULT_FEED_LIMIT;
+  const before = typeof req.query.before === "string" && req.query.before ? req.query.before : null;
+  if (before && Number.isNaN(Date.parse(before))) {
+    throw new clubs.ClubError("before_invalid", 400);
+  }
+  const items = await clubs.getClubFeedPage(userId, req.params.clubId, limit, before);
+  let gate = { completed: true, localDate: "" };
+  try {
+    const goal = await getDailyGoalStatus(userId);
+    gate = { completed: goal.completed, localDate: goal.localDate };
+  } catch (e: any) {
+    console.error("[clubs] goal status failed:", e?.message ?? e);
+  }
+  lockUnearnedPhotos(items, userId, gate);
+  const last = items[items.length - 1];
+  return {
+    items: signMediaUrlsDeep(items),
+    next_before: items.length === limit ? (last.cursor ?? last.sort_ts) : null,
+  };
+});
+
+export const sharePost = wrap((req) =>
+  clubs.sharePostToClub(req.userId!, req.params.clubId, req.body?.post_id),
+);
+export const removePost = wrap((req) =>
+  clubs.removePostFromClub(req.userId!, req.params.clubId, req.params.postId),
+);
+export const postClubs = wrap((req) =>
+  clubs.listClubsForPost(req.userId!, req.params.postId),
 );
 
 const CLUB_IMAGE_DIR = "club-images";

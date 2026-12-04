@@ -33,6 +33,11 @@ import {
 } from "./streakFeatureCore.js";
 import { countedWorkoutSql } from "./mileTime.js";
 import { OWNER_NOT_PRIVATE_SQL } from "./visibilityService.js";
+import {
+  clubPostLiveSql,
+  getClubFeed,
+  type FeedEntryRow,
+} from "./postService.js";
 
 const db = PostgresService.getInstance();
 
@@ -1178,6 +1183,122 @@ export async function getClubStats(viewerId: string, clubId: string) {
       since_joining: agg.miles_since_joining,
     },
   };
+}
+
+// ─── Feed ──────────────────────────────────────────────────────────────
+
+const POST_UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const postNotFound = () => new ClubError("post_not_found", 404);
+
+export async function getClubFeedPage(
+  viewerId: string,
+  clubId: string,
+  limit: number,
+  before: string | null,
+): Promise<FeedEntryRow[]> {
+  await clubForMember(viewerId, clubId);
+  return getClubFeed(viewerId, clubId, limit, before);
+}
+
+/**
+ * Share one of your own posts into a club you are in. The post stays yours and
+ * stays on your own feed; this only adds the club's members to who can see it.
+ * Whether a share is LIVE is always `clubPostLiveSql`, judged at read: this
+ * only refuses up front what that rule would hide anyway, so nobody shares a
+ * post into a club and then can't find it.
+ */
+export async function sharePostToClub(userId: string, clubId: string, postId: string) {
+  if (typeof postId !== "string" || !POST_UUID_RE.test(postId)) throw postNotFound();
+  await tx(async (c) => {
+    await lockClub(c, clubId);
+    await assertRole(c, clubId, userId, ["owner", "admin", "member"]);
+    const post = await c.query<{ share_to_feed: boolean; author_public: boolean }>(
+      `SELECT p.share_to_feed, ${OWNER_NOT_PRIVATE_SQL("p.user_id")} AS author_public
+			 FROM posts p
+			 WHERE p.post_id = $1 AND p.user_id = $2 AND p.deleted_at IS NULL`,
+      [postId, userId],
+    );
+    // Someone else's post reads the same as no post: only the author shares.
+    if (!post.rows[0]) throw postNotFound();
+    if (!post.rows[0].share_to_feed) throw new ClubError("post_not_on_feed", 409);
+    // A 'private' account's posts are hidden from everyone but its author.
+    if (!post.rows[0].author_public) throw new ClubError("author_private", 409);
+
+    const existing = await c.query<{ removed_at: string | null }>(
+      `SELECT removed_at FROM club_posts WHERE club_id = $1 AND post_id = $2`,
+      [clubId, postId],
+    );
+    if (existing.rows[0]?.removed_at) throw new ClubError("removed_by_club", 403);
+    if (existing.rows[0]) return;
+    await c.query(
+      `INSERT INTO club_posts (club_id, post_id, shared_by) VALUES ($1, $2, $3)`,
+      [clubId, postId, userId],
+    );
+    // The club is live and the author is in it, so the only thing left that
+    // can make the share dead is someone on the post who isn't a member.
+    const live = await c.query<{ live: boolean }>(
+      `SELECT ${clubPostLiveSql("cp")} AS live
+			 FROM club_posts cp JOIN posts p ON p.post_id = cp.post_id
+			 WHERE cp.club_id = $1 AND cp.post_id = $2`,
+      [clubId, postId],
+    );
+    if (!live.rows[0]?.live) throw new ClubError("crew_not_in_club", 409);
+  });
+}
+
+/**
+ * Take a post out of a club. The author simply un-shares it. An owner or admin
+ * removing someone else's post leaves a tombstone, so it can't be shared back.
+ * The post itself is never touched.
+ */
+export async function removePostFromClub(userId: string, clubId: string, postId: string) {
+  if (typeof postId !== "string" || !POST_UUID_RE.test(postId)) throw postNotFound();
+  await tx(async (c) => {
+    await lockClub(c, clubId);
+    const actor = await assertRole(c, clubId, userId, ["owner", "admin", "member"]);
+    const row = await c.query<{ author_id: string; removed_at: string | null }>(
+      `SELECT p.user_id AS author_id, cp.removed_at
+			 FROM club_posts cp JOIN posts p ON p.post_id = cp.post_id
+			 WHERE cp.club_id = $1 AND cp.post_id = $2`,
+      [clubId, postId],
+    );
+    if (!row.rows[0]) throw postNotFound();
+    const mine = row.rows[0].author_id === userId;
+    if (!mine && actor.role === "member") throw new ClubError("not_allowed", 403);
+    if (row.rows[0].removed_at) {
+      // Already removed by staff: the author can't clear the tombstone.
+      if (mine && actor.role === "member") throw new ClubError("removed_by_club", 403);
+      return;
+    }
+    if (mine) {
+      await c.query(`DELETE FROM club_posts WHERE club_id = $1 AND post_id = $2`, [
+        clubId,
+        postId,
+      ]);
+    } else {
+      await c.query(
+        `UPDATE club_posts SET removed_at = now(), removed_by = $3
+				 WHERE club_id = $1 AND post_id = $2`,
+        [clubId, postId, userId],
+      );
+    }
+  });
+}
+
+/** Which of the viewer's clubs one of THEIR OWN posts is shared into. */
+export async function listClubsForPost(userId: string, postId: string) {
+  if (typeof postId !== "string" || !POST_UUID_RE.test(postId)) throw postNotFound();
+  const rows = await db.query<{ club_id: string; removed: boolean }>(
+    `SELECT cp.club_id, (cp.removed_at IS NOT NULL) AS removed
+		 FROM club_posts cp
+		 JOIN posts p ON p.post_id = cp.post_id
+		 JOIN clubs cl ON cl.club_id = cp.club_id AND cl.archived_at IS NULL
+		 WHERE cp.post_id = $1 AND p.user_id = $2 AND p.deleted_at IS NULL
+		 ORDER BY cp.shared_at ASC`,
+    [postId, userId],
+  );
+  return { clubs: rows };
 }
 
 // ─── Reports ───────────────────────────────────────────────────────────

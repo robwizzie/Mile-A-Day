@@ -2,7 +2,7 @@
  * Run Clubs check (docs/specs/run-clubs.md, phase 1): the Plus gate, the join
  * and owned limits, every join policy, the role table, bans and blocks, the
  * member-scoped leaderboard, stats, reports, account deletion and the official
- * club seed.
+ * club seed, and the club feed (who a shared post reaches, and when it stops).
  *
  * Usage (same env as ci-smoke):
  *   DATABASE_URL=... node scripts/clubs-check.mjs
@@ -10,6 +10,7 @@
 import { PostgresService } from "../dist/services/DbService.js";
 import * as clubs from "../dist/services/clubService.js";
 import { getLeaderboard } from "../dist/services/leaderboardService.js";
+import { getUnifiedFeed, getFeedEntryForPost, visiblePostAuthor } from "../dist/services/postService.js";
 
 const db = PostgresService.getInstance();
 const q = (sql, params) => db.query(sql, params);
@@ -44,6 +45,7 @@ async function cleanup() {
   );
   await q(`DELETE FROM user_blocks WHERE blocker_id = ANY($1::text[]) OR blocked_id = ANY($1::text[])`, [IDS]);
   await q(`DELETE FROM friendships WHERE user_id = ANY($1::text[]) OR friend_id = ANY($1::text[])`, [IDS]);
+  await q(`DELETE FROM posts WHERE user_id = ANY($1::text[])`, [IDS]);
   await q(`DELETE FROM workouts WHERE user_id = ANY($1::text[])`, [IDS]);
   await q(`DELETE FROM notification_settings WHERE user_id = ANY($1::text[])`, [IDS]);
   await q(`DELETE FROM plus_purchases WHERE user_id = ANY($1::text[])`, [IDS]);
@@ -65,6 +67,19 @@ async function befriend(a, b) {
     await q(`INSERT INTO friendships (user_id, friend_id, status) VALUES ($1, $2, 'accepted')`, [x, y]);
   }
 }
+async function post(userId, { onFeed = true, crew = [] } = {}) {
+  const [row] = await q(
+    `INSERT INTO posts (user_id, media_url, local_date, share_to_feed, share_to_story, is_auto)
+     VALUES ($1, $2, CURRENT_DATE, $3, $4, FALSE) RETURNING post_id`,
+    [userId, `/uploads/posts/${userId}-${++wseq}.jpg`, onFeed, !onFeed],
+  );
+  for (const uid of crew) {
+    await q(`INSERT INTO post_coauthors (post_id, user_id, status) VALUES ($1, $2, 'accepted')`, [row.post_id, uid]);
+  }
+  return row.post_id;
+}
+const feedIds = async (viewer, clubId, limit = 20, before = null) =>
+  (await clubs.getClubFeedPage(viewer, clubId, limit, before)).map((e) => e.id);
 const base = (name, extra = {}) => ({ name, style: "anytime", activity: "both", join_policy: "open", ...extra });
 const role = async (clubId, userId) =>
   (await q(`SELECT role, status FROM club_members WHERE club_id = $1 AND user_id = $2`, [clubId, userId]))[0] ?? null;
@@ -236,6 +251,59 @@ async function main() {
   check("...with their faces", stats.roll_call.faces.map((f) => f.user_id).sort(), [F1, F2, P1].sort());
   check("club miles count from the day each member joined", stats.miles, { week: 9.5, month: 9.5, since_joining: 9.5 });
   check("a blocked member's face is hidden", (await clubs.getClubStats(F1, open.club_id)).roll_call.faces.map((f) => f.user_id).sort(), [F1, P1].sort());
+
+  console.log("\n— feed");
+  // In `open`: P1 owner, F1 admin, P2 F2 F3 F4 F7 members. F2 has blocked F1. F7 is private.
+  const club = open.club_id;
+  const f2Post = await post(F2);
+  check("a non-friend can't open a post before it is shared", await visiblePostAuthor(P1, f2Post), null);
+  check("only the author can share a post", await code(() => clubs.sharePostToClub(P1, club, f2Post)), "post_not_found");
+  check("a non-member can't share into the club", await code(async () => clubs.sharePostToClub(F5, club, await post(F5))), "members_only");
+  check("a story-only post can't be shared", await code(async () => clubs.sharePostToClub(F2, club, await post(F2, { onFeed: false }))), "post_not_on_feed");
+  check("a private account can't share", await code(async () => clubs.sharePostToClub(F7, club, await post(F7))), "author_private");
+  check("a bad post id is refused", await code(() => clubs.sharePostToClub(F2, club, "nope")), "post_not_found");
+  check("the author shares it", await code(() => clubs.sharePostToClub(F2, club, f2Post)), "ok");
+  check("sharing twice changes nothing", [await code(() => clubs.sharePostToClub(F2, club, f2Post)), (await q(`SELECT COUNT(*)::int AS n FROM club_posts WHERE post_id = $1`, [f2Post]))[0].n], ["ok", 1]);
+  check("a member who isn't a friend sees it in the club", await feedIds(P1, club), [f2Post]);
+  const entry = (await clubs.getClubFeedPage(P1, club, 20, null))[0];
+  check("...as a normal feed card", [entry.kind, entry.user_id, entry.media_url.startsWith("/uploads/posts/"), typeof entry.cursor], ["post", F2, true, "string"]);
+  check("...and can open, hype and comment on it", [await visiblePostAuthor(P1, f2Post), (await getFeedEntryForPost(P1, f2Post))?.id], [F2, f2Post]);
+  check("it stays out of that member's friends feed", (await getUnifiedFeed(P1, 20, null)).some((e) => e.id === f2Post), false);
+  check("a non-member can't read the feed", await code(() => feedIds(F5, club)), "members_only");
+  check("...or open the post", await visiblePostAuthor(F5, f2Post), null);
+  check("a blocked member sees neither", [await feedIds(F1, club), await visiblePostAuthor(F1, f2Post)], [[], null]);
+  check("the author sees where it is shared", await clubs.listClubsForPost(F2, f2Post), { clubs: [{ club_id: club, removed: false }] });
+  check("nobody else does", await clubs.listClubsForPost(P1, f2Post), { clubs: [] });
+
+  const strangerCrew = await post(F3, { crew: [F5] });
+  check("a post with someone outside the club can't be shared", await code(() => clubs.sharePostToClub(F3, club, strangerCrew)), "crew_not_in_club");
+  check("...and leaves no row behind", (await q(`SELECT COUNT(*)::int AS n FROM club_posts WHERE post_id = $1`, [strangerCrew]))[0].n, 0);
+  const crewPost = await post(F3, { crew: [F4] });
+  await new Promise((r) => setTimeout(r, 15));
+  check("a post whose crew is all in the club can", await code(() => clubs.sharePostToClub(F3, club, crewPost)), "ok");
+  await new Promise((r) => setTimeout(r, 15));
+  const p1Post = await post(P1);
+  await clubs.sharePostToClub(P1, club, p1Post);
+  check("newest share first", await feedIds(P1, club), [p1Post, crewPost, f2Post]);
+  const page1 = await clubs.getClubFeedPage(P1, club, 2, null);
+  check("the cursor pages on", await feedIds(P1, club, 2, page1[1].cursor), [f2Post]);
+  await clubs.leaveClub(F4, club);
+  check("a crew member leaving takes the post out", [await feedIds(P1, club), await visiblePostAuthor(P1, crewPost)], [[p1Post, f2Post], null]);
+  await q(`UPDATE club_members SET status = 'active' WHERE club_id = $1 AND user_id = $2`, [club, F4]);
+  check("...and it is back when they return", (await feedIds(P1, club)).includes(crewPost), true);
+
+  check("a member can't remove someone else's post", await code(() => clubs.removePostFromClub(F3, club, p1Post)), "not_allowed");
+  check("an admin removes a member's post", [await code(() => clubs.removePostFromClub(F1, club, crewPost)), (await feedIds(P1, club)).includes(crewPost)], ["ok", false]);
+  check("...and it can't be shared back", await code(() => clubs.sharePostToClub(F3, club, crewPost)), "removed_by_club");
+  check("...nor cleared by its author", await code(() => clubs.removePostFromClub(F3, club, crewPost)), "removed_by_club");
+  check("the post itself is untouched", (await q(`SELECT deleted_at FROM posts WHERE post_id = $1`, [crewPost]))[0].deleted_at, null);
+  check("the author un-shares their own", [await code(() => clubs.removePostFromClub(P1, club, p1Post)), await feedIds(P1, club)], ["ok", [f2Post]]);
+  check("...and may share it again", [await code(() => clubs.sharePostToClub(P1, club, p1Post)), (await feedIds(F2, club))[0]], ["ok", p1Post]);
+  await clubs.updateClubMember(P1, club, F2, "remove");
+  check("a removed member's posts leave with them", [await feedIds(P1, club), await visiblePostAuthor(P1, f2Post)], [[p1Post], null]);
+  await q(`UPDATE club_members SET status = 'active' WHERE club_id = $1 AND user_id = $2`, [club, F2]);
+  await q(`UPDATE posts SET deleted_at = now() WHERE post_id = $1`, [p1Post]);
+  check("a deleted post leaves the club feed", await feedIds(F3, club), [f2Post]);
 
   console.log("\n— caps, reports, archive");
   await q(`UPDATE clubs SET member_cap = (SELECT COUNT(*) FROM club_members WHERE club_id = $1 AND status = 'active') WHERE club_id = $1`, [twin.club_id]);

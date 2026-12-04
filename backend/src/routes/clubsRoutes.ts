@@ -1,7 +1,7 @@
 import { Router } from "express";
 import multer from "multer";
 import * as c from "../controllers/clubsController.js";
-import { reportLimiter, uploadLimiter } from "../middleware/rateLimit.js";
+import { postCreateLimiter, reportLimiter, uploadLimiter } from "../middleware/rateLimit.js";
 
 // Run Clubs (docs/specs/run-clubs.md). Mounted at /clubs, after authenticateToken.
 const router = Router();
@@ -17,6 +17,8 @@ const upload = multer({
 router.get("/mine", c.mine);
 router.get("/browse", c.browse);
 router.get("/by-slug/:slug", c.bySlug);
+// Which clubs one of your own posts is shared into.
+router.get("/post/:postId", c.postClubs);
 router.post("/", c.create);
 
 router.get("/:clubId", c.get);
@@ -33,6 +35,10 @@ router.put("/:clubId/mute", c.mute);
 router.get("/:clubId/members", c.members);
 router.get("/:clubId/requests", c.requests);
 router.patch("/:clubId/members/:userId", c.updateMember);
+
+router.get("/:clubId/feed", c.feed);
+router.post("/:clubId/posts", postCreateLimiter, c.sharePost);
+router.delete("/:clubId/posts/:postId", c.removePost);
 
 router.get("/:clubId/leaderboard", c.leaderboard);
 router.get("/:clubId/stats", c.stats);

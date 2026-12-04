@@ -114,7 +114,7 @@ When the window closes, the run gets a recap: who came, total miles, total time,
 
 ### Club feed and photos
 
-The post composer gains a "Share to" choice: your feed, a club, or both. Club posts use the existing post card, hype, comments and report sheets. There is no chat in the first version (see Feedback).
+The post composer gains a "Share to" choice: your feed alone, or your feed and one or more of your clubs. A post can't go to a club without also being on your own feed. Club posts use the existing post card, hype, comments and report sheets, and club members can open, hype and comment on a shared post even when they aren't friends with its author. A post that has other people on it (a buddy walk) can be shared only when everyone on it is in the club. There is no chat in the first version (see Feedback).
 
 ### Stats
 
@@ -150,7 +150,8 @@ A partner club can have a small gear set earned by verified attendance, for exam
 | Official club | Created by a seed script, not through the app, with `rob` and `dave` as owners, looked up by username. Style `anytime`, join policy open, no member cap. It can still post open runs |
 | What counts as attendance | A workout passing `countedWorkoutSql` and `deviceMeasuredWorkoutSql`, the same bar competitions use |
 | Late syncs | A workout can attach up to 48 hours after the window closes |
-| Leaving | Attendance history stays with the member. Their posts stay in the club unless they delete them |
+| Leaving | Attendance history stays with the member. Their posts leave the club feed with them, and come back if they rejoin |
+| Removing a post | The author un-shares their own. An owner or admin can remove anyone's from the club; it can't be shared back. The post itself is never deleted |
 | Deleting a club | The owner archives it. Nothing is hard-deleted. Posts shared to both places stay in personal feeds |
 | Blocks | Hold everywhere. A blocked person's posts, comments and name in rosters are hidden from the blocker |
 | Meeting point | Visible to members only for community clubs. Public for partner clubs |
@@ -238,7 +239,9 @@ All changes are additive, through Drizzle migrations. No existing endpoint chang
 
 `club_reports`: same shape and reasons as `post_reports`.
 
-New nullable columns: `posts.club_id` now, `competitions.club_id` in phase 3.
+`club_posts`: `club_id`, `post_id`, primary key on both; `shared_by`, `shared_at`, `removed_at`, `removed_by`. A share, not a new kind of post, so `posts` is unchanged.
+
+New nullable column: `competitions.club_id` in phase 3.
 
 ### Matching
 
@@ -255,7 +258,8 @@ A workout's start is `device_end_date` minus `total_duration`. Its start point i
 | `POST /clubs/:id/join`, `POST /clubs/:id/leave`, `POST /clubs/:id/invite`, `PUT /clubs/:id/mute` | Membership. Invites go to friends only |
 | `GET /clubs/:id/members`, `GET /clubs/:id/requests`, `PATCH /clubs/:id/members/:userId` | Roster, requests, and one `action`: approve, decline, remove, ban, unban, make_admin, remove_admin, make_owner, remove_owner, step_down |
 | `POST /clubs/:id/avatar`, `DELETE /clubs/:id/avatar` | Club photo |
-| `GET /clubs/:id/feed`, `GET /clubs/:id/leaderboard`, `GET /clubs/:id/stats` | Club page |
+| `GET /clubs/:id/feed`, `GET /clubs/:id/leaderboard`, `GET /clubs/:id/stats` | Club page. The feed has the unified feed's shape (`items`, `next_before`) |
+| `POST /clubs/:id/posts`, `DELETE /clubs/:id/posts/:postId`, `GET /clubs/post/:postId` | Share one of your posts, take it out, and list where a post of yours is shared |
 | `POST /clubs/:id/report` | Moderation |
 | `GET /clubs/:id/runs`, `POST /clubs/:id/runs`, `POST /clubs/:id/series` | Phase 2 |
 | `GET /club-runs/:id`, `POST /club-runs/:id/rsvp` | Phase 2 |
@@ -264,8 +268,8 @@ A workout's start is `device_end_date` minus `total_duration`. Its start point i
 
 ### Things that must not break
 
-- **Old app versions:** `getFeed` and `getUnifiedFeed` must leave out posts that have a `club_id` and are not also shared to the feed. Otherwise shipped clients show club-only posts to all of a member's friends.
-- **Photos:** `verifyPostsMediaAccess` must allow club members to load a club post's media and refuse everyone else.
+- **Old app versions:** a club share never enters `getFeed` or `getUnifiedFeed`, so shipped clients see no change. Club members who aren't friends see the post only in the club feed.
+- **Photos:** post photos are served by signed url, so the club feed signs them like every other post response.
 - **Plus gate:** `requirePlus` lives inside `runPlansController.ts`. Move it to shared middleware and use it for `POST /clubs`.
 - **Push:** new types `club_run_reminder`, `club_run_suggestion`, `club_join_request`, `club_run_recap`, each with a preference column. New club posts do not push by default.
 - **Leaderboards:** the leaderboard query is friends-scoped. Add a member-scoped variant instead of changing the existing one.
@@ -315,11 +319,13 @@ Phase 1 backend, on `claude/run-clubs-backend` (migration 0117, `clubService.ts`
 | Reports, blocks, account deletion | Built |
 | MAD Run Club seed | Built. The photo is left empty: the app draws its own logo for the official club |
 | Club photo upload | Built |
-| Club feed and photos (`posts.club_id`) | Not built. It touches every post read (feed, grid, stories, direct access), so it is its own change |
+| Club feed: share, un-share, staff removal, open, hype and comment | Built (migration 0118). Posts are shared into a club, so no post read other than direct access changed |
+| Club-only posts (not on the author's own feed) | Not built, on purpose |
+| Push when someone posts in your club | Not built |
 | Pushes (join request, invite) | Not built |
 | Public club page for the website | Not built (phase 4) |
 
-Two things differ from the plan above. `requirePlus` was left where it is: `createClub` checks Plus itself, so every door is gated without moving run-plans code. And club miles count from the day each member joined, not their whole history.
+Three things differ from the plan above. A post is shared into a club in addition to the author's feed; it can't be club-only. `requirePlus` was left where it is: `createClub` checks Plus itself, so every door is gated without moving run-plans code. And club miles count from the day each member joined, not their whole history.
 
 ## Feedback and risks
 
