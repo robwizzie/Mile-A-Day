@@ -162,6 +162,14 @@ struct WorkoutRecapView: View {
 
                     statsGrid
 
+                    // Once ever, after a save that used the 155 lb fallback.
+                    CalorieWeightNote()
+
+                    // Run Plans v2: the plan grade for a plan run; nothing otherwise.
+                    if let workoutId {
+                        PlanRunRecapCard(workoutId: workoutId)
+                    }
+
                     if let workoutId {
                         RecapShoePicker(
                             workoutId: workoutId,
@@ -777,5 +785,30 @@ private struct RecapStatCell: View {
                         .stroke(Color.white.opacity(0.2), lineWidth: 1)
                 )
         )
+    }
+}
+
+/// "Calories assume 155 lb": shown once, the first time a saved workout's
+/// calories used `WorkoutEnergyEstimate.fallbackBodyMassKilograms`. Renders
+/// nothing otherwise.
+private struct CalorieWeightNote: View {
+    @State private var visible = WorkoutEnergyEstimate.shouldShowFallbackMassNote
+
+    var body: some View {
+        if visible {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "scalemass")
+                    .madFont(size: 13, weight: .semibold, maxScale: 1.15)
+                    .foregroundColor(.white.opacity(0.6))
+                    .accessibilityHidden(true)
+                Text(String(localized: "Calories in Health assume 155 lb. Add your weight in the Health app and allow Mile A Day to read it for a closer number."))
+                    .madFont(size: 12, weight: .medium, design: .rounded)
+                    .foregroundColor(.white.opacity(0.6))
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .onAppear { WorkoutEnergyEstimate.markFallbackMassNoteShown() }
+        }
     }
 }

@@ -1,5 +1,6 @@
 import AVFoundation
 import AudioToolbox
+import Combine
 import Foundation
 
 /// The voice in your ear during a workout.
@@ -125,6 +126,12 @@ final class GhostCoach: NSObject, ObservableObject, AVSpeechSynthesizerDelegate 
     }
 
     private var ghostName = "your ghost"
+    /// A Run Plans session is live (`PlanRunCoachV2`): it owns the pace talk,
+    /// so the distance/pace metronome stands down. `planKeepsSplits` (easy
+    /// and long days) keeps the mile splits and milestones; a structured
+    /// session drops them so they can't land on top of a countdown.
+    private var planModeActive = false
+    private var planKeepsSplits = true
     /// The GHOST is live — lead changes, chase lines, the verdict.
     private var isRacing = false
     /// The WORKOUT is live — splits, intervals, pace state. Outlives the race.
@@ -202,7 +209,9 @@ final class GhostCoach: NSObject, ObservableObject, AVSpeechSynthesizerDelegate 
         targetDistance: Double = 1.0
     ) {
         refreshCallState()
-        guard Self.isEnabled else { return }
+        // Started muted or not, the coach runs: muting only stops the VOICE
+        // (`say`), so it can be turned back on mid-workout and pick up where
+        // the workout is, with every line on screen meanwhile.
         self.ghostName = ghostName
         self.targetDistance = max(targetDistance, 0.1)
         isActive = true
@@ -326,7 +335,9 @@ final class GhostCoach: NSObject, ObservableObject, AVSpeechSynthesizerDelegate 
     /// Ordered by what a runner most wants to hear, and every branch that
     /// speaks RETURNS: two lines in one breath is how a coach gets muted.
     func update(_ sample: Sample) {
-        guard Self.isEnabled, isActive else { return }
+        // Not gated on the mute: the markers must keep moving while it's
+        // off, or unmuting would announce a split from a mile ago.
+        guard isActive else { return }
 
         // The target is LATCHED at `start()` and never re-read from the tick.
         // The tracker is a fullScreenCover whose @State dies every time the
@@ -414,6 +425,10 @@ final class GhostCoach: NSObject, ObservableObject, AVSpeechSynthesizerDelegate 
         // A completed mile is the headline of any run, so it is the one line
         // allowed past the floor: it carries two numbers you can't reconstruct
         // later (that mile's split, and the average it moved).
+        // A structured plan session (intervals, tempo): the plan coach owns
+        // every line. Seeded above, so nothing fires late if it ends.
+        if planModeActive, !planKeepsSplits { return }
+
         if let mileLine = mileSplitLine(sample) {
             // HELD rather than forced. Winning a one-mile race speaks the
             // verdict on the very tick that crosses the mile, so forcing put
@@ -426,7 +441,10 @@ final class GhostCoach: NSObject, ObservableObject, AVSpeechSynthesizerDelegate 
 
         // Fractions of the TARGET, not of a mile — over a 5K the useful
         // halfway is 1.55 miles, and it's the one a there-and-back turns on.
-        if let milestoneLine = milestoneLine(sample) {
+        // Not on a plan run: "Half way" / "Last stretch" measure the DAY's
+        // goal, which means nothing in the middle of the plan's session (the
+        // plan card shows the session's own progress).
+        if !planModeActive, let milestoneLine = milestoneLine(sample) {
             hold(milestoneLine, urgency: .high)
             return
         }
@@ -445,7 +463,7 @@ final class GhostCoach: NSObject, ObservableObject, AVSpeechSynthesizerDelegate 
         // normal floor would have silently eaten every other one. Not held:
         // "you're at 1.25 miles" stops being true almost immediately, and the
         // next one is never far away.
-        if let intervalLine = intervalLine(sample) {
+        if !planModeActive, let intervalLine = intervalLine(sample) {
             say(intervalLine, urgency: .high)
             return
         }
@@ -612,16 +630,40 @@ final class GhostCoach: NSObject, ObservableObject, AVSpeechSynthesizerDelegate 
     /// for as long as the workout runs, which is what makes a goal pace set
     /// over one mile still useful on mile four.
     func finish(won: Bool, marginSeconds: TimeInterval) {
-        guard Self.isEnabled, isRacing else { return }
+        guard isRacing else { return }
         isRacing = false
         wasAhead = nil
         guard won else { return }
         say("You beat \(ghostName) by \(seconds(marginSeconds)). Nice.", force: true)
     }
 
+    // MARK: - Run plan mode
+
+    /// `PlanRunCoachV2` turns this on for a plan run and off at its end.
+    func setPlanMode(_ on: Bool, keepsSplits: Bool) {
+        planModeActive = on
+        planKeepsSplits = keepsSplits
+    }
+
+    /// A plan line, through the same voice, call-buzz, floor and on-screen
+    /// echo as every other line. `force` is for segment changes and
+    /// countdowns, which have to land on time; corrections respect the floor.
+    /// `interrupt` cuts off whatever is mid-sentence ("3, 2, 1, go" can't
+    /// queue behind a split). Returns false when the floor or the mute switch
+    /// held it back.
+    @discardableResult
+    func sayPlanLine(_ line: String, force: Bool, interrupt: Bool = false) -> Bool {
+        if interrupt, Self.isEnabled, synthesizer.isSpeaking {
+            synthesizer.stopSpeaking(at: .immediate)
+        }
+        return say(line, urgency: .high, force: force)
+    }
+
     func stop() {
         isRacing = false
         isActive = false
+        planModeActive = false
+        planKeepsSplits = true
         firedMilestones = []
         wasAhead = nil
         hasSeededProgress = false
@@ -723,7 +765,6 @@ final class GhostCoach: NSObject, ObservableObject, AVSpeechSynthesizerDelegate 
 
     @discardableResult
     private func say(_ line: String, urgency: Urgency = .normal, force: Bool = false) -> Bool {
-        guard Self.isEnabled else { return false }
         if !force, Date().timeIntervalSince(lastSpokeAt) < urgency.floor {
             return false
         }

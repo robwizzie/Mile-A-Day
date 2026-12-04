@@ -19,6 +19,9 @@ struct WorkoutView: View {
     /// A buddy walk this workout records (started from its card): progress
     /// goes to the crew every 5s and the finish closes it (WatchBuddyClient).
     var buddySessionId: String? = nil
+    /// Run Plans v2: today's session from the iPhone, when the runner picked
+    /// "Today's plan". nil = an ordinary run or walk.
+    var plan: PlanRunDay? = nil
     @Environment(\.dismiss) var dismiss
     private let buddyTick = Timer.publish(every: 5, on: .main, in: .common).autoconnect()
 
@@ -199,6 +202,7 @@ struct WorkoutView: View {
                 timer.invalidate()
                 WKInterfaceDevice.current().play(.success)
                 withAnimation { showCountdown = false }
+                if let plan { workoutManager.armPlan(plan) }
                 workoutManager.startWorkout(activityType: activityType, locationType: locationType)
             }
         }
@@ -208,7 +212,7 @@ struct WorkoutView: View {
 
     private var trackingPager: some View {
         TabView(selection: $pageSelection) {
-            nowPlayingPage
+            firstPage
                 .tag(0)
             statsPage
                 .tag(1)
@@ -219,6 +223,17 @@ struct WorkoutView: View {
         .confirmationDialog("End workout?", isPresented: $showEndConfirmation) {
             Button("End Workout", role: .destructive) { endWorkout() }
             Button("Cancel", role: .cancel) { }
+        }
+    }
+
+    // MARK: - Page 1: Plan (plan runs) or Now Playing
+
+    @ViewBuilder
+    private var firstPage: some View {
+        if let status = workoutManager.planStatus {
+            WatchPlanPage(workoutManager: workoutManager, status: status, time: formattedTime)
+        } else {
+            nowPlayingPage
         }
     }
 
@@ -527,6 +542,404 @@ struct WorkoutView: View {
             await WatchBuddyClient.shared.finish(
                 sessionId: buddySessionId, miles: miles, seconds: seconds)
         }
+    }
+}
+
+// MARK: - Plan page
+
+/// The plan run's first page (mockup screen 8 on the wrist): segment,
+/// countdown, progress, pace vs target, heart rate vs the segment's ceiling,
+/// and the coach's few words. Shared by a Watch-recorded plan run
+/// (`WorkoutView`) and a run the iPhone records (`PhoneRunView`), where
+/// the status, pace and cues come from the phone.
+struct WatchPlanPage: View {
+    @ObservedObject var workoutManager: WatchWorkoutManager
+    let status: PlanRunStatus
+    /// The run's clock, formatted.
+    let time: String
+    /// How a distance block's "left" reads: "m", "mi" or "time"; "" = auto
+    /// (meters under a mile, else miles). A tap on the number changes it.
+    @AppStorage("planRunLeftUnitV1") private var leftUnit = ""
+
+    /// Block + clock, what's left, progress, then TARGET beside YOU for pace
+    /// (belt speed on the phone's treadmill) and heart rate; the coach's few
+    /// words for 8 s after a cue. In the last 10 s of a block the next block
+    /// takes the page (the wrist taps at every change; the phone speaks).
+    var body: some View {
+        let tint = Self.planTint(status)
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 4) {
+                Text(Self.planLabel(status))
+                    .foregroundColor(tint)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                Spacer(minLength: 2)
+                Text(time)
+                    .foregroundColor(WatchTheme.textSecondary)
+                    .monospacedDigit()
+            }
+            .font(.system(size: 11, weight: .heavy, design: .rounded))
+
+            if let soon = upNext {
+                upNextPanel(soon.next, seconds: soon.seconds)
+            } else {
+                Text(planBig)
+                    .font(.system(size: 36, weight: .heavy, design: .rounded))
+                    .foregroundColor(WatchTheme.textPrimary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .onTapGesture { cycleLeftUnit() }
+                    .accessibilityAddTraits(canChangeLeftUnit ? .isButton : [])
+                    .accessibilityHint(canChangeLeftUnit ? Text("Shows meters, miles or time left") : Text(verbatim: ""))
+
+                Capsule()
+                    .fill(Color.white.opacity(0.15))
+                    .frame(height: 4)
+                    .overlay(alignment: .leading) {
+                        GeometryReader { geo in
+                            Capsule()
+                                .fill(tint)
+                                .frame(width: geo.size.width * CGFloat(min(max(status.progress, 0), 1)))
+                        }
+                    }
+                    .clipShape(Capsule())
+
+                if !status.finished {
+                    targetRow(effortRow)
+                    if let heart = heartRow { targetRow(heart) }
+                }
+
+                if let cue = recentCue {
+                    Text(cue)
+                        .font(.system(size: 11, weight: .bold, design: .rounded))
+                        .foregroundColor(WatchTheme.textPrimary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .frame(maxWidth: .infinity)
+                }
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(.horizontal, 8)
+    }
+
+    // MARK: Target | you
+
+    /// One measure: the target beside what you're doing, the same size, so
+    /// the number to hold reads as easily as your own mid-stride.
+    private struct TargetRow {
+        let title: String
+        let target: String
+        let you: String
+        /// nil = no call (white on grey).
+        let call: Color?
+    }
+
+    private func targetRow(_ row: TargetRow) -> some View {
+        HStack(spacing: 4) {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(row.title)
+                    .font(.system(size: 9, weight: .heavy, design: .rounded))
+                    .foregroundColor(WatchTheme.textTertiary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                Text(row.target)
+                    .font(.system(size: 24, weight: .heavy, design: .rounded))
+                    .foregroundColor(WatchTheme.textPrimary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 0) {
+                Text("YOU")
+                    .font(.system(size: 9, weight: .heavy, design: .rounded))
+                    .foregroundColor(row.call == nil ? WatchTheme.textTertiary : .black.opacity(0.6))
+                Text(row.you)
+                    .font(.system(size: 24, weight: .heavy, design: .rounded))
+                    .foregroundColor(row.call == nil ? WatchTheme.textPrimary : .black)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(row.call ?? WatchTheme.surfaceHigh))
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(row.title) \(row.target), you \(row.you)")
+    }
+
+    /// Belt speed on the phone's treadmill, else pace.
+    private var effortRow: TargetRow {
+        let segment = status.segment
+        let adjusted = workoutManager.planAdjustedPace.flatMap { $0 > 0 ? $0 : nil }
+        // The coach called a walk break: the target is walking.
+        if workoutManager.planWalkResumeUnder != nil {
+            let you = workoutManager.planOnTreadmill
+                ? (workoutManager.planBeltMph.map { String(format: "%.1f", $0) } ?? "--")
+                : (workoutManager.planPace.map(Self.clock) ?? "--:--")
+            return TargetRow(title: "COACH SAYS", target: "Walk", you: you, call: nil)
+        }
+        if workoutManager.planOnTreadmill {
+            let target = adjusted.map { (3600 / $0 * 10).rounded() / 10 } ?? Self.speed(of: segment)
+            let you = workoutManager.planBeltMph.map { String(format: "%.1f", $0) } ?? "--"
+            guard let target else { return TargetRow(title: "BELT MPH", target: "Easy", you: you, call: nil) }
+            var call: Color?
+            if let belt = workoutManager.planBeltMph {
+                let diff = belt - target
+                call = abs(diff) < 0.15 ? WatchTheme.success : (diff < 0 ? WatchTheme.madRedBright : WatchTheme.warning)
+            }
+            return TargetRow(title: "BELT MPH", target: String(format: "%.1f", target), you: you, call: call)
+        }
+        let you = workoutManager.planPace.map(Self.clock) ?? "--:--"
+        guard let target = adjusted ?? segment.quotedPace else {
+            return TargetRow(title: "PACE", target: "Easy", you: you, call: nil)
+        }
+        var call: Color?
+        if let pace = workoutManager.planPace,
+           let band = segment.effectiveBand(adjusted: adjusted) {
+            if pace < band.lowerBound {
+                call = WatchTheme.warning
+            } else if pace > band.upperBound {
+                // Scored on heart rate: easing off to stay in the zone is right.
+                call = segment.scoreBy == "hr" ? nil : WatchTheme.madRedBright
+            } else {
+                call = WatchTheme.success
+            }
+        }
+        return TargetRow(title: adjusted == nil ? "PACE TARGET" : "PACE · FOR HR", target: Self.clock(target), you: you, call: call)
+    }
+
+    private var heartRow: TargetRow? {
+        let reading = workoutManager.planHeartRate ?? (workoutManager.currentHeartRate > 0 ? workoutManager.currentHeartRate : nil)
+        guard let bpm = reading else { return nil }
+        let segment = status.segment
+        let you = "\(Int(bpm.rounded()))"
+        let floor = segment.hrLow
+        if let resume = workoutManager.planWalkResumeUnder {
+            return TargetRow(title: "RUN AGAIN UNDER", target: "\(resume)", you: you,
+                             call: bpm <= Double(resume) ? WatchTheme.success : nil)
+        }
+        guard let ceiling = segment.hrHigh else { return TargetRow(title: "HR", target: "Any", you: you, call: nil) }
+        let call: Color
+        if bpm > ceiling + 2 {
+            call = WatchTheme.madRedBright
+        } else if bpm >= ceiling - 5 || (floor.map { bpm < $0 - 3 } ?? false) {
+            call = WatchTheme.warning
+        } else {
+            call = WatchTheme.success
+        }
+        if let floor, ceiling > floor {
+            return TargetRow(title: "HR ZONE", target: "\(Int(floor))–\(Int(ceiling))", you: you, call: call)
+        }
+        return TargetRow(title: "HR UNDER", target: "\(Int(ceiling))", you: you, call: call)
+    }
+
+    // MARK: Up next (last 10 s)
+
+    /// Seconds until this block ends; distance blocks timed at the current pace.
+    private var secondsToChange: Double? {
+        if let seconds = status.remainingSeconds { return seconds }
+        if let miles = status.remainingMiles, let pace = workoutManager.planPace ?? status.segment.quotedPace {
+            return miles * pace
+        }
+        return nil
+    }
+
+    /// The next block in the last 10 s of this one: the coach's own
+    /// countdown (never jumps or climbs), else, from a phone build that
+    /// doesn't send one, the time left.
+    private var upNext: (next: PlanRunSegment, seconds: Int)? {
+        guard !status.finished, let next = status.next else { return nil }
+        if let left = workoutManager.planCountdown {
+            return (next, max(0, min(10, Int(left.rounded(.up)))))
+        }
+        guard let left = secondsToChange, workoutManager.planCountingDown || left <= 10 else { return nil }
+        return (next, max(0, min(10, Int(left.rounded(.up)))))
+    }
+
+    private func upNextPanel(_ next: PlanRunSegment, seconds: Int) -> some View {
+        let tint = Self.segmentTint(next)
+        let goal = nextGoal(next)
+        let length = Self.length(of: next)
+        return VStack(alignment: .leading, spacing: 1) {
+            HStack {
+                Text("NEXT IN")
+                    .font(.system(size: 12, weight: .heavy, design: .rounded))
+                    .foregroundColor(tint)
+                Spacer(minLength: 4)
+                Text(seconds > 0 ? "\(seconds)" : "GO")
+                    .font(.system(size: seconds > 0 ? 20 : 13, weight: .heavy, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundColor(.black)
+                    .frame(width: 32, height: 32)
+                    .background(Circle().fill(seconds <= 3 ? WatchTheme.warning : tint))
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text(nextName(next))
+                    .font(.system(size: 24, weight: .heavy, design: .rounded))
+                    .foregroundColor(WatchTheme.textPrimary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
+                if !length.isEmpty {
+                    Text(length)
+                        .font(.system(size: 13, weight: .heavy, design: .rounded))
+                        .foregroundColor(WatchTheme.textSecondary)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+            }
+            Text(goal.label)
+                .font(.system(size: 9, weight: .heavy, design: .rounded))
+                .foregroundColor(WatchTheme.textTertiary)
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                Text(goal.value)
+                    .font(.system(size: 38, weight: .heavy, design: .rounded))
+                    .foregroundColor(WatchTheme.textPrimary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
+                if !goal.unit.isEmpty {
+                    Text(goal.unit)
+                        .font(.system(size: 12, weight: .heavy, design: .rounded))
+                        .foregroundColor(WatchTheme.textSecondary)
+                        .fixedSize()
+                }
+            }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(tint.opacity(0.18)))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(tint, lineWidth: 2))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Next in \(seconds) seconds: \(nextName(next)) \(length), \(goal.label.lowercased()) \(goal.value) \(goal.unit)")
+    }
+
+    /// "Interval 3", "Jog", "Cool down".
+    private func nextName(_ next: PlanRunSegment) -> String {
+        switch next.kind {
+        case "work": return status.workCount > 1 ? "Interval \(status.upcomingWorkNumber)" : "Main set"
+        case "recover": return "Jog"
+        case "warmup": return "Warm up"
+        case "cooldown": return "Cool down"
+        case "walk": return "Walk"
+        default: return next.quotedPace == nil ? "Easy" : "Steady"
+        }
+    }
+
+    /// What the next block asks you to hold: belt speed on the phone's
+    /// treadmill, else pace, else its heart-rate ceiling, else the effort.
+    private func nextGoal(_ next: PlanRunSegment) -> (label: String, value: String, unit: String) {
+        if workoutManager.planOnTreadmill, let mph = Self.speed(of: next) {
+            return ("BELT TO", String(format: "%.1f", mph), "mph")
+        }
+        if let pace = next.quotedPace { return ("PACE", Self.clock(pace), "/mi") }
+        if let high = next.hrHigh { return ("HR UNDER", "\(Int(high))", "bpm") }
+        return ("EFFORT", next.isWalk ? "Walk" : "Easy", "")
+    }
+
+    /// The coach's cue, for 8 seconds after it fired.
+    private var recentCue: String? {
+        guard let cue = workoutManager.planCue, Date().timeIntervalSince(workoutManager.planCueAt) < 8 else { return nil }
+        return cue
+    }
+
+    /// The treadmill speed for a block, mph: the server's cue, else from the pace.
+    private static func speed(of segment: PlanRunSegment) -> Double? {
+        if let mph = segment.speedMph, mph > 0 { return mph }
+        guard let pace = segment.quotedPace, pace > 0 else { return nil }
+        return (3600 / pace * 10).rounded() / 10
+    }
+
+    /// "400m", "1.00mi", "4:00".
+    private static func length(of segment: PlanRunSegment) -> String {
+        if segment.isDistanceBased, let miles = segment.distanceMiles {
+            if miles < 0.95 { return "\(Int((miles * 1609.344 / 50).rounded() * 50))m" }
+            return String(format: "%.2fmi", miles)
+        }
+        if segment.isDurationBased, let seconds = segment.durationSeconds { return clock(seconds) }
+        return ""
+    }
+
+    private static func segmentTint(_ segment: PlanRunSegment) -> Color {
+        if segment.isWork { return WatchTheme.madRedBright }
+        if segment.isRecover || segment.isWalk { return WatchTheme.success }
+        return WatchTheme.warning
+    }
+
+    // MARK: Plan text (miles, like the rest of the Watch)
+
+    private static func planTint(_ status: PlanRunStatus) -> Color {
+        if status.finished { return WatchTheme.success }
+        if status.segment.isWork { return WatchTheme.madRedBright }
+        if status.segment.isRecover || status.segment.isWalk { return WatchTheme.success }
+        return WatchTheme.warning
+    }
+
+    /// "INTERVAL 3/6", "JOG 3/6", "WARM UP".
+    private static func planLabel(_ status: PlanRunStatus) -> String {
+        if status.finished { return "PLAN DONE" }
+        let segment = status.segment
+        let multi = status.workCount > 1
+        if segment.isWork {
+            if multi, let n = status.workNumber { return "INTERVAL \(n)/\(status.workCount)" }
+            return "MAIN SET"
+        }
+        if segment.isRecover {
+            if multi, let n = status.workNumber { return "JOG \(n)/\(status.workCount)" }
+            return "JOG"
+        }
+        if segment.isWarmup { return "WARM UP" }
+        if segment.isCooldown { return "COOL DOWN" }
+        if segment.isWalk { return "WALK" }
+        return segment.quotedPace == nil ? "EASY" : "STEADY"
+    }
+
+    /// Always counting down: time left, or distance left in meters, miles or
+    /// time at the current pace (`leftUnit`). Only an open-ended block counts up.
+    private var planBig: String {
+        if status.finished { return "Done" }
+        if let seconds = status.remainingSeconds { return Self.clock(seconds) }
+        if let miles = status.remainingMiles {
+            let left = max(0, miles)
+            switch shownLeftUnit {
+            case "m": return "\(Int((left * 1609.344 / 10).rounded()) * 10)m"
+            case "time":
+                guard let pace = workoutManager.planPace ?? status.segment.quotedPace, pace > 0 else { return "--:--" }
+                return Self.clock(left * pace)
+            default: return String(format: "%.2fmi", left)
+            }
+        }
+        return Self.clock(status.segmentSeconds)
+    }
+
+    private var canChangeLeftUnit: Bool {
+        !status.finished && status.remainingSeconds == nil && status.remainingMiles != nil
+    }
+
+    private var shownLeftUnit: String {
+        if ["m", "mi", "time"].contains(leftUnit) { return leftUnit }
+        return (status.segment.distanceMiles ?? 0) < 0.95 ? "m" : "mi"
+    }
+
+    /// meters → miles → time → meters.
+    private func cycleLeftUnit() {
+        guard canChangeLeftUnit else { return }
+        WKInterfaceDevice.current().play(.click)
+        switch shownLeftUnit {
+        case "m": leftUnit = "mi"
+        case "mi": leftUnit = "time"
+        default: leftUnit = "m"
+        }
+    }
+
+    private static func clock(_ seconds: Double) -> String {
+        PlanRunFormat.clock(seconds)
     }
 }
 

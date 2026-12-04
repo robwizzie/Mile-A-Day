@@ -1,6 +1,10 @@
 import CoreLocation
+import Combine
+import CoreMotion
 import Foundation
 import HealthKit
+import WatchConnectivity
+import WatchKit
 
 final class WatchWorkoutManager: NSObject, ObservableObject {
     // Published UI state
@@ -32,6 +36,68 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
     /// instead of sitting on a screen whose numbers have stopped moving.
     @Published var endedWithoutRequest: Bool = false
 
+    /// Run Plans v2 (Mile A Day+): where the run is in today's plan. nil = not
+    /// a plan run. Walked on this manager's 1 Hz tick (not a view's), so the
+    /// change haptics still land with the wrist down. The Watch is the HR
+    /// source: `currentHeartRate` feeds the coach's HR cues.
+    @Published var planStatus: PlanRunStatus?
+    /// Smoothed pace (20 s), seconds per mile (plan runs only).
+    @Published var planPace: Double?
+    /// The coach's moved target after a heart-rate call (s/mi), nil = the plan's.
+    @Published var planAdjustedPace: Double?
+    /// 15 s average heart rate (plan runs only).
+    @Published var planHeartRate: Double?
+    /// The coach's last cue, shown for a few seconds (`planCueAt`).
+    @Published var planCue: String?
+    @Published var planCueAt: Date = .distantPast
+    /// The lead ("in 10 seconds") was given; the change hasn't happened yet.
+    @Published var planCountingDown: Bool = false
+    /// Seconds left on the up-next countdown (the engine's, or the phone's).
+    @Published var planCountdown: Double?
+    /// A walk break the coach called: run again under this bpm.
+    @Published var planWalkResumeUnder: Int?
+    /// The phone's run is on a paired treadmill: targets read as belt speed.
+    @Published var planOnTreadmill = false
+    /// The belt's speed (mph) the phone reads; nil off a treadmill.
+    @Published var planBeltMph: Double?
+    private var planEngine: PlanRunCoachEngine?
+
+    /// A run the iPhone records (`startCompanion`, from
+    /// `WatchAppDelegate.handle(_:)`): this session is the heart-rate source
+    /// and the wrist's copy of the phone's plan screen. It mirrors to the
+    /// phone, takes distance, clock and plan from it (`WorkoutMirrorMessage`)
+    /// and DISCARDS its workout at the end: the phone saves the run.
+    private(set) var isCompanion = false
+    /// The companion run is over (either side ended it, or the phone went
+    /// quiet): the phone-run screen closes.
+    @Published var companionFinished = false
+    private var lastPhoneMessageAt = Date()
+    /// When the latest heart-rate reading was MEASURED (its sample's end
+    /// date, from the builder's statistics), and the one last sent.
+    private var latestHRDate: Date?
+    private var lastHRSentDate: Date?
+    /// Don't send `.ended` to the phone: it ended the run itself, or this
+    /// session is standing down while the phone's run goes on.
+    private var phoneEnded = false
+    private var sessionEndCalled = false
+    /// No word from the phone for this long: stop recording heart rate
+    /// nobody is reading (the phone app died, or the run ended unseen).
+    private let phoneSilenceLimit: TimeInterval = 15 * 60
+
+    /// Indoor companion runs: the Watch's own step distance, sent to the
+    /// phone (`WorkoutMirrorMessage.motion`), which blends it with its own
+    /// pedometer (`IndoorMotionFusion`). Read with `queryPedometerData`,
+    /// never written to Health: the builder's distance collection stays off,
+    /// so the phone's workout is the only copy.
+    private let motionPedometer = CMPedometer()
+    private var motionStart: Date?
+    private var lastMotionQueryAt = Date.distantPast
+    private var lastEnergySentAt = Date.distantPast
+    private let motionInterval: TimeInterval = 5
+
+    /// The manager whose session is live on this Watch (one at a time).
+    private(set) static weak var live: WatchWorkoutManager?
+
     // HealthKit. The store must outlive every operation started on it — a
     // released store answers nothing, silently.
     private let healthStore = HKHealthStore()
@@ -57,7 +123,163 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
     private let forceFinalizeAfter: TimeInterval = 8
     private let endDeadlineAfter: TimeInterval = 20
 
+    // MARK: - Run plan
+
+    /// Coach this run through `day`'s segments. Call before `startWorkout`.
+    func armPlan(_ day: PlanRunDay) {
+        guard !day.segments.isEmpty else { return }
+        let engine = PlanRunCoachEngine(day: day, fewerCues: false)
+        planEngine = engine
+        planPace = nil
+        planAdjustedPace = nil
+        planHeartRate = nil
+        planCue = nil
+        planCountingDown = false
+        planCountdown = nil
+        planWalkResumeUnder = nil
+        planOnTreadmill = false
+        planBeltMph = nil
+        planStatus = engine.tracker.status(miles: 0, clock: 0)
+    }
+
+    @available(watchOS 9.0, *)
+    private static var runningMetricTypes: Set<HKQuantityType> {
+        [HKQuantityType(.runningSpeed), HKQuantityType(.runningPower), HKQuantityType(.runningStrideLength),
+         HKQuantityType(.runningGroundContactTime), HKQuantityType(.runningVerticalOscillation)]
+    }
+
+    /// A plan run the Watch recorded itself (no iPhone running it): close
+    /// the coach and send its grade to the iPhone (`PlanRunWatchGrade`),
+    /// which uploads it once this workout syncs. Companion runs never get
+    /// here (the phone grades those).
+    private func sendPlanGrade(for workout: HKWorkout) {
+        guard !isCompanion, var engine = planEngine else { return }
+        engine.close(clock: elapsedTime, miles: distance)
+        planEngine = engine
+        let rows = engine.recorder.rows
+        let derived = PlanRunDerivedBuilder.compute(
+            series: rows, segments: engine.tracker.segments, stats: engine.stats, zones: nil,
+            cues: engine.cueLog, source: "watch_motion", indoor: nil, avgHRSettled: engine.averageHeartRateSettled)
+        let grade = PlanRunWatchGrade(
+            date: engine.day.date, workoutUUID: workout.uuid.uuidString, actualMiles: distance,
+            segments: engine.stats, repPaces: engine.repPaces, avgHR: engine.averageHeartRate,
+            series: rows.isEmpty ? nil : PlanRunSeries(rows: rows), derived: derived,
+            prescriptionVersion: engine.day.version, endedAt: Date())
+        guard let data = try? JSONEncoder().encode(grade), WCSession.isSupported() else { return }
+        WCSession.default.transferUserInfo([PlanRunWatchGrade.userInfoKey: data])
+    }
+
+    /// Main-thread only; from the timer tick. Clock = the builder's elapsed
+    /// time (manual pauses excluded), never a moving clock.
+    private func tickPlan() {
+        guard var engine = planEngine else { return }
+        // A reading older than 20 s is no reading: a sensor that stopped
+        // (loose band, cold skin) must not keep steering the coach.
+        let age = latestHRDate.map { Date().timeIntervalSince($0) }
+        let fresh = currentHeartRate > 0 && (age ?? .infinity) < 20
+        let bpm = fresh ? currentHeartRate : nil
+        let extras = PlanRunTickExtras(hrAgeSeconds: age, speedSource: "watch")
+        let events = engine.tick(clock: elapsedTime, miles: distance, beltPace: nil, heartRate: bpm, extras: extras)
+        planEngine = engine
+        if planStatus != engine.status { planStatus = engine.status }
+        if planPace != engine.pace { planPace = engine.pace }
+        if planAdjustedPace != engine.adjustedPace { planAdjustedPace = engine.adjustedPace }
+        if planCountdown != engine.countdownLeft { planCountdown = engine.countdownLeft }
+        if planWalkResumeUnder != engine.walkResumeUnder { planWalkResumeUnder = engine.walkResumeUnder }
+        if planHeartRate != engine.heartRate { planHeartRate = engine.heartRate }
+        guard let status = engine.status else { return }
+        for event in events { cue(event, status: status) }
+    }
+
+    /// A tap at every change (and a lighter one for corrections), plus a few
+    /// words on the plan page.
+    private func cue(_ event: PlanRunEvent, status: PlanRunStatus) {
+        let device = WKInterfaceDevice.current()
+        let segment = status.segment
+        switch event {
+        case .began:
+            planCountingDown = false
+            show(Self.intro(segment, status: status))
+        case .lead(let next):
+            planCountingDown = true
+            device.play(.click)
+            show(next.isWork ? "Speed up in 10s" + (next.quotedPace.map { " · \(PlanRunFormat.clock($0))" } ?? "")
+                             : "Ease off in 10s")
+        case .go(let next):
+            device.play(next.isWork ? .start : .stop)
+            show(next.isWork ? "3, 2, 1, go" : "Ease off now")
+        case .advanced(let countedDown):
+            planCountingDown = false
+            if !countedDown { device.play(segment.isWork ? .start : .directionDown) }
+            show(Self.intro(segment, status: status))
+        case .finished:
+            planCountingDown = false
+            device.play(.success)
+            show("Plan done. Nice work")
+        case .pace(let call):
+            switch call {
+            case .onTarget: show("Right on pace")
+            case .fast:
+                device.play(.directionDown)
+                show("Ease off a touch")
+            case .slow:
+                device.play(.directionUp)
+                show("Pick it up a little")
+            }
+        case .heartRate(let call):
+            switch call {
+            case .high(_, let ceiling):
+                device.play(.directionDown)
+                show("HR high · keep under \(ceiling)")
+            case .rising(_, let ceiling):
+                device.play(.directionDown)
+                show("HR rising · ease off, under \(ceiling)")
+            case .low:
+                device.play(.directionUp)
+                show("Push a bit harder")
+            case .walk(_, let resume):
+                device.play(.stop)
+                show("Walk · run again under \(resume)")
+            case .runAgain:
+                device.play(.start)
+                show("Run again, easy")
+            case .unwind:
+                device.play(.directionUp)
+                show("HR settled · pick it up a touch")
+            }
+        case .feel(let text):
+            show(text.isEmpty ? "Easy: you could still talk" : text)
+        }
+    }
+
+    private func show(_ text: String) {
+        planCue = text
+        planCueAt = Date()
+    }
+
+    static func intro(_ segment: PlanRunSegment, status: PlanRunStatus) -> String {
+        switch segment.kind {
+        case "work":
+            let head = status.isLastWork && status.workCount > 1 ? "Last one" : "Go"
+            return segment.quotedPace.map { "\(head) · \(PlanRunFormat.clock($0)) pace" } ?? "\(head), strong"
+        case "recover": return "Jog it out"
+        case "warmup": return "Warm up easy"
+        case "cooldown": return "Cool down easy"
+        case "walk": return "Walk"
+        default:
+            return segment.quotedPace.map { "Hold \(PlanRunFormat.clock($0))" } ?? "Easy, any pace"
+        }
+    }
+
     // MARK: - Lifecycle
+
+    /// The iPhone started a run and asked for this Watch
+    /// (`HKHealthStore.startWatchApp(with:)` → `WKApplicationDelegate.handle`).
+    func startCompanion(configuration: HKWorkoutConfiguration) {
+        isCompanion = true
+        lastPhoneMessageAt = Date()
+        startWorkout(activityType: configuration.activityType, locationType: configuration.locationType)
+    }
 
     func startWorkout(activityType: HKWorkoutActivityType, locationType: HKWorkoutSessionLocationType) {
         guard HKHealthStore.isHealthDataAvailable() else {
@@ -67,7 +289,7 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             return
         }
 
-        let typesToShare: Set<HKSampleType> = [
+        var typesToShare: Set<HKSampleType> = [
             HKObjectType.workoutType(),
             HKSeriesType.workoutRoute(),
             HKObjectType.quantityType(forIdentifier: .distanceWalkingRunning)!,
@@ -75,12 +297,20 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             HKObjectType.quantityType(forIdentifier: .heartRate)!
         ]
 
-        let typesToRead: Set<HKObjectType> = [
+        var typesToRead: Set<HKObjectType> = [
             HKObjectType.workoutType(),
             HKObjectType.quantityType(forIdentifier: .distanceWalkingRunning)!,
             HKObjectType.quantityType(forIdentifier: .activeEnergyBurned)!,
             HKObjectType.quantityType(forIdentifier: .heartRate)!
         ]
+        // Running form (speed, power, stride, ground contact, bounce) for
+        // plan runs: the builder records them on runs the Watch saves, and
+        // the plan reads them back as efficiency (watchOS 9+).
+        if #available(watchOS 9.0, *) {
+            let running = Self.runningMetricTypes
+            typesToShare.formUnion(running.map { $0 as HKSampleType })
+            typesToRead.formUnion(running.map { $0 as HKObjectType })
+        }
 
         healthStore.requestAuthorization(toShare: typesToShare, read: typesToRead) { [weak self] _, error in
             guard let self else { return }
@@ -118,30 +348,78 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             session.delegate = self
             builder.delegate = self
 
-            builder.dataSource = HKLiveWorkoutDataSource(
+            let source = HKLiveWorkoutDataSource(
                 healthStore: healthStore,
                 workoutConfiguration: configuration
             )
-
-            let start = Date()
-            startDate = start
-            session.startActivity(with: start)
-            builder.beginCollection(withStart: start) { [weak self] success, error in
-                guard success == false || error != nil else { return }
-                print("[Watch] beginCollection failed: \(error?.localizedDescription ?? "unknown")")
-                DispatchQueue.main.async {
-                    // Nothing is being collected, so the distance would never
-                    // move and Stop would have nothing to end. Say so now
-                    // rather than at the end of a walk that recorded nothing.
-                    self?.startupFailure = "Couldn't start recording this workout."
+            if isCompanion {
+                // The iPhone measures distance (GPS or treadmill) and saves
+                // the workout. This session collects heart rate, and active
+                // energy so the phone can write the Watch's MEASURED
+                // calories as the workout's (`WorkoutMirrorMessage.energy`);
+                // Health's totals de-duplicate the Watch's own samples
+                // against the phone's by source priority.
+                let phoneOwned: [HKQuantityTypeIdentifier] = [.distanceWalkingRunning]
+                for identifier in phoneOwned {
+                    if let type = HKQuantityType.quantityType(forIdentifier: identifier) {
+                        source.disableCollection(for: type)
+                    }
                 }
             }
+            builder.dataSource = source
+            Self.live = self
 
-            startTimer()
-            if locationType == .outdoor { startRoute() }
+            guard isCompanion else {
+                beginActivity(session: session, builder: builder, locationType: locationType)
+                return
+            }
+            // Mirror first, then start (Apple's order): the phone gets the
+            // session in its `workoutSessionMirroringStartHandler`.
+            session.startMirroringToCompanionDevice { [weak self] success, error in
+                let reason = error?.localizedDescription
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    guard success else {
+                        print("[Watch] startMirroringToCompanionDevice failed: \(reason ?? "unknown")")
+                        self.startupFailure = "Couldn't connect to your iPhone's run."
+                        self.standDownCompanion()
+                        return
+                    }
+                    self.beginActivity(session: session, builder: builder, locationType: locationType)
+                }
+            }
         } catch {
             print("[Watch] Failed to create workout session: \(error.localizedDescription)")
             startupFailure = "Couldn't start this workout."
+        }
+    }
+
+    private func beginActivity(session: HKWorkoutSession, builder: HKLiveWorkoutBuilder,
+                               locationType: HKWorkoutSessionLocationType) {
+        let start = Date()
+        startDate = start
+        session.startActivity(with: start)
+        builder.beginCollection(withStart: start) { [weak self] success, error in
+            guard success == false || error != nil else { return }
+            print("[Watch] beginCollection failed: \(error?.localizedDescription ?? "unknown")")
+            DispatchQueue.main.async {
+                // Nothing is being collected, so the distance would never
+                // move and Stop would have nothing to end. Say so now
+                // rather than at the end of a walk that recorded nothing.
+                self?.startupFailure = "Couldn't start recording this workout."
+            }
+        }
+
+        startTimer()
+        // A companion run's route is the phone's.
+        if locationType == .outdoor, !isCompanion { startRoute() }
+        // Indoors with the phone recording: the wrist's steps help measure.
+        // Needs the Watch app's Motion usage string (reading motion without
+        // one is a crash) and a permission that isn't refused.
+        if locationType == .indoor, isCompanion, CMPedometer.isDistanceAvailable(),
+           Bundle.main.object(forInfoDictionaryKey: "NSMotionUsageDescription") != nil,
+           CMPedometer.authorizationStatus() != .denied, CMPedometer.authorizationStatus() != .restricted {
+            motionStart = start
         }
     }
 
@@ -150,6 +428,11 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             guard let self else { return }
             DispatchQueue.main.async {
+                // A companion run's clock, distance and plan are the phone's.
+                if self.isCompanion {
+                    self.companionTick()
+                    return
+                }
                 // The builder's own clock already excludes paused time, and it
                 // is the clock of the workout HealthKit will actually save — so
                 // the screen can't drift away from the saved duration the way
@@ -159,8 +442,144 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
                 } else if let start = self.startDate {
                     self.elapsedTime = Date().timeIntervalSince(start)
                 }
+                self.tickPlan()
             }
         }
+    }
+
+    // MARK: - Companion (a run the iPhone records)
+
+    /// Main-thread only; the 1 Hz tick. Each NEW heart-rate reading goes to
+    /// the phone once, stamped with when it was measured. Never re-sent or
+    /// re-stamped: a sensor that stops reading must go stale on the phone
+    /// (20 s), whose HR tile then waits and whose HR cues stop. Also stops
+    /// the session when the phone has gone quiet for good.
+    private func companionTick() {
+        guard !isEnding else { return }
+        if Date().timeIntervalSince(lastPhoneMessageAt) > phoneSilenceLimit {
+            print("[Watch] No word from the iPhone; ending the companion session")
+            standDownCompanion()
+            return
+        }
+        sendMotionIfDue()
+        sendEnergyIfDue()
+        let bpm = currentHeartRate
+        guard bpm > 0, let measured = latestHRDate, measured != lastHRSentDate else { return }
+        lastHRSentDate = measured
+        sendToPhone(.heartRate(bpm: bpm, at: measured))
+    }
+
+    /// Every 5 s on a companion run: the session's active energy so far.
+    private func sendEnergyIfDue() {
+        guard let builder, session?.state == .running || session?.state == .paused else { return }
+        let now = Date()
+        guard now.timeIntervalSince(lastEnergySentAt) >= 5 else { return }
+        guard let type = HKQuantityType.quantityType(forIdentifier: .activeEnergyBurned),
+              let kcal = builder.statistics(for: type)?.sumQuantity()?.doubleValue(for: .kilocalorie()),
+              kcal.isFinite, kcal >= 0 else { return }
+        lastEnergySentAt = now
+        sendToPhone(.energy(kcal: kcal, at: now))
+    }
+
+    /// Every 5 s on an indoor companion run: the Watch's step distance since
+    /// the run began, as of now. Sent even when it hasn't moved (an arm
+    /// resting on a desk): "no motion here" is what lets the phone credit its
+    /// own pedometer instead. Paused or not, the phone does the pause maths.
+    private func sendMotionIfDue() {
+        guard let start = motionStart, session?.state == .running || session?.state == .paused else { return }
+        let now = Date()
+        guard now.timeIntervalSince(lastMotionQueryAt) >= motionInterval, now > start else { return }
+        lastMotionQueryAt = now
+        motionPedometer.queryPedometerData(from: start, to: now) { [weak self] data, error in
+            guard error == nil, let metres = data?.distance?.doubleValue else { return }
+            let miles = metres / 1609.344
+            DispatchQueue.main.async {
+                guard let self, !self.isEnding else { return }
+                self.sendToPhone(.motion(miles: miles, at: now))
+            }
+        }
+    }
+
+    /// The relaunched iPhone app asked again: mirror the running session to it.
+    func remirrorCompanion() {
+        guard isCompanion, !isEnding, let session, session.state == .running || session.state == .paused else { return }
+        lastPhoneMessageAt = Date()
+        session.startMirroringToCompanionDevice { _, error in
+            if let error { print("[Watch] re-mirror: \(error.localizedDescription)") }
+        }
+    }
+
+    /// End this companion session WITHOUT ending the phone's run (it goes on
+    /// without heart rate).
+    func standDownCompanion() {
+        guard isCompanion else { return }
+        phoneEnded = true
+        endWorkout { _ in }
+    }
+
+    private func sendToPhone(_ message: WorkoutMirrorMessage) {
+        guard isCompanion, let session, let data = message.encoded else { return }
+        session.sendToRemoteWorkoutSession(data: data) { _, error in
+            if let error { print("[Watch] send to iPhone failed: \(error.localizedDescription)") }
+        }
+    }
+
+    /// Main-thread only.
+    private func applyFromPhone(_ message: WorkoutMirrorMessage) {
+        guard isCompanion else { return }
+        lastPhoneMessageAt = Date()
+        switch message {
+        case .run(let run):
+            guard !isEnding else { return }
+            distance = run.miles
+            elapsedTime = run.elapsed
+            if planStatus != run.status { planStatus = run.status }
+            if planPace != run.pace { planPace = run.pace }
+            if planAdjustedPace != run.adjustedPace { planAdjustedPace = run.adjustedPace }
+            if planCountdown != run.countdown { planCountdown = run.countdown }
+            if planWalkResumeUnder != run.walkResumeUnder { planWalkResumeUnder = run.walkResumeUnder }
+            let onTreadmill = run.onTreadmill ?? false
+            if planOnTreadmill != onTreadmill { planOnTreadmill = onTreadmill }
+            if planBeltMph != run.beltMph { planBeltMph = run.beltMph }
+            // Taps for what's happening now; a batch delivered late (this app
+            // was suspended) only updates the screen.
+            if let status = run.status, Date().timeIntervalSince(run.at) < 10 {
+                for event in run.events { cue(event, status: status) }
+            }
+        case .ended:
+            phoneEnded = true
+            if !isEnding { endWorkout { _ in } }
+        case .heartRate, .motion, .energy:
+            break
+        }
+    }
+
+    /// `end()` once. A companion end tells the phone first (unless the phone
+    /// ended it), giving the message a moment before the session goes.
+    private func endSession(_ session: HKWorkoutSession) {
+        guard !sessionEndCalled else { return }
+        guard isCompanion, !phoneEnded else {
+            sessionEndCalled = true
+            session.end()
+            return
+        }
+        guard let data = WorkoutMirrorMessage.ended.encoded else {
+            sessionEndCalled = true
+            session.end()
+            return
+        }
+        session.sendToRemoteWorkoutSession(data: data) { [weak self] _, _ in
+            DispatchQueue.main.async { self?.endSessionNow(session) }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            self?.endSessionNow(session)
+        }
+    }
+
+    private func endSessionNow(_ session: HKWorkoutSession) {
+        guard !sessionEndCalled else { return }
+        sessionEndCalled = true
+        if session.state != .ended { session.end() }
     }
 
     /// Best effort: a walk with no location permission still saves, without a map.
@@ -222,7 +641,7 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             // The timer above was already dead by then, so Stop read as a
             // button that did nothing. Finalizing is now driven by the .ended
             // state transition below, with the deadline as the backstop.
-            session.end()
+            endSession(session)
         }
     }
 
@@ -262,6 +681,15 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             return
         }
 
+        if isCompanion {
+            // The iPhone saves this run (its distance, its HKWorkoutBuilder).
+            // Saving here too would put a second, Watch-sourced copy of the
+            // same run in Health, and into the app's own sync.
+            builder.discardWorkout()
+            finishEnding(true)
+            return
+        }
+
         builder.endCollection(withEnd: date) { [weak self] success, error in
             guard let self else { return }
             guard success, error == nil else {
@@ -281,6 +709,7 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
                     // callback can land before the final samples are folded in,
                     // and the recap should show the numbers that were saved.
                     self.applyFinalStatistics(from: builder)
+                    if let workout { self.sendPlanGrade(for: workout) }
                     self.finishEnding(true)
 
                     if let workout {
@@ -324,6 +753,8 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
 
         saveFailed = !success
         if !endWasUserRequested { endedWithoutRequest = true }
+        if Self.live === self { Self.live = nil }
+        if isCompanion { companionFinished = true }
 
         let waiting = endCompletions
         endCompletions = []
@@ -354,6 +785,8 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
     private func applyStatistics(_ statistics: HKStatistics) {
         switch statistics.quantityType {
         case HKQuantityType.quantityType(forIdentifier: .distanceWalkingRunning):
+            // A companion run's distance is the phone's (`applyFromPhone`).
+            guard !isCompanion else { return }
             let meters = statistics.sumQuantity()?.doubleValue(for: HKUnit.meter()) ?? 0
             distance = meters * 0.000621371
 
@@ -364,6 +797,7 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             let hrUnit = HKUnit.count().unitDivided(by: HKUnit.minute())
             if let latest = statistics.mostRecentQuantity()?.doubleValue(for: hrUnit) {
                 currentHeartRate = latest
+                latestHRDate = statistics.mostRecentQuantityDateInterval()?.end
             }
             // HealthKit's own average over the workout. The running mean this
             // replaced averaged one reading per delegate callback, so a minute
@@ -400,6 +834,15 @@ extension WatchWorkoutManager: HKWorkoutSessionDelegate {
                 self.armEndDeadline()
             }
             self.finalizeBuilder(endingAt: date)
+        }
+    }
+
+    /// The iPhone's messages for a companion run (`WorkoutMirrorMessage`).
+    func workoutSession(_ workoutSession: HKWorkoutSession, didReceiveDataFromRemoteWorkoutSession data: [Data]) {
+        DispatchQueue.main.async {
+            for item in data {
+                if let message = WorkoutMirrorMessage.decode(item) { self.applyFromPhone(message) }
+            }
         }
     }
 

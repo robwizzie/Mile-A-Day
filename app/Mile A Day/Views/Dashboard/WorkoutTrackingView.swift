@@ -598,6 +598,10 @@ struct WorkoutTrackingView: View {
             )
 
         case .mode:
+            // Run Plans v2 (Mile A Day+): today's planned run, when there is
+            // one. Renders nothing otherwise, so the two cards below are untouched.
+            PlanRunModeOption(isRunning: selectedActivityType == .running) { choosePlanRun() }
+
             workoutOptionButton(
                 icon: selectedActivityType == .running ? "figure.run" : "figure.walk",
                 title: "Just Track It",
@@ -605,6 +609,9 @@ struct WorkoutTrackingView: View {
             ) {
                 chooseRaceMode(ghost: false)
             }
+            // Always on this step, unlike the plan option (which renders
+            // nothing until a plan is cached), so the plan read is kicked here.
+            .task { await PlanRunModeOption.refreshIfPlus() }
 
             workoutOptionButton(
                 leading: {
@@ -859,6 +866,9 @@ struct WorkoutTrackingView: View {
                     phoneRouteTabs
                 }
                 HStack(spacing: 0) {
+                if showsPlanRunPager {
+                    planRunPagerContent
+                } else {
                 ScrollView {
                     VStack(spacing: metricSpacing(for: screen.size.height)) {
                         Spacer(minLength: 0)
@@ -871,42 +881,22 @@ struct WorkoutTrackingView: View {
 
                         // Buddy Walk roster sits ABOVE your own metrics: the
                         // crew is context, your distance is still the subject.
-                        if showsBuddyCommandCenter {
-                            // The crew has its own page beside the map.
-                            EmptyView()
-                        } else if effectiveBuddySessionId != nil, let session = buddyService.session {
-                            BuddyRosterStrip(
-                                session: session,
-                                currentUserId: buddyService.currentUserId,
-                                // My own tile draws from the device, not from a
-                                // round trip: I am the authority on whether I
-                                // am paused, and waiting to be told costs a
-                                // request, a response, and everything that can
-                                // go wrong with either.
-                                myPause: locationManager.isPausedForCrew
-                            )
-                            .padding(.horizontal, 20)
-                        } else if isTracking {
-                            // Not in a walk right now — offer the way IN, from
-                            // the one screen someone is actually looking at
-                            // mid-workout. Renders nothing when there's nobody
-                            // to join and nothing to rejoin, so an ordinary
-                            // solo run is untouched.
-                            BuddyMidWalkJoinStrip(answers: midWalkJoinAnswers) { sessionId in
-                                adoptedBuddySessionId = sessionId
-                                onBuddySessionAdopted?(sessionId)
-                                // The workout is already persisted without a
-                                // room; stamp it so a relaunch rejoins.
-                                InProgressWorkoutStore.setBuddySession(sessionId)
-                            }
-                            .padding(.horizontal, 20)
-                        }
+                        buddyTopStrip
 
                         // Indoor only: read a gym treadmill's own belt distance
                         // over Bluetooth. Renders nothing outdoors, or when the
                         // indoor session fell back to GPS.
                         if isTracking, !isStopping, locationManager.acceptsTreadmill {
                             TreadmillTrackerRow()
+                        }
+
+                        // A plan run here only when the two-page plan screen
+                        // can't have the middle (Duo buddy command center):
+                        // its glance page at a fixed height.
+                        if PlanRunCoachV2.shared.isActive {
+                            PlanRunGlancePage(miles: currentDistance, time: formattedTime,
+                                              paused: locationManager.isPaused || locationManager.isAutoPaused)
+                                .frame(height: 480)
                         }
 
                         distanceDisplay
@@ -937,6 +927,7 @@ struct WorkoutTrackingView: View {
                 .opacity(showingPhoneRoute ? 0 : 1)
                 .accessibilityHidden(showingPhoneRoute)
                 .overlay { phoneRoutePage }
+                }
 
                 if showsBuddyCommandCenter, let session = buddyService.session {
                     DuoBuddyPanel(session: session) {
@@ -1433,6 +1424,65 @@ struct WorkoutTrackingView: View {
         UIApplication.shared.open(url)
     }
 
+    /// The crew above your own numbers in a buddy walk, or the way into one
+    /// mid-workout. Nothing on the Duo command center (the crew has its own
+    /// page) or when there's nobody to join.
+    @ViewBuilder
+    private var buddyTopStrip: some View {
+        if showsBuddyCommandCenter {
+            // The crew has its own page beside the map.
+            EmptyView()
+        } else if effectiveBuddySessionId != nil, let session = buddyService.session {
+            BuddyRosterStrip(
+                session: session,
+                currentUserId: buddyService.currentUserId,
+                // My own tile draws from the device, not from a
+                // round trip: I am the authority on whether I
+                // am paused, and waiting to be told costs a
+                // request, a response, and everything that can
+                // go wrong with either.
+                myPause: locationManager.isPausedForCrew
+            )
+            .padding(.horizontal, 20)
+        } else if isTracking {
+            // Not in a walk right now — offer the way IN, from
+            // the one screen someone is actually looking at
+            // mid-workout. Renders nothing when there's nobody
+            // to join and nothing to rejoin, so an ordinary
+            // solo run is untouched.
+            BuddyMidWalkJoinStrip(answers: midWalkJoinAnswers) { sessionId in
+                adoptedBuddySessionId = sessionId
+                onBuddySessionAdopted?(sessionId)
+                // The workout is already persisted without a
+                // room; stamp it so a relaunch rejoins.
+                InProgressWorkoutStore.setBuddySession(sessionId)
+            }
+            .padding(.horizontal, 20)
+        }
+    }
+
+    /// A live plan run takes the middle with its two-page screen
+    /// (`PlanRunLivePager`): it carries distance and time itself, so the
+    /// tracker's own distance, ring and time step aside. Not under the route
+    /// page, nor on the Duo command center.
+    private var showsPlanRunPager: Bool {
+        PlanRunCoachV2.shared.isActive && !showingPhoneRoute && !showsBuddyCommandCenter
+    }
+
+    private var planRunPagerContent: some View {
+        VStack(spacing: 8) {
+            trackingHealthBanner
+            buddyTopStrip
+            if isTracking, !isStopping, locationManager.acceptsTreadmill {
+                TreadmillTrackerRow()
+            }
+            PlanRunLivePager(miles: currentDistance, time: formattedTime,
+                             paused: locationManager.isPaused || locationManager.isAutoPaused)
+        }
+        .padding(.top, 4)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
     /// iPhone Duo's inner display, mid-buddy-walk, outdoors: your route and
     /// the crew on their own page. Indoors there is no route to draw.
     private var showsBuddyCommandCenter: Bool {
@@ -1761,10 +1811,10 @@ struct WorkoutTrackingView: View {
             // (splits, interval, halfway), and this echo is the whole
             // accessibility story for it — volume down, speech unavailable, or
             // a locked screen before the `audio` background mode kicks in.
-            if let line = coach.lastLine {
-                coachLine(line)
-                    .transition(.opacity)
-            }
+            // Always here, line or not: the voice switch is the one control a
+            // runner reaches for mid-workout, so it never waits for the coach
+            // to speak first.
+            coachLine(coach.lastLine)
         }
         .animation(.spring(response: 0.3), value: locationManager.isAutoPaused)
         .animation(.spring(response: 0.3), value: locationManager.isPaused)
@@ -1791,7 +1841,7 @@ struct WorkoutTrackingView: View {
     /// Muting keeps the TEXT — `GhostCoach.say` publishes the line either way
     /// — so the button never disappears out from under someone who wants it
     /// back, and the coach stays readable with the volume down.
-    private func coachLine(_ line: String) -> some View {
+    private func coachLine(_ line: String?) -> some View {
         HStack(alignment: .center, spacing: 8) {
             Button {
                 MADHaptics.tap()
@@ -1800,28 +1850,40 @@ struct WorkoutTrackingView: View {
                 // just muted.
                 if !coachEnabled { GhostCoach.shared.silenceCurrentLine() }
             } label: {
-                Image(systemName: coachIconName)
-                    .madFont(size: 11, weight: .bold, maxScale: 1.3)
-                    .foregroundColor(coachEnabled ? .white.opacity(0.7) : .orange)
-                    .frame(width: 26, height: 26)
-                    .background(
-                        Circle().fill(
-                            coachEnabled
-                                ? Color.white.opacity(0.10)
-                                : Color.orange.opacity(0.18)
-                        )
+                // Labelled, and big enough to hit mid-stride: "Voice on" /
+                // "Voice off" says what it is AND what state it's in.
+                HStack(spacing: 5) {
+                    Image(systemName: coachIconName)
+                        .madFont(size: 12, weight: .bold, maxScale: 1.15)
+                    Text(coachEnabled ? "Voice on" : "Voice off")
+                        .madFont(size: 12, weight: .heavy, design: .rounded, maxScale: 1.3)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+                .foregroundColor(coachEnabled ? .white.opacity(0.85) : .orange)
+                .padding(.horizontal, 12)
+                .frame(minHeight: 36)
+                .background(
+                    Capsule().fill(
+                        coachEnabled
+                            ? Color.white.opacity(0.12)
+                            : Color.orange.opacity(0.18)
                     )
+                )
+                .contentShape(Capsule())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(coachEnabled ? "Mute voice coach" : "Unmute voice coach")
+            .accessibilityLabel(coachEnabled ? "Voice coach on" : "Voice coach off")
+            .accessibilityHint(coachEnabled ? "Mutes the spoken coach. Its lines still show here." : "Turns the spoken coach back on.")
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(line)
+                Text(line ?? (coachEnabled ? "The coach calls your splits and pace out loud." : "Lines show here while the voice is off."))
                     .madFont(size: 12, weight: .semibold, design: .rounded)
-                    .foregroundColor(.white.opacity(coachEnabled ? 0.75 : 0.5))
+                    .foregroundColor(.white.opacity(line == nil ? 0.5 : (coachEnabled ? 0.75 : 0.55)))
                     .multilineTextAlignment(.leading)
                     .lineLimit(2)
-                    .id(line)
+                    .minimumScaleFactor(0.85)
+                    .id(line ?? "")
                 // A coach that has gone silent mid-walk reads as broken, so
                 // the one time it deliberately does, it says why. (What used
                 // to sit here was "your voice is basic, go download a better
@@ -2297,18 +2359,18 @@ struct WorkoutTrackingView: View {
                 // Stamp the workout, not just this presentation — see above.
                 InProgressWorkoutStore.markCelebrated(completion: true)
 
-                // Show completion celebration
-                withAnimation {
-                    showCompletion = true
-                }
-
-                // Haptic feedback
-                MADHaptics.success()
-
-                // Hide completion after 3 seconds
-                DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                // Not mid plan run: the runner is reading the plan card, and
+                // the day's mile is beside the point of the session. Marked
+                // shown all the same, so it never fires late.
+                if !PlanRunCoachV2.shared.isActive {
                     withAnimation {
-                        showCompletion = false
+                        showCompletion = true
+                    }
+                    MADHaptics.success()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                        withAnimation {
+                            showCompletion = false
+                        }
                     }
                 }
             }
@@ -2376,6 +2438,20 @@ struct WorkoutTrackingView: View {
                 WorkoutLocationManager.retireOrphanedSession()
                 applyPreselectedActivity()
                 return
+            }
+
+            // A run whose save already landed in Health is over, whatever
+            // the store says (the app froze or was killed between the save
+            // and the cleanup). Resuming it kept a finished plan run "live"
+            // on every launch, with the Watch held recording under it. The
+            // check is async, so the restore below goes ahead and this ends
+            // it a moment later without saving anything again.
+            let restoredSession = saved.workoutUUID
+            Task { @MainActor in
+                guard await PendingWorkoutSaver.healthHasWorkout(sessionId: restoredSession),
+                      InProgressWorkoutStore.load()?.workoutUUID == restoredSession else { return }
+                print("[WorkoutTracking] Restored run \(restoredSession) was already saved; ending it")
+                forceEndWorkout()
             }
 
             // Buddy walk: the room rides the persisted workout. Re-adopt it
@@ -2530,6 +2606,15 @@ struct WorkoutTrackingView: View {
                 ghostSeconds: nil,
                 targetDistance: max(goalDistance, 0.1)
             )
+            // And the plan coach (Run Plans v2), from its persisted snapshot
+            // when it was coaching THIS workout: same segment, same stats.
+            PlanRunCoachV2.shared.resume(workoutKey: saved.workoutUUID)
+            // The Watch's heart rate again (it may already be reconnecting).
+            if WatchWorkoutLink.wantsWatch(planRun: PlanRunCoachV2.shared.day != nil, locationType: selectedLocationType),
+               effectiveBuddySessionId == nil {
+                WatchWorkoutLink.shared.runStarted(
+                    activityType: selectedActivityType ?? .running, locationType: selectedLocationType)
+            }
         }
         // Keeps the mid-walk join offer fresh without adding another node to
         // this already type-check-fragile chain.
@@ -2579,6 +2664,8 @@ struct WorkoutTrackingView: View {
         // One-shot: consumed by this walk, never carried into the next.
         armedGhostSessionId = ""
         UserDefaults.standard.removeObject(forKey: BuddyGhostArming.legacyArmedKey)
+        // A buddy walk skips the mode step, so a plan armed earlier is stale.
+        PlanRunCoachV2.shared.disarm()
         isTracking = true
         // Handed off LATE — the phone was locked through the countdown and
         // this is the walker opening the app a few minutes in: credit the
@@ -2701,6 +2788,9 @@ struct WorkoutTrackingView: View {
     /// anything — nothing is armed until a target is actually picked. Also the
     /// "Skip the race" exit from step 4, hence both flags being cleared.
     private func chooseRaceMode(ghost: Bool) {
+        // Plan mode and the ghost race are exclusive; either answer here
+        // replaces a plan armed earlier (wizard or plan screen).
+        PlanRunCoachV2.shared.disarm()
         guard ghost else {
             raceArmed = false
             advance {
@@ -2713,6 +2803,17 @@ struct WorkoutTrackingView: View {
         advance {
             showRaceModeSelection = false
             showGhostOptions = true
+        }
+    }
+
+    /// Step 3's plan answer (Run Plans v2): the coach is already armed by
+    /// `PlanRunModeOption`; go. Exclusive with the ghost race.
+    private func choosePlanRun() {
+        raceArmed = false
+        advance {
+            showRaceModeSelection = false
+            showGhostOptions = false
+            proceedPastRaceChoice()
         }
     }
 
@@ -2866,6 +2967,7 @@ struct WorkoutTrackingView: View {
     private func cancelCountdown() {
         countdownTimer?.invalidate()
         countdownTimer = nil
+        PlanRunCoachV2.shared.disarm()
         MADHaptics.tap()
         wizardGoingBack = true
         withAnimation(.easeInOut(duration: 0.28)) {
@@ -2885,6 +2987,9 @@ struct WorkoutTrackingView: View {
             showEndWorkoutError = true
             return
         }
+        // Weight and sex for the finish's calorie estimate (only if Health
+        // already allows reading them; never prompts).
+        CalorieInputs.shared.preload()
 
         // A treadmill proven in the start wizard: start where its console
         // is, so the clock and distance match the machine's from the first
@@ -2993,6 +3098,19 @@ struct WorkoutTrackingView: View {
             buddySessionId: effectiveBuddySessionId
         )
         InProgressWorkoutStore.save(initialState)
+        // Run Plans v2: coach today's session if it was picked on the mode
+        // step. Never alongside a ghost race; consumes the arm either way.
+        // Keyed to this workout so a relaunch resumes into it, not another.
+        PlanRunCoachV2.shared.begin(allowed: raceGhost == nil, workoutKey: initialState.workoutUUID)
+        // A plan run asks the paired Watch for live heart rate and puts the
+        // plan on the wrist (`WatchWorkoutLink`); any indoor workout asks it
+        // for its steps too (`IndoorMotionFusion`). Not on a buddy walk (the
+        // Watch may be recording that one itself). No Watch = no change.
+        if WatchWorkoutLink.wantsWatch(planRun: PlanRunCoachV2.shared.isActive, locationType: selectedLocationType),
+           effectiveBuddySessionId == nil {
+            WatchWorkoutLink.shared.runStarted(
+                activityType: selectedActivityType ?? .running, locationType: selectedLocationType)
+        }
         // What Start My Mile pre-answers next time.
         TrackerLaunchPreference.record(selectedActivityType)
 
@@ -3079,6 +3197,32 @@ struct WorkoutTrackingView: View {
                     goalProgress: totalDailyDistance
                 )
             )
+            // Plan coach (Run Plans v2): same tick, speaks through GhostCoach.
+            // No-op unless a plan run is live. Segment time is WALL time
+            // minus manual pauses (`elapsedTime`), never `raceClockSeconds`:
+            // the moving clock stands still while you do, so a timed recovery
+            // spent standing would never end.
+            //
+            // Watch link first: a pause/resume/end the runner made on the
+            // Watch is followed BEFORE the tick sends the phone's state back.
+            let watch = WatchWorkoutLink.shared
+            switch watch.takeRemoteCommand() {
+            case .pause?:
+                if !locationManager.isPaused { pauseWorkout() }
+            case .resume?:
+                if locationManager.isPaused { resumeWorkout() }
+            case .end?:
+                if isTracking {
+                    stopWorkout()
+                    return
+                }
+            case nil:
+                break
+            }
+            let planEvents = PlanRunCoachV2.shared.update(
+                distance: locationManager.liveDistance, clock: elapsedTime, heartRate: watch.heartRate)
+            watch.tick(miles: locationManager.liveDistance, elapsed: elapsedTime,
+                       paused: locationManager.isPaused, events: planEvents)
             // Foreground heartbeat driver (self-throttled to ~45s). The
             // background driver is the location/pedometer callback path.
             livePresence.tick()
@@ -3173,6 +3317,14 @@ struct WorkoutTrackingView: View {
         recapWasIndoor = selectedLocationType == .indoor
         recapUsedTreadmill = locationManager.usedTreadmill
 
+        // Calories, decided once: the Watch's measurement when it was on the
+        // run, else heart rate (Keytel), else the gait equation
+        // (`WorkoutEnergyEstimate`). Read before `runEnded()` below; staged
+        // with the save so a retry writes the same number.
+        let energy = resolvedWorkoutEnergy(miles: finalDistance, activeSeconds: activeSeconds)
+        let energyKilocalories = energy?.kilocalories
+        WorkoutEnergyEstimate.noteFallbackMass(energy?.usedFallbackMass == true)
+
         // Buddy Walk: report the RECONCILED final distance (not the raw live
         // sum) and mark this participant done, so the standings everyone sees
         // match the number this phone is about to save to HealthKit. The
@@ -3236,7 +3388,8 @@ struct WorkoutTrackingView: View {
                 stealth: stealthStamp,
                 routePoints: routeLocations.map { WorkoutRoutePoint(from: $0) },
                 stagedAt: endDate,
-                attempts: 0
+                attempts: 0,
+                activeKilocalories: energyKilocalories
             ))
         }
 
@@ -3246,6 +3399,14 @@ struct WorkoutTrackingView: View {
         // after tapping End left `isActive` true — so the next launch
         // auto-presented the tracker and made the same mile get ended again.
         InProgressWorkoutStore.markEnded()
+
+        // Run Plans v2: freeze the plan's segment stats for the grade upload
+        // (before `stopTracking()` resets the distance it was measured on).
+        PlanRunCoachV2.shared.end(distance: finalDistance, clock: elapsedTime, sessionKey: pendingSessionId,
+                                  distanceSource: locationManager.distanceSource)
+        // The Watch ends and DISCARDS its heart-rate session: this phone's
+        // workout is the one saved.
+        WatchWorkoutLink.shared.runEnded()
 
         // Stop timer and location tracking
         timer?.invalidate()
@@ -3315,6 +3476,10 @@ struct WorkoutTrackingView: View {
                         PendingWorkoutSaveStore.resolve(sessionId: pendingSessionId)
                         DispatchQueue.main.async {
                             self.recapWorkoutId = workout.uuid.uuidString
+                            // Plan run: pre-load the plan's shoe and queue the
+                            // grade upload for once this syncs. No-op otherwise.
+                            PlanRunCoachV2.shared.workoutSaved(workoutId: workout.uuid.uuidString,
+                                                               sessionKey: pendingSessionId)
                         }
                     }
                     let finalize = {
@@ -3404,13 +3569,21 @@ struct WorkoutTrackingView: View {
             var samples: [HKQuantitySample] = []
 
             if finalDistance > 0 {
-                let distanceQuantity = HKQuantity(unit: HKUnit.meter(), doubleValue: distanceMeters)
-                samples.append(HKQuantitySample(
-                    type: HKQuantityType.quantityType(forIdentifier: .distanceWalkingRunning)!,
-                    quantity: distanceQuantity,
-                    start: startDate,
-                    end: endDate
-                ))
+                // Indoors there's no route to time splits from: save the
+                // distance in short timed pieces (treadmill and pedometer
+                // runs get splits). Outdoors one sample, timed by the route.
+                if self.selectedLocationType == .indoor,
+                   let pieces = self.locationManager.indoorDistanceSamples(start: startDate, end: endDate, totalMiles: finalDistance) {
+                    samples.append(contentsOf: pieces)
+                } else {
+                    let distanceQuantity = HKQuantity(unit: HKUnit.meter(), doubleValue: distanceMeters)
+                    samples.append(HKQuantitySample(
+                        type: HKQuantityType.quantityType(forIdentifier: .distanceWalkingRunning)!,
+                        quantity: distanceQuantity,
+                        start: startDate,
+                        end: endDate
+                    ))
+                }
             }
 
             // Active energy, estimated — HealthKit computes none for a workout
@@ -3430,12 +3603,7 @@ struct WorkoutTrackingView: View {
             // construction.
             if !self.healthManager.isActiveEnergySharingDenied(),
                let energySample = WorkoutEnergyEstimate.sample(
-                   meters: distanceMeters,
-                   activeSeconds: activeSeconds,
-                   // Always the typical-adult fallback: the bodyMass read was
-                   // removed on purpose (asking for weight wasn't worth a more
-                   // personalized calorie line).
-                   bodyMassKilograms: nil,
+                   kilocalories: energyKilocalories,
                    start: startDate,
                    end: endDate
                ) {
@@ -3464,6 +3632,9 @@ struct WorkoutTrackingView: View {
         metadata[HKMetadataKeyIndoorWorkout] = (self.selectedLocationType == .indoor)
         if locationManager.usedTreadmill {
             metadata[WorkoutLocationManager.distanceSourceMetadataKey] = "treadmill"
+        } else if locationManager.distanceSource == "watch_motion" {
+            // Indoors, the Watch's steps measured most of it (`IndoorMotionFusion`).
+            metadata[WorkoutLocationManager.distanceSourceMetadataKey] = "watch_motion"
         }
         let movingSeconds = locationManager.movingSeconds
         if movingSeconds > 0 {
@@ -3551,6 +3722,26 @@ struct WorkoutTrackingView: View {
         }
     }
 
+    /// The workout's active energy (`WorkoutEnergyEstimate.resolve`). The
+    /// heart rate and the Watch's measured kcal come from `WatchWorkoutLink`
+    /// (a Watch on the run); weight and sex from `CalorieInputs`; age and
+    /// VO₂max from the Run Plans profile when there is one.
+    private func resolvedWorkoutEnergy(miles: Double, activeSeconds: TimeInterval) -> WorkoutEnergyEstimate.Result? {
+        let link = WatchWorkoutLink.shared.runEnergy
+        let inputs = CalorieInputs.shared
+        return WorkoutEnergyEstimate.resolve(WorkoutEnergyEstimate.Inputs(
+            meters: miles * 1609.344,
+            activeSeconds: activeSeconds,
+            gait: WorkoutEnergyEstimate.gait(for: selectedActivityType ?? .walking),
+            bodyMassKilograms: inputs.bodyMassKilograms,
+            ageYears: inputs.ageYears,
+            sex: inputs.sex,
+            averageHeartRate: link.averageHeartRate,
+            vo2max: inputs.vo2max,
+            watchKilocalories: link.watchKilocalories,
+            watchCoverageSeconds: link.watchCoverageSeconds))
+    }
+
     /// Force-end a stuck workout without saving to HealthKit.
     private func forceEndWorkout() {
         endWorkoutTimeoutTask?.cancel()
@@ -3560,6 +3751,8 @@ struct WorkoutTrackingView: View {
         locationManager.stopTracking()
         endLiveActivity()
         InProgressWorkoutStore.clear()
+        PlanRunCoachV2.shared.stop()
+        WatchWorkoutLink.shared.runEnded()
         workoutSession = nil
         workoutBuilder = nil
         isStopping = false
@@ -3599,6 +3792,8 @@ struct WorkoutTrackingView: View {
         raceFinalDelta = nil
         pendingRaceStamp = nil
         GhostCoach.shared.stop()
+        PlanRunCoachV2.shared.stop()
+        WatchWorkoutLink.shared.runEnded()
 
         endFinishBackgroundTask()
 
@@ -3822,9 +4017,12 @@ struct WorkoutTrackingView: View {
                 // staleDate lets the system dim the activity if the app dies and
                 // stops sending updates, instead of showing confident stale data.
                 let content = ActivityContent(state: updatedState, staleDate: Date().addingTimeInterval(180))
+                let planRunLive = PlanRunCoachV2.shared.isActive
 
                 Task {
-                    if goalJustCompleted {
+                    // A plan run gets no "Mile complete!" alert (sound,
+                    // vibration, a lit-up Watch) mid-session either.
+                    if goalJustCompleted, !planRunLive {
                         await activity.update(
                             content,
                             alertConfiguration: AlertConfiguration(

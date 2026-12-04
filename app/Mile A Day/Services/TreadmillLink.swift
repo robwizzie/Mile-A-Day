@@ -33,6 +33,14 @@
 //  (`TreadmillOwnershipCheck`, phase `.confirming`). No change in 20 s →
 //  `.unconfirmed`, with "Try the next one" moving down the list.
 //
+//  Saved machines (`SavedTreadmills`): the user may save a machine they
+//  own ("Save as my treadmill", e.g. the one at home). A saved machine is
+//  connected the moment it advertises while scanning (no hold-on-console
+//  FIND) and SKIPS the ownership press: it is trusted and counts on its
+//  first reading. Nothing else is ever remembered, so a gym treadmill gets
+//  the full FIND + CONFIRM every time. "Identify" re-runs the press check on
+//  a saved machine purely as reassurance; it never stops the counting.
+//
 
 import Foundation
 import CoreBluetooth
@@ -367,6 +375,58 @@ struct TreadmillConsoleSeed: Equatable {
     }
 }
 
+// MARK: - Saved machines
+
+/// A treadmill the user saved as their own (`SavedTreadmills`).
+struct SavedTreadmill: Codable, Identifiable, Equatable {
+    /// The `CBPeripheral.identifier` this phone sees for the machine.
+    let id: UUID
+    var name: String
+    let savedAt: Date
+}
+
+/// The machines the user chose to remember, in UserDefaults. Opt-in only:
+/// an unsaved machine is never stored. Kept in memory once loaded.
+enum SavedTreadmills {
+    private static let key = "MAD_SavedTreadmillsV1"
+    nonisolated(unsafe) private static var cache: [SavedTreadmill]?
+
+    static var all: [SavedTreadmill] {
+        if let cache { return cache }
+        let loaded = UserDefaults.standard.data(forKey: key)
+            .flatMap { try? JSONDecoder().decode([SavedTreadmill].self, from: $0) } ?? []
+        cache = loaded
+        return loaded
+    }
+
+    static func machine(_ id: UUID) -> SavedTreadmill? {
+        all.first { $0.id == id }
+    }
+
+    static func save(id: UUID, name: String, now: Date = Date()) {
+        var list = all
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let label = trimmed.isEmpty ? String(localized: "My treadmill") : String(trimmed.prefix(40))
+        if let index = list.firstIndex(where: { $0.id == id }) {
+            list[index].name = label
+        } else {
+            list.append(SavedTreadmill(id: id, name: label, savedAt: now))
+        }
+        store(list)
+    }
+
+    static func forget(_ id: UUID) {
+        store(all.filter { $0.id != id })
+    }
+
+    private static func store(_ list: [SavedTreadmill]) {
+        cache = list
+        if let data = try? JSONEncoder().encode(list) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
+    }
+}
+
 // MARK: - Connection
 
 @Observable
@@ -430,6 +490,33 @@ final class TreadmillLink: NSObject {
     /// Scanned for `searchTimeout` without connecting to anything.
     private(set) var searchTimedOut = false
 
+    /// The user's saved machines (`SavedTreadmills`), observed by the sheet.
+    private(set) var savedMachines: [SavedTreadmill] = SavedTreadmills.all
+    /// The current connection is to a saved machine: no ownership press,
+    /// it counts from its first reading.
+    private(set) var isTrustedConnection = false
+    /// Just started scanning with saved machines to look for: the screens
+    /// say "Looking for <name>…" until `quickConnectWindow` passes, then the
+    /// normal find flow shows (a saved machine seen later still connects).
+    private(set) var lookingForSaved = false
+
+    /// The optional "Identify" check on a saved, counting machine.
+    enum IdentifyResult: Equatable {
+        case watching
+        case matched
+        case notSeen
+    }
+    private(set) var identifyResult: IdentifyResult?
+
+    /// The connected machine's saved entry, if it is one.
+    var activeSaved: SavedTreadmill? {
+        guard let id = activeMachineId else { return nil }
+        return savedMachines.first { $0.id == id }
+    }
+
+    /// The connected (or connecting) machine.
+    private(set) var activeMachineId: UUID?
+
     var isConnected: Bool {
         if case .connected = phase { return true }
         return false
@@ -458,7 +545,9 @@ final class TreadmillLink: NSObject {
 
     @ObservationIgnored private var central: CBCentralManager?
     @ObservationIgnored private var peripherals: [UUID: CBPeripheral] = [:]
-    @ObservationIgnored private var active: CBPeripheral?
+    @ObservationIgnored private var active: CBPeripheral? {
+        didSet { if activeMachineId != active?.identifier { activeMachineId = active?.identifier } }
+    }
     @ObservationIgnored private var odometer = TreadmillOdometer()
     @ObservationIgnored private var wantsScan = false
     @ObservationIgnored private var connectTimeout: DispatchWorkItem?
@@ -476,8 +565,22 @@ final class TreadmillLink: NSObject {
     @ObservationIgnored private var consoleTotal: (meters: Int, at: Date)?
     @ObservationIgnored private var consoleElapsed: (seconds: Int, at: Date)?
     @ObservationIgnored private var beltWatch = TreadmillBeltWatch()
+    /// Saved machines advertising while scanning connect on their own.
+    /// Off after the user's own Disconnect, so it doesn't snap straight back.
+    @ObservationIgnored private var quickConnectAllowed = true
+    @ObservationIgnored private var lookingForSavedEnd: DispatchWorkItem?
+    /// A trusted connection waiting for the console's first full reading.
+    @ObservationIgnored private var trustedFallback: DispatchWorkItem?
+    @ObservationIgnored private var identifyCheck = TreadmillOwnershipCheck()
+    @ObservationIgnored private var identifyTimeout: DispatchWorkItem?
 
     private static let consoleMarkKey = "MAD_TreadmillConsoleMarkV1"
+
+    /// How long the screens say "Looking for <saved machine>…".
+    static let quickConnectWindow: TimeInterval = 6
+    /// A trusted machine that answers but never sends both its distance and
+    /// its clock: count anyway after this long (no console seed, belt only).
+    static let trustedFirstReadingWait: TimeInterval = 4
 
     /// No reading for this long while counting = stale.
     static let staleAfter: TimeInterval = 10
@@ -502,10 +605,20 @@ final class TreadmillLink: NSObject {
 
     /// Start looking. Creating the central manager is what raises the
     /// Bluetooth permission prompt, so it only happens on the user's tap.
-    func startScanning() {
+    /// - Parameter allowQuickConnect: connect a saved machine the moment it
+    ///   advertises. False right after the user's own Disconnect.
+    func startScanning(allowQuickConnect: Bool = true) {
         wantsScan = true
         searchTimedOut = false
         scanStartedAt = Date()
+        quickConnectAllowed = allowQuickConnect
+        lookingForSavedEnd?.cancel()
+        lookingForSaved = allowQuickConnect && !savedMachines.isEmpty
+        if lookingForSaved {
+            let work = DispatchWorkItem { [weak self] in self?.lookingForSaved = false }
+            lookingForSavedEnd = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.quickConnectWindow, execute: work)
+        }
         if central == nil {
             central = CBCentralManager(delegate: self, queue: .main)
             return // scanning starts in centralManagerDidUpdateState
@@ -517,23 +630,30 @@ final class TreadmillLink: NSObject {
         wantsScan = false
         central?.stopScan()
         autoPickSince = nil
+        endLookingForSaved()
         if phase == .scanning { phase = .idle }
     }
 
+    /// Connect to a machine. A saved one (`SavedTreadmills`) is trusted: it
+    /// skips the speed-press proof and counts from its first reading.
     func connect(_ id: UUID) {
         guard let central, let peripheral = peripherals[id] else { return }
         searchTimedOut = false
         lostDuringWorkout = false
         central.stopScan()
         wantsScan = false
+        endLookingForSaved()
         if let current = active, current.identifier != id {
             central.cancelPeripheralConnection(current)
         }
         active = peripheral
+        isTrustedConnection = SavedTreadmills.machine(id) != nil
+        endIdentify(result: nil)
         tried.insert(id)
         confirmTimeout?.cancel()
+        trustedFallback?.cancel()
         peripheral.delegate = self
-        phase = .connecting(name: Self.displayName(peripheral.name))
+        phase = .connecting(name: name(for: peripheral))
         central.connect(peripheral)
 
         connectTimeout?.cancel()
@@ -552,6 +672,10 @@ final class TreadmillLink: NSObject {
     func disconnect() {
         connectTimeout?.cancel()
         confirmTimeout?.cancel()
+        trustedFallback?.cancel()
+        endIdentify(result: nil)
+        endLookingForSaved()
+        isTrustedConnection = false
         tried = []
         wantsScan = false
         central?.stopScan()
@@ -650,7 +774,7 @@ final class TreadmillLink: NSObject {
     /// Start the speed-press check over on the machine already connected.
     func rearmConfirmation() {
         guard let active else { return }
-        armConfirmation(name: Self.displayName(active.name))
+        armConfirmation(name: name(for: active))
     }
 
     /// The machine didn't respond to the user's press: drop it and connect
@@ -667,6 +791,62 @@ final class TreadmillLink: NSObject {
             phase = .idle
             startScanning()
         }
+    }
+
+    // MARK: Saved machines
+
+    /// Remember the connected machine as the user's own (opt-in).
+    func saveActive(name: String) {
+        guard let id = activeMachineId else { return }
+        SavedTreadmills.save(id: id, name: name)
+        savedMachines = SavedTreadmills.all
+        if case .connected = phase {
+            isTrustedConnection = true
+            phase = .connected(name: SavedTreadmills.machine(id)?.name ?? Self.displayName(active?.name))
+        }
+    }
+
+    func forget(_ id: UUID) {
+        SavedTreadmills.forget(id)
+        savedMachines = SavedTreadmills.all
+        if id == activeMachineId {
+            // Still counting this workout; only next time asks for proof again.
+            endIdentify(result: nil)
+        }
+    }
+
+    /// "Identify": press speed once to see THIS saved machine react. Pure
+    /// reassurance, the belt keeps counting whatever it shows.
+    func identify() {
+        guard isConnected, isTrustedConnection else { return }
+        identifyCheck = TreadmillOwnershipCheck()
+        identifyResult = .watching
+        identifyTimeout?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.identifyResult == .watching else { return }
+            self.identifyResult = .notSeen
+        }
+        identifyTimeout = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.confirmWindow, execute: work)
+    }
+
+    func dismissIdentify() { endIdentify(result: nil) }
+
+    private func endIdentify(result: IdentifyResult?) {
+        identifyTimeout?.cancel()
+        identifyTimeout = nil
+        if identifyResult != result { identifyResult = result }
+    }
+
+    private func endLookingForSaved() {
+        lookingForSavedEnd?.cancel()
+        lookingForSavedEnd = nil
+        if lookingForSaved { lookingForSaved = false }
+    }
+
+    /// The saved name when the machine is saved, else the advertised one.
+    private func name(for peripheral: CBPeripheral) -> String {
+        SavedTreadmills.machine(peripheral.identifier)?.name ?? Self.displayName(peripheral.name)
     }
 
     /// The nearest machine, when it is unmistakably the one the phone is
@@ -837,12 +1017,22 @@ final class TreadmillLink: NSObject {
         if let seconds = sample.elapsedSeconds { consoleElapsed = (seconds: seconds, at: Date()) }
         if consoleRestarted { consoleEndedWorkout() }
         switch phase {
+        case .connecting(let name) where isTrustedConnection:
+            // A saved machine counts from its first full reading (distance
+            // and clock both known, so a mid-workout console can seed).
+            guard consoleTotal != nil, consoleElapsed != nil else { return }
+            trustedFallback?.cancel()
+            confirmOwnership(name: name)
+            // Fall through so this reading becomes the odometer's baseline.
         case .confirming(let name):
             guard ownership.observe(speedKmh: sample.speedKmh) else { return }
             confirmOwnership(name: name)
             // Fall through so this reading becomes the odometer's baseline.
         case .connected:
             if isStale { resumeFromStale() }
+            if identifyResult == .watching, identifyCheck.observe(speedKmh: sample.speedKmh) {
+                endIdentify(result: .matched)
+            }
             switch beltWatch.observe(speedKmh: sample.speedKmh, at: Date()) {
             case .stopped: consolePaused()
             case .moving: consoleResumed()
@@ -887,6 +1077,8 @@ final class TreadmillLink: NSObject {
     private func connectionLost(_ message: String?) {
         connectTimeout?.cancel()
         confirmTimeout?.cancel()
+        trustedFallback?.cancel()
+        endIdentify(result: nil)
         if isConnected, WorkoutLocationManager.shared.acceptsTreadmill {
             // Mid-workout: the pedometer carries on from here.
             lostDuringWorkout = true
@@ -930,6 +1122,14 @@ extension TreadmillLink: CBCentralManagerDelegate, CBPeripheralDelegate {
     ) {
         guard phase == .scanning else { return }
         noteAdvertisement(peripheral, advertisement: advertisementData, rssi: RSSI.intValue)
+        // A saved machine (the user's own) connects as soon as it's heard:
+        // no holding the phone on the console. Once per sheet session
+        // (`tried`), so a machine that failed falls back to the list.
+        let id = peripheral.identifier
+        if quickConnectAllowed, peripherals[id] != nil, !tried.contains(id),
+           SavedTreadmills.machine(id) != nil {
+            connect(id)
+        }
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
@@ -986,7 +1186,21 @@ extension TreadmillLink: CBCentralManagerDelegate, CBPeripheralDelegate {
         }
         connectTimeout?.cancel()
         resetLiveNumbers()
-        armConfirmation(name: Self.displayName(peripheral.name))
+        if isTrustedConnection {
+            // Saved machine: no proof press. Wait (briefly) for a reading
+            // with the console's distance and clock, so a mid-workout
+            // connect can seed exactly like a proven one; see `ingest`.
+            let label = name(for: peripheral)
+            trustedFallback?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, self.isTrustedConnection, case .connecting = self.phase else { return }
+                self.confirmOwnership(name: label)
+            }
+            trustedFallback = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.trustedFirstReadingWait, execute: work)
+        } else {
+            armConfirmation(name: name(for: peripheral))
+        }
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {

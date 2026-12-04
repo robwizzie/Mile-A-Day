@@ -9,7 +9,10 @@
 //
 //  The flow is three steps, shown as such: FIND (hold the phone on the
 //  console, a warmer/colder meter), CONFIRM (press speed or GO once, so we
-//  know it's YOUR machine and not the neighbour's), COUNTING.
+//  know it's YOUR machine and not the neighbour's), COUNTING. A machine the
+//  user saved ("Save as my treadmill", `SavedTreadmills`) skips FIND and
+//  CONFIRM: it connects as soon as it's heard and counts at once, with an
+//  optional "Identify" press as reassurance.
 //
 
 import SwiftUI
@@ -114,6 +117,13 @@ struct TreadmillTrackerRow: View {
                     .opacity(0.8)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
+                if !link.isStale, link.activeSaved == nil {
+                    Text("Tap to save it as your treadmill")
+                        .madFont(size: 12, weight: .medium, design: .rounded)
+                        .opacity(0.7)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
             }
             Spacer(minLength: 8)
             Image(systemName: "chevron.right")
@@ -170,6 +180,8 @@ struct TreadmillConnectSheet: View {
     /// Set when the proof lands while the sheet is open: celebrate, then
     /// close on its own. Opening the sheet already-connected never does.
     @State private var justConfirmed = false
+    /// "Save as my treadmill" is open, with the name being typed.
+    @State private var savingName: String?
 
     private enum Step: Int { case find, confirm, counting }
 
@@ -207,8 +219,12 @@ struct TreadmillConnectSheet: View {
             guard connected else { return }
             MADHaptics.success()
             justConfirmed = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
-                if justConfirmed, link.isConnected { dismiss() }
+            // A saved machine just connected: stay open a moment longer so
+            // "Identify" is reachable; an unsaved one may get saved, so
+            // never close under the name field.
+            let delay = link.isTrustedConnection ? 3.0 : 1.6
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                if justConfirmed, link.isConnected, savingName == nil, link.identifyResult == nil { dismiss() }
             }
         }
         // Auto-connect to the machine the phone is lying on. Polled rather
@@ -309,7 +325,39 @@ struct TreadmillConnectSheet: View {
     }
 
     // Step 1
+    @ViewBuilder
     private var find: some View {
+        if link.lookingForSaved {
+            lookingForSaved
+        } else {
+            findOnConsole
+        }
+    }
+
+    /// A saved machine is connected the moment it's heard: no holding the
+    /// phone on the console. Falls back to `findOnConsole` on its own.
+    private var lookingForSaved: some View {
+        HStack(spacing: 12) {
+            ProgressView()
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Looking for \(savedNames)…")
+                    .madFont(size: 16, weight: .semibold)
+                    .lineLimit(2)
+                Text("Turn it on and it connects by itself.")
+                    .madFont(size: 13, weight: .medium)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var savedNames: String {
+        let names = link.savedMachines.map(\.name)
+        return names.count == 1 ? names[0] : String(localized: "your saved treadmills")
+    }
+
+    private var findOnConsole: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Hold your phone flat on your treadmill's screen.")
                 .madFont(size: 17, weight: .bold)
@@ -339,6 +387,40 @@ struct TreadmillConnectSheet: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
+            }
+
+            if !link.savedMachines.isEmpty {
+                savedList
+            }
+        }
+    }
+
+    /// The machines this phone connects to by itself, each with Forget.
+    private var savedList: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Saved treadmills")
+                .madFont(size: 13, weight: .bold)
+                .foregroundColor(.secondary)
+            ForEach(link.savedMachines) { machine in
+                HStack(spacing: 10) {
+                    Image(systemName: TreadmillFormat.glyph)
+                        .madFont(size: 14, weight: .semibold, maxScale: 1.15)
+                        .accessibilityHidden(true)
+                    Text(machine.name)
+                        .madFont(size: 15, weight: .semibold)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                    Spacer(minLength: 8)
+                    Button("Forget") { link.forget(machine.id) }
+                        .madFont(size: 14, weight: .semibold)
+                        .foregroundColor(MADTheme.Colors.madRed)
+                        .accessibilityLabel("Forget \(machine.name)")
+                }
+                .padding(12)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color.primary.opacity(0.06))
+                )
             }
         }
     }
@@ -468,7 +550,7 @@ struct TreadmillConnectSheet: View {
                     .foregroundColor(.green)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(justConfirmed ? "It's yours!" : "Connected to \(name)")
+                    Text(justConfirmed && !link.isTrustedConnection ? "It's yours!" : "Connected to \(name)")
                         .madFont(size: 17, weight: .bold)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
@@ -485,15 +567,124 @@ struct TreadmillConnectSheet: View {
                 metric(link.beltMiles.distanceFormatted, "From the belt")
             }
 
+            if let saved = link.activeSaved {
+                savedMachineControls(saved)
+            } else {
+                saveControls
+            }
+
             HStack(spacing: 12) {
                 secondaryButton("Disconnect") {
                     justConfirmed = false
+                    savingName = nil
                     link.disconnect()
                     scanStartedAt = Date()
-                    link.startScanning()
+                    // Don't snap straight back onto a saved machine.
+                    link.startScanning(allowQuickConnect: false)
                 }
                 primaryButton("Done") { dismiss() }
             }
+        }
+    }
+
+    /// Unsaved machine: offer to remember it (opt-in, named).
+    @ViewBuilder
+    private var saveControls: some View {
+        if let name = savingName {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Name this treadmill")
+                    .madFont(size: 14, weight: .bold)
+                TextField("Home treadmill", text: Binding(
+                    get: { name },
+                    set: { savingName = $0 }
+                ))
+                .madFont(size: 16, weight: .medium)
+                .textInputAutocapitalization(.sentences)
+                .submitLabel(.done)
+                .onSubmit { saveNow() }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color.primary.opacity(0.06))
+                )
+                Text("Next time it connects by itself, without holding your phone on it or pressing speed. Only save a treadmill that's yours.")
+                    .madFont(size: 12, weight: .medium)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 12) {
+                    secondaryButton("Cancel") { savingName = nil }
+                    primaryButton("Save") { saveNow() }
+                }
+            }
+        } else {
+            Button {
+                savingName = String(localized: "Home treadmill")
+            } label: {
+                Label("Save as my treadmill", systemImage: "bookmark")
+                    .madFont(size: 15, weight: .semibold)
+                    .foregroundColor(MADTheme.Colors.madRed)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func saveNow() {
+        guard let name = savingName else { return }
+        link.saveActive(name: name)
+        savingName = nil
+        MADHaptics.success()
+    }
+
+    /// Saved machine: an optional Identify press, and Forget.
+    private func savedMachineControls(_ saved: SavedTreadmill) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Saved as your treadmill. It connects by itself.")
+                .madFont(size: 13, weight: .medium)
+                .foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            identifyRow
+            Button("Forget this treadmill") { link.forget(saved.id) }
+                .madFont(size: 14, weight: .semibold)
+                .foregroundColor(MADTheme.Colors.madRed)
+        }
+    }
+
+    @ViewBuilder
+    private var identifyRow: some View {
+        switch link.identifyResult {
+        case nil:
+            secondaryButton("Identify") { link.identify() }
+                .accessibilityHint("Press speed on your treadmill to check this is the one connected")
+        case .watching?:
+            HStack(spacing: 10) {
+                ProgressView()
+                Text("Press speed ▲ once. Still counting either way.")
+                    .madFont(size: 14, weight: .semibold)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityElement(children: .combine)
+        case .matched?:
+            identifyResultRow(icon: "checkmark.circle.fill", color: .green,
+                              text: String(localized: "That's it. This is the treadmill you're on."))
+        case .notSeen?:
+            identifyResultRow(icon: "questionmark.circle.fill", color: .orange,
+                              text: String(localized: "Didn't see a change. If this isn't the one you're on, tap Disconnect."))
+        }
+    }
+
+    private func identifyResultRow(icon: String, color: Color, text: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: icon)
+                .madFont(size: 16, weight: .bold, maxScale: 1.15)
+                .foregroundColor(color)
+                .accessibilityHidden(true)
+            Text(text)
+                .madFont(size: 14, weight: .semibold)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            Button("OK") { link.dismissIdentify() }
+                .madFont(size: 14, weight: .semibold)
         }
     }
 
@@ -647,15 +838,25 @@ struct TreadmillWizardPanel: View {
         case .idle, .scanning:
             if link.searchTimedOut {
                 notFound
+            } else if link.lookingForSaved {
+                WizardPanel {
+                    HStack(spacing: 12) {
+                        ProgressView().tint(.white)
+                        Text("Looking for \(savedNames)…")
+                            .madFont(size: 16, weight: .semibold, design: .rounded)
+                            .lineLimit(2)
+                    }
+                }
             } else {
                 find
             }
-        case .connecting:
+        case .connecting(let name):
             WizardPanel {
                 HStack(spacing: 12) {
                     ProgressView().tint(.white)
-                    Text("Connecting…")
+                    Text(link.isTrustedConnection ? "Connecting to \(name)…" : "Connecting…")
                         .madFont(size: 16, weight: .semibold, design: .rounded)
+                        .lineLimit(2)
                 }
             }
         case .confirming:
@@ -780,6 +981,11 @@ struct TreadmillWizardPanel: View {
         .tint(.white)
     }
 
+    private var savedNames: String {
+        let names = link.savedMachines.map(\.name)
+        return names.count == 1 ? names[0] : String(localized: "your treadmill")
+    }
+
     private var meterCaption: String {
         if link.nearby.isEmpty { return "Looking for treadmills…" }
         let level = link.nearestSignal
@@ -845,11 +1051,15 @@ enum TreadmillWizardCopy {
     static func title(_ link: TreadmillLink, activityNoun: String) -> String {
         switch link.phase {
         case .idle, .scanning:
-            return link.searchTimedOut ? "Couldn't find your treadmill" : "Hold your phone on the treadmill"
+            if link.searchTimedOut { return String(localized: "Couldn't find your treadmill") }
+            if link.lookingForSaved { return String(localized: "Looking for your treadmill") }
+            return String(localized: "Hold your phone on the treadmill")
         case .confirming: return "Press GO on the treadmill"
         case .unconfirmed: return "Is this your treadmill?"
-        case .connected: return "It's yours!"
-        case .connecting: return "Found a treadmill"
+        case .connected(let name):
+            return link.isTrustedConnection ? String(localized: "Connected to \(name)") : "It's yours!"
+        case .connecting(let name):
+            return link.isTrustedConnection ? String(localized: "Found \(name)") : "Found a treadmill"
         case .failed, .unauthorized, .bluetoothOff: return "Couldn't connect"
         }
     }
@@ -857,6 +1067,9 @@ enum TreadmillWizardCopy {
     static func subtitle(_ link: TreadmillLink, activityNoun: String) -> String {
         switch link.phase {
         case .idle, .scanning:
+            if link.lookingForSaved, !link.searchTimedOut {
+                return String(localized: "Your saved treadmill connects by itself once it's on.")
+            }
             return link.searchTimedOut
                 ? "Many gym treadmills can connect, but not all of them. That's normal."
                 : "Lay it flat on the treadmill's screen. Many gym treadmills can connect, but not all."

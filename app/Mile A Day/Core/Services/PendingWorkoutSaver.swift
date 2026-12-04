@@ -41,6 +41,10 @@ struct PendingWorkoutSave: Codable {
     let stagedAt: Date
     /// Optional for the persisted-Codable reason (ios.md).
     var attempts: Int?
+    /// The calories the finish decided (`WorkoutEnergyEstimate.resolve`:
+    /// the Watch's, heart rate's or the gait estimate), so a re-save writes
+    /// the same number. nil for walks staged by an older build.
+    var activeKilocalories: Double? = nil
 
     /// Metadata key carrying `sessionId` on the saved `HKWorkout`.
     static let sessionMetadataKey = "MAD_tracked_session"
@@ -123,6 +127,29 @@ final class PendingWorkoutSaver {
     private var isRetrying = false
     private var healthManager: HealthKitManager { HealthKitManager.shared }
     private var healthStore: HKHealthStore { HealthKitManager.shared.healthStore }
+
+    /// Whether Health already holds the workout this tracker session saved
+    /// (`sessionMetadataKey`). The tracker asks before resuming a run on
+    /// disk: a finish that got as far as the save but not the cleanup (the
+    /// app froze or was killed on the recap) must not come back as a live
+    /// run, with the Watch kept recording under it, on every launch.
+    static func healthHasWorkout(sessionId: String) async -> Bool {
+        let predicate = HKQuery.predicateForObjects(
+            withMetadataKey: PendingWorkoutSave.sessionMetadataKey,
+            allowedValues: [sessionId]
+        )
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            let query = HKSampleQuery(
+                sampleType: HKObjectType.workoutType(),
+                predicate: predicate,
+                limit: 1,
+                sortDescriptors: nil
+            ) { _, samples, _ in
+                continuation.resume(returning: !(samples ?? []).isEmpty)
+            }
+            HealthKitManager.shared.healthStore.execute(query)
+        }
+    }
 
     private init() {}
 
@@ -253,10 +280,13 @@ final class PendingWorkoutSaver {
             ))
         }
         if !healthManager.isActiveEnergySharingDenied(),
-           let energy = WorkoutEnergyEstimate.sample(
+           let energy = save.activeKilocalories.flatMap({
+               WorkoutEnergyEstimate.sample(kilocalories: $0, start: save.startDate, end: save.endDate)
+           }) ?? WorkoutEnergyEstimate.sample(
                meters: meters,
                activeSeconds: save.activeSeconds,
                bodyMassKilograms: nil,
+               gait: WorkoutEnergyEstimate.gait(for: HKWorkoutActivityType(rawValue: save.activityTypeRaw)),
                start: save.startDate,
                end: save.endDate
            ) {

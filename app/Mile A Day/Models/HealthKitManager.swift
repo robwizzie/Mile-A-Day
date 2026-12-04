@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import HealthKit
 import WidgetKit
@@ -1692,6 +1693,26 @@ final class MADWatchBridge: NSObject {
     private var lastPushedHash: Int = 0
     private var lastFacePushHash: Int = 0
 
+    #if os(iOS)
+    /// Run Plans v2: the coming week's runnable plan days for the Watch
+    /// (`PlanRunDay.json(_:)`), written only by the iPhone-only
+    /// `PlanRunWatchSync`. PERSISTED, not in-memory: most pushes (including
+    /// background HealthKit launches) happen before `RunPlanV2Store` exists,
+    /// and a context without the key deletes the Watch's copy.
+    /// nil = no plan (or signed out): the key is left out on purpose.
+    static let planRunJSONKey = "MAD_watchPlanRunDaysV2"
+    var planRunJSON: String? {
+        get { UserDefaults.standard.string(forKey: Self.planRunJSONKey) }
+        set {
+            if let newValue {
+                UserDefaults.standard.set(newValue, forKey: Self.planRunJSONKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: Self.planRunJSONKey)
+            }
+        }
+    }
+    #endif
+
     private override init() { super.init() }
 
     func activate() {
@@ -1761,10 +1782,17 @@ final class MADWatchBridge: NSObject {
         if let flameyChoice { payload["flameyChoice"] = flameyChoice }
         if let flameySignup { payload["flameySignup"] = flameySignup }
 
+        // Run Plans v2 (Mile A Day+): the coming week's sessions, so the Watch
+        // can coach today's even after midnight with the phone app closed.
+        // Omitted when there is none — the context REPLACES the last one, so a
+        // missing key is how the Watch learns the plan is gone.
+        let planRunJSON = self.planRunJSON
+        if let planRunJSON { payload[PlanRunDay.contextKey] = planRunJSON }
+
         // Hash on the value-bearing fields only (not the timestamp) so we don't
         // re-send identical state. Token + id are included so a token change
         // forces a re-push.
-        let stableHash = "\(payload["streak"] ?? 0)|\(payload["todayMiles"] ?? 0)|\(payload["goalMiles"] ?? 0)|\(payload["firstName"] ?? "")|\(payload["name"] ?? "")|\(authToken ?? "")|\(backendUserId ?? "")|\(tokensReady)|\(flameyOwned)|\(flameyChoice?.hashValue ?? 0)|\(flameySignup ?? 0)".hashValue
+        let stableHash = "\(payload["streak"] ?? 0)|\(payload["todayMiles"] ?? 0)|\(payload["goalMiles"] ?? 0)|\(payload["firstName"] ?? "")|\(payload["name"] ?? "")|\(authToken ?? "")|\(backendUserId ?? "")|\(tokensReady)|\(flameyOwned)|\(flameyChoice?.hashValue ?? 0)|\(flameySignup ?? 0)|\(planRunJSON ?? "")".hashValue
         if stableHash == lastPushedHash { return }
         lastPushedHash = stableHash
 
@@ -1847,6 +1875,13 @@ final class MADWatchBridge: NSObject {
                 hk.heldStreakTokens = tokens
             }
             WatchFlameyWardrobe.apply(context: context)
+            // Run Plans v2. Only from a FULL context (`flameyOwned` is always
+            // in one): the watch-face path (`didReceiveUserInfo`) carries a
+            // subset without this key, and reading its absence there as "no
+            // plan" would wipe today's session.
+            if context["flameyOwned"] != nil {
+                WatchPlanRunStore.shared.apply(json: context[PlanRunDay.contextKey] as? String)
+            }
             userManager.saveUserData()
             WatchComplicationSync.update(streak: hk.retroactiveStreak, miles: hk.todaysDistance,
                                          goal: userManager.currentUser.goalMiles > 0 ? userManager.currentUser.goalMiles : 1.0)
@@ -1884,6 +1919,15 @@ extension MADWatchBridge: WCSessionDelegate {
 
     #if os(iOS)
     func sessionDidBecomeInactive(_ session: WCSession) { }
+
+    /// A Watch-only plan run's grade (`PlanRunWatchGrade`), queued on the
+    /// phone to upload once that workout syncs.
+    func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
+        guard let data = userInfo[PlanRunWatchGrade.userInfoKey] as? Data else { return }
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: .madWatchPlanRunGrade, object: data)
+        }
+    }
 
     func sessionDidDeactivate(_ session: WCSession) {
         // Required when switching watches; re-activate to keep working with the
@@ -2749,3 +2793,2068 @@ extension Notification.Name {
     static let madHistoryFloorLifted = Notification.Name("madHistoryFloorLifted")
 }
 
+
+// MARK: - Run Plans v2: live plan run (iPhone + Watch)
+//
+// Run Plans (Mile A Day+): the server plans every session as a list of
+// segments (warm up, reps, recoveries, cool down). Both the iPhone's
+// `PlanRunCoachV2` and the Watch's `WatchWorkoutManager` walk those segments
+// during a run and decide WHEN to say something, so the shapes, the walking
+// and the cue timing live HERE: this file is compiled into both targets and
+// the Watch target can't see new iPhone files. Same rule as `WorkoutDedup`:
+// Foundation only, no SwiftUI, no app types. Nothing here invents a plan
+// number — distances, durations, paces, speeds and HR bands all arrive from
+// the server; this only measures the run against them. The WORDS are each
+// platform's own (the phone speaks sentences, the Watch shows a few words).
+
+/// One block of a planned session. Paces are seconds per MILE, HR in bpm.
+/// `index` is the block's position in the server's `day.segments`, which is
+/// what the grade upload names.
+struct PlanRunSegment: Codable, Equatable {
+    var index: Int
+    /// warmup | steady | work | recover | cooldown | walk
+    var kind: String
+    var distanceMiles: Double?
+    var durationSeconds: Double?
+    var targetPace: Double?
+    /// Fastest allowed.
+    var paceLow: Double?
+    /// Slowest allowed.
+    var paceHigh: Double?
+    /// The treadmill cue (`3600 / target`, 0.1 mph).
+    var speedMph: Double?
+    var hrLow: Double?
+    var hrHigh: Double?
+    var zone: Int?
+    /// pace | hr | pace_and_hr | effort
+    var scoreBy: String?
+    /// How it should feel, for runners without heart rate.
+    var feel: String?
+    var rep: Int?
+    var reps: Int?
+
+    var isWork: Bool { kind == "work" }
+    var isRecover: Bool { kind == "recover" }
+    var isWarmup: Bool { kind == "warmup" }
+    var isCooldown: Bool { kind == "cooldown" }
+    var isWalk: Bool { kind == "walk" }
+
+    /// Measured by distance (else by time, else open-ended).
+    var isDistanceBased: Bool { (distanceMiles ?? 0) > 0 }
+    var isDurationBased: Bool { !isDistanceBased && (durationSeconds ?? 0) > 0 }
+
+    /// Paces that count as on target: the server's band when it sent one,
+    /// else ±10 s/mi around the target. nil = no pace target (easy jog, walk).
+    var paceBand: ClosedRange<Double>? {
+        if let low = paceLow, let high = paceHigh, low > 0, high >= low { return low...high }
+        guard let target = targetPace, target > 0 else { return nil }
+        return (target - 10)...(target + 10)
+    }
+
+    /// The band to hold once the coach moved the target (`adjusted`, s/mi):
+    /// the plan's band width, centred on the moved target. nil adjusted = the
+    /// plan's band.
+    func effectiveBand(adjusted: Double?) -> ClosedRange<Double>? {
+        guard let adjusted, adjusted > 0 else { return paceBand }
+        let half = paceBand.map { max(5, ($0.upperBound - $0.lowerBound) / 2) } ?? 10
+        return (adjusted - half)...(adjusted + half)
+    }
+
+    /// The pace to quote: the target, else the band's middle.
+    var quotedPace: Double? {
+        if let targetPace, targetPace > 0 { return targetPace }
+        guard let band = paceBand else { return nil }
+        return (band.lowerBound + band.upperBound) / 2
+    }
+
+    /// Seconds this block should take (nil when it can't be known).
+    var expectedSeconds: Double? {
+        if isDurationBased { return durationSeconds }
+        if isDistanceBased, let miles = distanceMiles, let pace = quotedPace { return miles * pace }
+        return nil
+    }
+
+    /// Reps under 2 minutes are coached on pace only (research rule 16): HR
+    /// can't catch up inside one.
+    var isShortRep: Bool { isWork && (expectedSeconds ?? .infinity) < 120 }
+
+    /// Scored on heart rate (when there is any).
+    var scoresHeartRate: Bool { scoreBy == "hr" || scoreBy == "pace_and_hr" }
+
+    /// A stride: a short timed pick-up (20–40 s). Scored on its own ±4%
+    /// band, from when the runner (or the belt) reaches 95% of its speed.
+    var isStride: Bool { isWork && isDurationBased && (durationSeconds ?? 0) <= 40 }
+}
+
+/// One planned day as the live coach (and the Watch) needs it. The iPhone's
+/// app context carries the coming week's days as a JSON ARRAY under
+/// `contextKey`; the Watch picks the one dated today.
+struct PlanRunDay: Codable, Equatable {
+    static let contextKey = "runPlanV2Days"
+
+    /// The plan's local day, Gregorian `yyyy-MM-dd` (same as `RunPlanV2Date`).
+    var date: String
+    /// easy | long | tempo | intervals | race | calibration
+    var kind: String
+    var title: String
+    var subtitle: String?
+    var estDurationSeconds: Double?
+    var shoeId: String?
+    var shoeName: String?
+    var segments: [PlanRunSegment]
+    /// The server day's `version` this session was built from (the grade
+    /// upload's `prescription_version`). Optional: older pushes have none.
+    var version: Int? = nil
+    /// What a mid-run change may do today (the server day's `limits`,
+    /// contract §6). nil = an older server: no changes are offered.
+    /// Optional and last, like `version`: older builds' JSON has none.
+    var limits: PlanRunLimits? = nil
+    /// The tempo block a "Fast finish" turns the end of a steady block into:
+    /// the plan's own threshold pace, bands and HR (`PlanRunCoachV2.finishTemplate`).
+    /// nil = no fast finish on offer. Its length and index are set when used.
+    var finishBlock: PlanRunSegment? = nil
+
+    var isForToday: Bool { date == Self.dayKey(for: Date()) }
+
+    /// An easy or long run over 45 minutes: heart rate governs, the pace is
+    /// allowed to slow (research rule 16).
+    var holdsHeartRate: Bool {
+        (kind == "easy" || kind == "long") && (estDurationSeconds ?? 0) > 45 * 60
+    }
+
+    var isEasyDay: Bool { kind == "easy" || kind == "long" }
+
+    static func dayKey(for date: Date) -> String {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = .current
+        let c = cal.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
+    }
+
+    /// nil for no days (so the key is omitted).
+    static func json(_ days: [PlanRunDay]) -> String? {
+        guard !days.isEmpty, let data = try? JSONEncoder().encode(days) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func decodeDays(_ json: String?) -> [PlanRunDay] {
+        guard let json, let data = json.data(using: .utf8) else { return [] }
+        return (try? JSONDecoder().decode([PlanRunDay].self, from: data)) ?? []
+    }
+}
+
+// MARK: Mid-run changes (flexible-plan contract §6)
+
+/// The server's limits for a plan date (`ServedDay.limits`).
+struct PlanRunLimits: Codable, Equatable {
+    /// The date's spike limit: "Go longer" never takes the run past it.
+    var maxMi: Double?
+    /// Yesterday and tomorrow aren't hard: a fast finish is allowed.
+    var hardFinishOk: Bool?
+    /// Strides are allowed.
+    var stridesOk: Bool?
+}
+
+/// One change the runner made mid-run, sent with the grade (`audibles`).
+/// Snake-case keys: it IS the wire shape.
+struct PlanRunAudible: Codable, Equatable {
+    /// add_strides | fast_finish | go_longer | cut_short
+    var kind: String
+    /// The plan clock when it was made, seconds.
+    var at_s: Int
+    var detail: String?
+}
+
+/// A change the runner can make from the Details page.
+enum PlanRunChange: Equatable {
+    /// 4 × 20 s strides (60 s jog between) after the block in progress.
+    case addStrides
+    /// The last mile (or last third) of the current / last steady block at
+    /// the plan's tempo pace.
+    case fastFinish
+    /// More miles on the current steady block or the cool-down.
+    case goLonger(miles: Double)
+    /// The plan ends after the block in progress.
+    case cutShort
+
+    var kind: String {
+        switch self {
+        case .addStrides: return "add_strides"
+        case .fastFinish: return "fast_finish"
+        case .goLonger: return "go_longer"
+        case .cutShort: return "cut_short"
+        }
+    }
+}
+
+/// What can be changed right now, with the blocks each change would make
+/// (for the confirm). Empty = nothing on offer.
+struct PlanRunChangeOptions: Equatable {
+    /// One of the strides "Add strides" adds; nil = not on offer.
+    var stride: PlanRunSegment?
+    /// The tempo block "Fast finish" makes; nil = not on offer.
+    var fastFinish: PlanRunSegment?
+    /// True when the fast finish is the end of the block in progress.
+    var fastFinishInCurrent = false
+    /// Miles "Go longer" can add (0.5, 1), and the block it lengthens.
+    var longer: [Double] = []
+    var longerBlock: PlanRunSegment?
+    var longerInCurrent = false
+    var cutShort = false
+
+    var isEmpty: Bool { stride == nil && fastFinish == nil && longer.isEmpty && !cutShort }
+}
+
+/// Where the runner is in the plan, for one tick.
+struct PlanRunStatus: Codable, Equatable {
+    let index: Int
+    let segment: PlanRunSegment
+    let next: PlanRunSegment?
+    /// Time left in a duration segment.
+    let remainingSeconds: Double?
+    /// Distance left in a distance segment.
+    let remainingMiles: Double?
+    /// 0...1 through this segment (0 for an open-ended one).
+    let progress: Double
+    /// Seconds into this segment.
+    let segmentSeconds: Double
+    /// 1-based number of the current work segment, or of the one just run
+    /// during its recovery. nil before the first.
+    let workNumber: Int?
+    let workCount: Int
+    /// Work segments finished.
+    let workDone: Int
+    let finished: Bool
+
+    var isLastWork: Bool { segment.isWork && workNumber == workCount }
+    /// The number the NEXT work segment carries ("Interval 4 in 1:12").
+    var upcomingWorkNumber: Int { segment.isWork ? (workNumber ?? 0) + 1 : workDone + 1 }
+    /// The next work segment is the last one.
+    var nextIsLastWork: Bool { (next?.isWork ?? false) && upcomingWorkNumber == workCount }
+}
+
+/// Walks a plan's segments against the run's distance and clock. Value type,
+/// no timers: callers feed it from the tick they already have. Codable so a
+/// relaunched tracker can pick the plan up where it was.
+///
+/// `clock` must be WALL time minus manual pauses — never a moving clock that
+/// freezes while the runner stands, or a timed recovery spent standing
+/// would never end.
+struct PlanRunTracker: Codable, Equatable {
+    enum Change: Equatable {
+        /// First sample: the plan starts here.
+        case began
+        /// Moved into the segment at this position.
+        case advanced(Int)
+        case finished
+    }
+
+    /// Changes only through `revise` (a mid-run change), and only from the
+    /// block in progress on: what was run stays as it was.
+    private(set) var segments: [PlanRunSegment]
+    private(set) var index = 0
+    private(set) var finished = false
+    private var seeded = false
+    private var startMiles: Double = 0
+    private var startClock: Double = 0
+    /// 1-based work ordinal per position (nil for non-work segments).
+    private var workOrdinals: [Int?]
+    private(set) var workCount: Int
+
+    init(segments: [PlanRunSegment]) {
+        self.segments = segments
+        let counted = Self.ordinals(segments)
+        workOrdinals = counted.ordinals
+        workCount = counted.count
+    }
+
+    private static func ordinals(_ segments: [PlanRunSegment]) -> (ordinals: [Int?], count: Int) {
+        var ordinals: [Int?] = []
+        var count = 0
+        for segment in segments {
+            if segment.isWork {
+                count += 1
+                ordinals.append(count)
+            } else {
+                ordinals.append(nil)
+            }
+        }
+        return (ordinals, count)
+    }
+
+    var isEmpty: Bool { segments.isEmpty }
+
+    /// A mid-run change: the block in progress becomes `current` (nil = as it
+    /// is; same index, so its start and stats carry on) and everything after
+    /// it becomes `tail`. Blocks already run never change.
+    mutating func revise(current: PlanRunSegment?, tail: [PlanRunSegment]) {
+        guard !finished, segments.indices.contains(index) else { return }
+        var fresh = Array(segments[0..<index])
+        fresh.append(current ?? segments[index])
+        fresh.append(contentsOf: tail)
+        segments = fresh
+        let counted = Self.ordinals(fresh)
+        workOrdinals = counted.ordinals
+        workCount = counted.count
+    }
+
+    /// Advance on a new sample. Returns what changed, if anything. A distance
+    /// segment that overshoots hands the extra to the next one (GPS lands in
+    /// steps).
+    mutating func step(miles: Double, clock: Double) -> Change? {
+        guard !segments.isEmpty, !finished else { return nil }
+        guard seeded else {
+            seeded = true
+            startMiles = miles
+            startClock = clock
+            return .began
+        }
+        var moved = false
+        while index < segments.count, isComplete(segments[index], miles: miles, clock: clock) {
+            let segment = segments[index]
+            if segment.isDistanceBased {
+                startMiles += segment.distanceMiles ?? 0
+                startClock = clock
+            } else {
+                startClock += segment.durationSeconds ?? 0
+                startMiles = miles
+            }
+            if index == segments.count - 1 {
+                finished = true
+                return .finished
+            }
+            index += 1
+            moved = true
+        }
+        return moved ? .advanced(index) : nil
+    }
+
+    private func isComplete(_ segment: PlanRunSegment, miles: Double, clock: Double) -> Bool {
+        if segment.isDistanceBased {
+            // ~5 m of slack so a rep never hangs one GPS step short.
+            return miles - startMiles >= (segment.distanceMiles ?? 0) - 0.003
+        }
+        if segment.isDurationBased {
+            return clock - startClock >= (segment.durationSeconds ?? 0) - 0.5
+        }
+        return false
+    }
+
+    /// 1-based work number at a position: the work itself, or the last one
+    /// before it (a recovery belongs to the rep it follows).
+    func workNumber(at i: Int) -> Int? {
+        guard !workOrdinals.isEmpty else { return nil }
+        var probe = min(i, workOrdinals.count - 1)
+        while probe >= 0 {
+            if let n = workOrdinals[probe] { return n }
+            probe -= 1
+        }
+        return nil
+    }
+
+    func status(miles: Double, clock: Double) -> PlanRunStatus? {
+        guard !segments.isEmpty else { return nil }
+        let i = min(index, segments.count - 1)
+        let segment = segments[i]
+        let next: PlanRunSegment? = (!finished && i + 1 < segments.count) ? segments[i + 1] : nil
+        let seconds = seeded ? max(0, clock - startClock) : 0
+        let covered = seeded ? max(0, miles - startMiles) : 0
+
+        var remainingSeconds: Double?
+        var remainingMiles: Double?
+        var progress: Double = 0
+        if segment.isDistanceBased, let d = segment.distanceMiles {
+            remainingMiles = finished ? 0 : max(0, d - covered)
+            progress = finished ? 1 : min(1, covered / d)
+        } else if segment.isDurationBased, let t = segment.durationSeconds {
+            remainingSeconds = finished ? 0 : max(0, t - seconds)
+            progress = finished ? 1 : min(1, seconds / t)
+        }
+
+        let current = workOrdinals[i]
+        var done = 0
+        if let n = workNumber(at: i) { done = (current != nil && !finished) ? n - 1 : n }
+
+        return PlanRunStatus(
+            index: i, segment: segment, next: next,
+            remainingSeconds: remainingSeconds, remainingMiles: remainingMiles,
+            progress: progress, segmentSeconds: seconds,
+            workNumber: workNumber(at: i), workCount: workCount, workDone: done,
+            finished: finished)
+    }
+}
+
+/// Pace vs the segment's band, with a 2 s/mi dead band past its edges so a
+/// stride's drift is silence. Drift is quoted against the target.
+enum PlanRunPaceCall: Codable, Equatable {
+    case onTarget
+    /// Seconds per mile faster than target.
+    case fast(Double)
+    /// Seconds per mile slower than target.
+    case slow(Double)
+
+    static let deadBand: Double = 2
+
+    /// `adjusted`: the coach's moved target (`PlanRunCoachEngine.adjustedPace`),
+    /// so a runner who eased off when told to is never called slow for it.
+    static func judge(pace: Double?, segment: PlanRunSegment, adjusted: Double? = nil) -> PlanRunPaceCall? {
+        guard let pace, pace > 0, let band = segment.effectiveBand(adjusted: adjusted),
+              let target = adjusted ?? segment.quotedPace else { return nil }
+        if pace < band.lowerBound - deadBand { return .fast(max(1, target - pace)) }
+        if pace > band.upperBound + deadBand { return .slow(max(1, pace - target)) }
+        return .onTarget
+    }
+}
+
+enum PlanRunHRCall: Codable, Equatable {
+    /// Over the segment's ceiling.
+    case high(bpm: Int, ceiling: Int)
+    /// Climbing toward the ceiling, not over it yet: ease off now so it
+    /// never crosses (an easy run's zone 2 becoming zone 3).
+    case rising(bpm: Int, ceiling: Int)
+    /// Under the floor: an HR-scored rep's, or zone 2's on an easy block
+    /// (walking isn't zone 2).
+    case low(bpm: Int, floor: Int)
+    /// Easing off can't hold the zone any more (the target would drop below
+    /// a jog): walk a minute, run again once it's under `resumeUnder`.
+    case walk(bpm: Int, resumeUnder: Int)
+    /// After a walk break: heart rate is back down, run again.
+    case runAgain(bpm: Int)
+    /// Heart rate has settled low in the zone for 2 minutes: the eased
+    /// target steps back toward the plan.
+    case unwind(bpm: Int)
+}
+
+/// What the coach wants said on this tick. The text is each platform's.
+enum PlanRunEvent: Codable, Equatable {
+    /// First tick: the plan starts with `status.segment`.
+    case began
+    /// 10 seconds before the next segment.
+    case lead(PlanRunSegment)
+    /// "3, 2, 1, go" into the next segment.
+    case go(PlanRunSegment)
+    /// Into a new segment; `countedDown` = the lead and go were already said.
+    case advanced(countedDown: Bool)
+    case finished
+    case pace(PlanRunPaceCall)
+    case heartRate(PlanRunHRCall)
+    /// No heart rate: a reminder of how it should feel (the segment's own
+    /// words, or "" for the platform's default).
+    case feel(String)
+}
+
+/// Pace over the last `span` seconds from (clock, miles) samples: the coach's
+/// 15–20 s smoothing, so a correction answers what you're doing now without
+/// chasing a single GPS step.
+struct PlanRunPaceWindow {
+    private struct Point {
+        let clock: Double
+        let miles: Double
+    }
+
+    let span: Double
+    private var points: [Point] = []
+
+    init(span: Double = 20) { self.span = span }
+
+    mutating func reset() { points = [] }
+
+    mutating func add(clock: Double, miles: Double) {
+        if let last = points.last, last.clock >= clock { return }
+        points.append(Point(clock: clock, miles: miles))
+        while let first = points.first, clock - first.clock > span + 5 { points.removeFirst() }
+    }
+
+    /// Seconds per mile, nil while there's too little to say.
+    var pace: Double? {
+        guard let newest = points.last,
+              let anchor = points.first(where: { newest.clock - $0.clock <= span }) else { return nil }
+        let seconds = newest.clock - anchor.clock
+        let miles = newest.miles - anchor.miles
+        guard seconds >= 12, miles > 0.004 else { return nil }
+        let value = seconds / miles
+        guard value > 180, value < 3600 else { return nil }
+        return value
+    }
+}
+
+/// Heart rate averaged over the last 15 s of ticks.
+struct PlanRunHRWindow {
+    private struct Point {
+        let clock: Double
+        let bpm: Double
+    }
+
+    private var points: [Point] = []
+
+    mutating func reset() { points = [] }
+
+    mutating func add(clock: Double, bpm: Double?) {
+        if let last = points.last, last.clock >= clock { return }
+        while let first = points.first, clock - first.clock > 15 { points.removeFirst() }
+        guard let bpm, bpm > 30, bpm < 240 else { return }
+        points.append(Point(clock: clock, bpm: bpm))
+    }
+
+    var average: Double? {
+        guard points.count >= 3 else { return nil }
+        return points.map(\.bpm).reduce(0, +) / Double(points.count)
+    }
+}
+
+/// The 15 s heart-rate average over the last 90 s, to tell a heart rate
+/// that is still climbing from one that has levelled off.
+struct PlanRunHRTrend {
+    private struct Point {
+        let clock: Double
+        let bpm: Double
+    }
+
+    private var points: [Point] = []
+
+    mutating func reset() { points = [] }
+
+    mutating func add(clock: Double, average: Double?) {
+        if let last = points.last, last.clock >= clock { return }
+        while let first = points.first, clock - first.clock > 90 { points.removeFirst() }
+        guard let average else { return }
+        points.append(Point(clock: clock, bpm: average))
+    }
+
+    /// Beats per minute gained over the last minute, nil with under 45 s of data.
+    var risePerMinute: Double? {
+        guard let newest = points.last,
+              let old = points.first(where: { newest.clock - $0.clock <= 60 }),
+              newest.clock - old.clock >= 45 else { return nil }
+        return (newest.bpm - old.bpm) / (newest.clock - old.clock) * 60
+    }
+}
+
+/// How one segment went, for the grade upload (`POST /run-plans/grades`).
+struct PlanRunSegmentStats: Codable, Equatable {
+    var index: Int
+    /// Seconds judged: on heart rate when the segment is scored on it and
+    /// there is a heart rate (`PlanRunCoachEngine.score`), else on pace. The
+    /// first 15 s of a segment (the pace window catching up) and the heart
+    /// rate's lag (`hrGrace`) don't count. `fastSeconds` on heart rate =
+    /// over the ceiling (working too hard), `slowSeconds` = under the floor.
+    var scoredSeconds: Double = 0
+    var inBandSeconds: Double = 0
+    var fastSeconds: Double = 0
+    var slowSeconds: Double = 0
+    var hrSum: Double = 0
+    var hrSeconds: Double = 0
+    var actualSeconds: Double?
+    var actualMiles: Double?
+    /// Heart rate after the grace period only (`hrGrace`): the block's
+    /// settled average, without the climb at its start. Optional: stats
+    /// persisted by older builds have none.
+    var settledHrSum: Double?
+    var settledHrSeconds: Double?
+    /// Strides: pace × seconds while scored, for the stride's own pace.
+    var stridePaceSum: Double?
+    /// Strides: the runner reached 95% of the stride's speed.
+    var strideReached: Bool?
+
+    var avgPace: Double? {
+        guard let s = actualSeconds, let m = actualMiles, m > 0.01 else { return nil }
+        let pace = s / m
+        return pace > 180 && pace < 3600 ? pace : nil
+    }
+
+    var avgHR: Double? { hrSeconds > 0 ? hrSum / hrSeconds : nil }
+
+    var avgHRSettled: Double? {
+        guard let s = settledHrSeconds, s > 0, let sum = settledHrSum else { return nil }
+        return sum / s
+    }
+
+    /// A stride's pace over the part that counted (from 95% of its speed).
+    var stridePace: Double? {
+        guard let sum = stridePaceSum, scoredSeconds > 0 else { return nil }
+        return sum / scoredSeconds
+    }
+}
+
+/// Everything a relaunched tracker needs to pick the plan back up.
+struct PlanRunSnapshot: Codable, Equatable {
+    var day: PlanRunDay
+    var tracker: PlanRunTracker
+    var stats: [PlanRunSegmentStats]
+    var segmentStartClock: Double
+    var segmentStartMiles: Double
+    // Optional, so a snapshot from an older build still decodes.
+    var adjustedPace: Double? = nil
+    var hrCuesThisSegment: Int? = nil
+    var risingCuesThisSegment: Int? = nil
+    var lastMoveClock: Double? = nil
+    var walkResumeUnder: Int? = nil
+    var recorder: PlanRunSeriesRecorder? = nil
+    var cueLog: [PlanRunCueLog]? = nil
+    /// Mid-run changes so far (the tracker carries the revised segments).
+    var audibles: [PlanRunAudible]? = nil
+    /// The index the next added block gets.
+    var nextIndex: Int? = nil
+}
+
+/// What else the platform knows on a tick, for the run's series
+/// (`PlanRunSeriesRecorder`). All optional: the Watch passes none.
+struct PlanRunTickExtras {
+    /// Seconds since the heart rate was measured.
+    var hrAgeSeconds: Double? = nil
+    /// ftms | watch | gps | pedometer
+    var speedSource: String? = nil
+    var inclinePct: Double? = nil
+    var cadenceSpm: Double? = nil
+}
+
+/// One coach cue, for the series' `derived.cues` (did the runner follow it?).
+struct PlanRunCueLog: Codable, Equatable {
+    var t_s: Double
+    var kind: String
+    var target_before: Double?
+    var target_after: Double?
+}
+
+/// One 15-second row of the run (contract §2 `series.rows`), encoded as a
+/// positional array in `PlanRunSeries.cols` order.
+struct PlanRunSeriesRow: Codable, Equatable {
+    var t: Double
+    var hr: Double?
+    var hrAge: Double?
+    var speed: Double?
+    var src: String?
+    var incline: Double?
+    var cadence: Double?
+    var seg: Int
+    var target: Double?
+    var adjusted: Double?
+    var cue: String?
+
+    init(t: Double, hr: Double?, hrAge: Double?, speed: Double?, src: String?, incline: Double?,
+         cadence: Double?, seg: Int, target: Double?, adjusted: Double?, cue: String?) {
+        self.t = t; self.hr = hr; self.hrAge = hrAge; self.speed = speed; self.src = src
+        self.incline = incline; self.cadence = cadence; self.seg = seg; self.target = target
+        self.adjusted = adjusted; self.cue = cue
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.unkeyedContainer()
+        try c.encode((t).rounded())
+        func num(_ v: Double?, _ places: Double) throws {
+            if let v, v.isFinite { try c.encode((v * places).rounded() / places) } else { try c.encodeNil() }
+        }
+        try num(hr, 1)
+        try num(hrAge, 1)
+        try num(speed, 100)
+        if let src { try c.encode(src) } else { try c.encodeNil() }
+        try num(incline, 10)
+        try num(cadence, 1)
+        try c.encode(seg)
+        try num(target, 1)
+        try num(adjusted, 1)
+        if let cue { try c.encode(cue) } else { try c.encodeNil() }
+    }
+
+    init(from decoder: Decoder) throws {
+        var c = try decoder.unkeyedContainer()
+        func d() throws -> Double? { try c.decodeNil() ? nil : c.decode(Double.self) }
+        func str() throws -> String? { try c.decodeNil() ? nil : c.decode(String.self) }
+        t = try c.decode(Double.self)
+        hr = try d(); hrAge = try d(); speed = try d(); src = try str()
+        incline = try d(); cadence = try d()
+        seg = try c.decode(Int.self)
+        target = try d(); adjusted = try d(); cue = try str()
+    }
+}
+
+/// The run's 15-second series (contract §2).
+struct PlanRunSeries: Codable, Equatable {
+    var v = 1
+    var step_s = 15
+    var cols = ["t_s", "hr", "hr_age_s", "speed_mps", "speed_src", "incline_pct", "cadence_spm",
+                "seg", "target_pace_s", "adjusted_pace_s", "cue"]
+    var rows: [PlanRunSeriesRow]
+}
+
+/// Folds the 1 Hz ticks into 15-second rows: mean heart rate, speed from the
+/// distance covered (or the belt's mean speed), the latest incline/cadence,
+/// the block (server index), the plan's and the coach's target, and the
+/// first cue said in the window. At most 960 rows (4 hours).
+struct PlanRunSeriesRecorder: Codable, Equatable {
+    static let step: Double = 15
+    static let maxRows = 960
+
+    private(set) var rows: [PlanRunSeriesRow] = []
+    private var bucketStart: Double?
+    private var bucketMiles: Double = 0
+    private var hrSum: Double = 0
+    private var hrCount: Double = 0
+    private var hrAge: Double?
+    private var beltSum: Double = 0
+    private var beltCount: Double = 0
+    private var src: String?
+    private var incline: Double?
+    private var cadence: Double?
+    private var seg = 0
+    private var target: Double?
+    private var adjusted: Double?
+    private var cue: String?
+
+    mutating func add(clock: Double, miles: Double, bpm: Double?, beltMps: Double?, extras: PlanRunTickExtras,
+                      seg: Int, target: Double?, adjusted: Double?) {
+        if bucketStart == nil { bucketStart = clock; bucketMiles = miles }
+        if let bpm { hrSum += bpm; hrCount += 1 }
+        if let age = extras.hrAgeSeconds { hrAge = age }
+        if let beltMps { beltSum += beltMps; beltCount += 1 }
+        if let s = extras.speedSource { src = s }
+        if let i = extras.inclinePct { incline = i }
+        if let c = extras.cadenceSpm { cadence = c }
+        self.seg = seg
+        self.target = target
+        self.adjusted = adjusted
+        if let start = bucketStart, clock - start >= Self.step { flush(clock: clock, miles: miles) }
+    }
+
+    mutating func noteCue(_ kind: String) {
+        if cue == nil { cue = kind }
+    }
+
+    /// Closes the open window (the run ended).
+    mutating func finish(clock: Double, miles: Double) {
+        guard let start = bucketStart, clock - start >= 5 else { return }
+        flush(clock: clock, miles: miles)
+    }
+
+    private mutating func flush(clock: Double, miles: Double) {
+        guard let start = bucketStart else { return }
+        let seconds = max(1, clock - start)
+        let speed: Double? = beltCount > 0
+            ? beltSum / beltCount
+            : (miles >= bucketMiles ? (miles - bucketMiles) * 1609.344 / seconds : nil)
+        if rows.count < Self.maxRows {
+            rows.append(PlanRunSeriesRow(
+                t: start, hr: hrCount > 0 ? hrSum / hrCount : nil, hrAge: hrAge,
+                speed: speed.flatMap { $0 >= 0 && $0 < 12 ? $0 : nil }, src: src, incline: incline,
+                cadence: cadence, seg: seg, target: target, adjusted: adjusted, cue: cue))
+        }
+        bucketStart = clock
+        bucketMiles = miles
+        hrSum = 0; hrCount = 0; hrAge = nil; beltSum = 0; beltCount = 0; cue = nil
+    }
+}
+
+/// One rep of a work block, for `derived.reps`.
+struct PlanRunRepSummary: Codable, Equatable {
+    var seg: Int
+    var target_pace_s: Double?
+    var pace_s: Double?
+    var peak_speed_mps: Double?
+    var hr_peak: Double?
+    var hr_end: Double?
+    var hrr60: Double?
+    var cadence: Double?
+    var s_at_or_above_z5_low: Double?
+}
+
+/// How the runner answered a cue (contract §2 `derived.cues`).
+struct PlanRunCueSummary: Codable, Equatable {
+    var t_s: Double
+    var kind: String
+    var target_before: Double?
+    var target_after: Double?
+    /// Seconds until the speed moved 3%+ the way the cue asked; nil if it
+    /// never did (or the cue asked for no speed change).
+    var obeyed_after_s: Double?
+}
+
+/// What the plan learns from the run's series (contract §2 `derived`).
+/// Speeds in m/s, paces in s/mi, heart rate in bpm. Every field optional:
+/// a run without heart rate (no Watch) still sends what it has.
+struct PlanRunDerived: Codable, Equatable {
+    var hr_coverage_pct: Double?
+    var speed_coverage_pct: Double?
+    var source: String?
+    var indoor: Bool?
+    var warmup_end_s: Double?
+    var z2_speed_settled_mps: Double?
+    var z2_speed_end_mps: Double?
+    var speed_fade_pct_at_z2: Double?
+    var speed_at_ref_hr_mps: Double?
+    var ref_hr: Double?
+    var hr_per_mps: Double?
+    var decoupling_pct: Double?
+    var hr_slope_bpm_per_10min: Double?
+    var efficiency_factor: Double?
+    var avg_hr_settled: Double?
+    var time_in_zone_s: [Double]?
+    var above_ceiling_s: Double?
+    var walk_s: Double?
+    var reps: [PlanRunRepSummary]?
+    var stride_delta: Double?
+    var stride_reps_done: Int?
+    var cues: [PlanRunCueSummary]?
+}
+
+/// Builds `PlanRunDerived` from the series. Pure: shared by the phone and
+/// the Watch (a Watch-only plan run computes its own).
+///
+/// Science behind each number: decoupling = Friel's Pa:HR (speed per beat,
+/// first vs second half of the steady running; > 5% = aerobic durability
+/// still building, Maunder 2021); zone-2 speed = the speed held with HR in
+/// zone 2 once settled (minutes 10–20) vs the last 10 minutes; the HR-speed
+/// regression gives the speed at a reference HR (Buchheit 2014: submaximal
+/// HR at a fixed speed tracks fitness) and the runner's own bpm per m/s,
+/// which sizes the live coach's moves; HRR60 = HR drop in the minute after
+/// a rep (Daanen 2012). Walking = moving under 1.6 m/s (≈ 3.6 mph) on a run
+/// block, or a walk break the coach called.
+enum PlanRunDerivedBuilder {
+    static func compute(series rows: [PlanRunSeriesRow], segments: [PlanRunSegment], stats: [PlanRunSegmentStats],
+                        zones: [ClosedRange<Double>]?, cues: [PlanRunCueLog],
+                        source: String?, indoor: Bool?, avgHRSettled: Double?) -> PlanRunDerived {
+        var d = PlanRunDerived()
+        let step = PlanRunSeriesRecorder.step
+        d.source = source
+        d.indoor = indoor
+        d.avg_hr_settled = avgHRSettled.map { ($0 * 10).rounded() / 10 }
+        guard !rows.isEmpty else { return d }
+        let n = Double(rows.count)
+        d.hr_coverage_pct = round1(Double(rows.filter { $0.hr != nil }.count) / n * 100)
+        d.speed_coverage_pct = round1(Double(rows.filter { $0.speed != nil }.count) / n * 100)
+
+        var bySeg: [Int: PlanRunSegment] = [:]
+        for s in segments { bySeg[s.index] = s }
+        // The easy (zone-2) running: steady HR-scored blocks.
+        let z2Seg = segments.first { $0.kind == "steady" && ($0.scoreBy == "hr" || $0.zone == 2) && $0.hrHigh != nil }
+        let z2Band: ClosedRange<Double>? = {
+            if let z = zones, z.count >= 2 { return z[1] }
+            guard let hi = z2Seg?.hrHigh else { return nil }
+            return (z2Seg?.hrLow ?? (hi - 12))...hi
+        }()
+        func isSteady(_ r: PlanRunSeriesRow) -> Bool {
+            guard let seg = bySeg[r.seg] else { return false }
+            return seg.kind == "steady"
+        }
+        func walking(_ r: PlanRunSeriesRow) -> Bool {
+            guard let v = r.speed else { return false }
+            return v > 0.3 && v < 1.6
+        }
+
+        // Warm-up end: first window after 5:00 with HR inside zone 2.
+        if let band = z2Band {
+            d.warmup_end_s = rows.first { $0.t >= 300 && ($0.hr.map { band.contains($0) } ?? false) }?.t
+        }
+        let warm = d.warmup_end_s ?? 300
+        let running = rows.filter { isSteady($0) && $0.t >= warm && $0.hr != nil && ($0.speed ?? 0) >= 1.6 }
+
+        // Zone-2 speed, settled (minutes 10–20) and at the end (last 10).
+        if let band = z2Band {
+            let inZ = running.filter { band.contains($0.hr!) }
+            let settled = inZ.filter { $0.t >= 600 && $0.t < 1200 }.compactMap(\.speed)
+            let endT = (running.last?.t ?? 0) - 600
+            let ending = inZ.filter { $0.t >= max(endT, 1200) }.compactMap(\.speed)
+            d.z2_speed_settled_mps = median(settled).map(round2)
+            d.z2_speed_end_mps = median(ending).map(round2)
+            if let a = d.z2_speed_settled_mps, let b = d.z2_speed_end_mps, a > 0 {
+                d.speed_fade_pct_at_z2 = round1((a - b) / a * 100)
+            }
+        }
+
+        // HR = a + b·speed after warm-up, skipping 90 s after a 5%+ speed change.
+        var fit: [(Double, Double)] = []
+        var lastChange = -Double.infinity
+        var prevSpeed: Double?
+        for r in running {
+            guard let v = r.speed, let hr = r.hr else { continue }
+            if let p = prevSpeed, p > 0, abs(v - p) / p >= 0.05 { lastChange = r.t }
+            prevSpeed = v
+            if r.t - lastChange >= 90 { fit.append((v, hr)) }
+        }
+        if fit.count >= 8 {
+            let mx = fit.map(\.0).reduce(0, +) / Double(fit.count)
+            let my = fit.map(\.1).reduce(0, +) / Double(fit.count)
+            let sxx = fit.map { ($0.0 - mx) * ($0.0 - mx) }.reduce(0, +)
+            let sxy = fit.map { ($0.0 - mx) * ($0.1 - my) }.reduce(0, +)
+            if sxx > 0.01 {
+                let b = sxy / sxx
+                let a = my - b * mx
+                if b > 5, b < 120 {
+                    d.hr_per_mps = round1(b)
+                    let ref = z2Band.map { ($0.lowerBound + $0.upperBound) / 2 } ?? 147
+                    d.ref_hr = ref
+                    let v = (ref - a) / b
+                    if v > 0.5, v < 8 { d.speed_at_ref_hr_mps = round2(v) }
+                }
+            }
+        }
+
+        // Decoupling: speed per beat, first half vs second half (≥ 10 min).
+        let steadyRun = running.filter { !walking($0) }
+        if let first = steadyRun.first?.t, let last = steadyRun.last?.t, last - first >= 600 {
+            let mid = (first + last) / 2
+            func ef(_ rs: [PlanRunSeriesRow]) -> Double? {
+                let hr = rs.compactMap(\.hr).reduce(0, +), v = rs.compactMap(\.speed).reduce(0, +)
+                return hr > 0 ? v / hr : nil
+            }
+            if let a = ef(steadyRun.filter { $0.t < mid }), let b = ef(steadyRun.filter { $0.t >= mid }), a > 0 {
+                d.decoupling_pct = round1((a - b) / a * 100)
+            }
+            let hrMean = steadyRun.compactMap(\.hr).reduce(0, +) / Double(steadyRun.count)
+            let vMean = steadyRun.compactMap(\.speed).reduce(0, +) / Double(steadyRun.count)
+            if hrMean > 0 { d.efficiency_factor = round2(vMean * 60 / hrMean) }
+        }
+
+        // HR slope on constant-speed stretches (±2%, ≥ 5 min): drift at a
+        // fixed belt speed (Coyle & González-Alonso 2001).
+        var slopes: [(slope: Double, weight: Double)] = []
+        var stretch: [PlanRunSeriesRow] = []
+        func closeStretch() {
+            guard let a = stretch.first, let b = stretch.last, b.t - a.t >= 300 else { stretch = []; return }
+            let pts = stretch.compactMap { r in r.hr.map { (r.t, $0) } }
+            guard pts.count >= 6 else { stretch = []; return }
+            let mt = pts.map(\.0).reduce(0, +) / Double(pts.count)
+            let mh = pts.map(\.1).reduce(0, +) / Double(pts.count)
+            let stt = pts.map { ($0.0 - mt) * ($0.0 - mt) }.reduce(0, +)
+            let sth = pts.map { ($0.0 - mt) * ($0.1 - mh) }.reduce(0, +)
+            if stt > 0 { slopes.append((sth / stt * 600, b.t - a.t)) }
+            stretch = []
+        }
+        for r in running {
+            if let v = r.speed, let ref = stretch.first?.speed, ref > 0, abs(v - ref) / ref <= 0.02 {
+                stretch.append(r)
+            } else {
+                closeStretch()
+                stretch = [r]
+            }
+        }
+        closeStretch()
+        if !slopes.isEmpty {
+            let w = slopes.map(\.weight).reduce(0, +)
+            d.hr_slope_bpm_per_10min = round1(slopes.map { $0.slope * $0.weight }.reduce(0, +) / w)
+        }
+
+        // Time in zone (profile zones), above the block's ceiling, walking.
+        if let z = zones, z.count == 5 {
+            var t = [Double](repeating: 0, count: 5)
+            for r in rows { if let hr = r.hr, let i = z.firstIndex(where: { $0.contains(hr.rounded()) }) { t[i] += step } }
+            d.time_in_zone_s = t
+        }
+        d.above_ceiling_s = rows.filter { r in
+            guard let hr = r.hr, let hi = bySeg[r.seg]?.hrHigh else { return false }
+            return hr > hi + 2
+        }.count.toSeconds(step)
+        d.walk_s = rows.filter { r in
+            guard let seg = bySeg[r.seg], seg.kind == "steady" || seg.kind == "recover" else { return false }
+            return walking(r) || r.cue == "walk"
+        }.count.toSeconds(step)
+
+        // Reps (work blocks that aren't strides).
+        var reps: [PlanRunRepSummary] = []
+        let z5Low = zones.flatMap { $0.count == 5 ? $0[4].lowerBound : nil }
+        for (i, seg) in segments.enumerated() where seg.isWork && !seg.isStride {
+            let rs = rows.filter { $0.seg == seg.index }
+            guard !rs.isEmpty else { continue }
+            var rep = PlanRunRepSummary(seg: seg.index)
+            rep.target_pace_s = seg.quotedPace
+            rep.pace_s = stats.indices.contains(i) ? stats[i].avgPace.map { $0.rounded() } : nil
+            rep.peak_speed_mps = rs.compactMap(\.speed).max().map(round2)
+            rep.hr_peak = rs.compactMap(\.hr).max()
+            rep.hr_end = rs.last?.hr
+            if let endT = rs.last?.t, let end = rep.hr_end,
+               let after = rows.first(where: { $0.t >= endT + 60 && $0.t < endT + 90 })?.hr {
+                rep.hrr60 = (end - after).rounded()
+            }
+            let cad = rs.compactMap(\.cadence)
+            if !cad.isEmpty { rep.cadence = (cad.reduce(0, +) / Double(cad.count)).rounded() }
+            if let z5 = z5Low { rep.s_at_or_above_z5_low = rs.filter { ($0.hr ?? 0) >= z5 }.count.toSeconds(step) }
+            reps.append(rep)
+        }
+        if !reps.isEmpty { d.reps = reps }
+
+        // Strides: their pace (from 95% of the speed on) vs target.
+        var deltas: [Double] = []
+        var done = 0
+        for (i, seg) in segments.enumerated() where seg.isStride {
+            guard stats.indices.contains(i), let target = seg.quotedPace, target > 0 else { continue }
+            if stats[i].scoredSeconds >= 10 { done += 1 }
+            if let p = stats[i].stridePace { deltas.append(p / target - 1) }
+        }
+        if !deltas.isEmpty {
+            d.stride_delta = round3(deltas.reduce(0, +) / Double(deltas.count))
+            d.stride_reps_done = done
+        }
+
+        // Did the runner follow each cue (a 3%+ speed move the right way)?
+        var cueRows: [PlanRunCueSummary] = []
+        for c in cues {
+            var sum = PlanRunCueSummary(t_s: c.t_s, kind: c.kind, target_before: c.target_before, target_after: c.target_after)
+            let wantSlower: Bool?
+            switch c.kind {
+            case "high", "rising", "walk", "pace_fast": wantSlower = true
+            case "low", "unwind", "run_again", "pace_slow": wantSlower = false
+            default: wantSlower = nil
+            }
+            if let wantSlower, let at = rows.last(where: { $0.t <= c.t_s })?.speed, at > 0 {
+                let later = rows.first { r in
+                    guard r.t > c.t_s, r.t <= c.t_s + 300, let v = r.speed else { return false }
+                    return wantSlower ? v <= at * 0.97 : v >= at * 1.03
+                }
+                sum.obeyed_after_s = later.map { max(0, $0.t - c.t_s) }
+            }
+            cueRows.append(sum)
+        }
+        if !cueRows.isEmpty { d.cues = cueRows }
+        return d
+    }
+
+    private static func median(_ xs: [Double]) -> Double? {
+        guard !xs.isEmpty else { return nil }
+        let s = xs.sorted()
+        let m = s.count / 2
+        return s.count % 2 == 0 ? (s[m - 1] + s[m]) / 2 : s[m]
+    }
+    private static func round1(_ x: Double) -> Double { (x * 10).rounded() / 10 }
+    private static func round2(_ x: Double) -> Double { (x * 100).rounded() / 100 }
+    private static func round3(_ x: Double) -> Double { (x * 1000).rounded() / 1000 }
+}
+
+private extension Int {
+    func toSeconds(_ step: Double) -> Double { Double(self) * step }
+}
+
+extension Notification.Name {
+    /// The Watch sent a Watch-only plan run's grade (`PlanRunWatchGrade`
+    /// JSON as the object); `PlanRunCoachV2` queues it for upload.
+    static let madWatchPlanRunGrade = Notification.Name("madWatchPlanRunGrade")
+}
+
+/// A Watch-only plan run's grade, sent to the iPhone (`transferUserInfo`,
+/// key `planRunGrade`) to upload once that workout syncs.
+struct PlanRunWatchGrade: Codable, Equatable {
+    static let userInfoKey = "planRunGrade"
+    var date: String
+    var workoutUUID: String
+    var actualMiles: Double
+    var segments: [PlanRunSegmentStats]
+    var repPaces: [Double]
+    var avgHR: Double?
+    var series: PlanRunSeries?
+    var derived: PlanRunDerived?
+    var prescriptionVersion: Int?
+    var endedAt: Date
+}
+
+/// Decides, one tick at a time, what the plan coach should say. Rules
+/// (build spec §8, research rule 16):
+///  - Segment changes are counted down: a lead 10 s out, then "3, 2, 1, go".
+///    Distance segments use the smoothed pace (or belt speed) for the ETA.
+///  - Pace corrections from the 20 s window, outside the band plus a dead
+///    band, with a minimum gap and a per-segment cap ("fewer cues" doubles
+///    the gaps and lowers the cap). Never in the last 15 s of a segment.
+///  - Heart rate only when there is some, and only once it has had time to
+///    rise (`hrGrace`: the run's first 5 minutes, a block's first 90 s).
+///    On an HR block the coach is a dead-time-aware controller aimed at the
+///    zone's MIDDLE: a target move waits 2 minutes before the next (heart
+///    rate answers a speed change in 1–3 minutes), nothing is said while the
+///    heart rate is already falling after a move, the eased target UNWINDS
+///    back toward the plan once the heart rate has sat in the lower half of
+///    the zone for 2 minutes, and when easing off would mean shuffling
+///    slower than a jog it calls a walk break instead (run/walk, rule 19).
+///    Step size comes from the runner's own bpm-per-speed slope when known.
+///  - Tempo (`pace_and_hr`) work is paced; heart rate is only a ceiling
+///    guard after 3 minutes of the rep, and when it fires the rep's target
+///    eases a step like any other (every "ease off" moves the number on
+///    screen, Dec 1 2026). No HR on reps under 2 minutes.
+///  - The 10 s countdown runs on its own clock (`countdownLeft`): anchored
+///    when it starts, then pulled toward the live estimate by at most 0.35 s
+///    a tick, so it always falls (0.65–1.35 s a second) and never jumps.
+///  - No heart rate: how it should feel, at the start of a segment (the
+///    platform adds it) and every 10 minutes on a long easy block.
+struct PlanRunCoachEngine {
+    /// The day as it was served (its `segments` are the original
+    /// prescription; `liveDay` has the revised ones).
+    private(set) var day: PlanRunDay
+    var fewerCues: Bool
+    /// How long an added stride is: 20 s, 30 s on a treadmill (the belt
+    /// takes seconds to spin up; `PlanRunCoachV2.begin` stretches the plan's
+    /// own strides the same way). Not persisted: the platform sets it.
+    var strideSeconds: Double = 20
+    /// Mid-run changes, in order (the grade's `audibles`).
+    private(set) var audibles: [PlanRunAudible] = []
+    /// The index a block added mid-run gets: after every original one, so
+    /// the grade's per-segment stats never collide with the served day's.
+    private var nextIndex: Int
+    static let maxAudibles = 10
+    /// The runner's own heart-rate response, bpm per m/s (a previous run's
+    /// `derived.hr_per_mps`): sizes each target move. nil = 4% steps.
+    var hrPerMps: Double?
+    private(set) var tracker: PlanRunTracker
+    private(set) var status: PlanRunStatus?
+    /// Smoothed pace (or the belt's) this tick, seconds per mile.
+    private(set) var pace: Double?
+    /// 15 s average heart rate, nil without a source.
+    private(set) var heartRate: Double?
+    /// The pace (s/mi) the coach has moved this block to after a heart-rate
+    /// call: slower when it said ease off, faster when it said pick it up,
+    /// back toward the plan when it unwinds. What the screens show as the
+    /// target (the plan's number stays the plan's); nil = the plan's.
+    private(set) var adjustedPace: Double?
+    /// A walk break is on: run again once the heart rate is under this.
+    private(set) var walkResumeUnder: Int?
+    private(set) var stats: [PlanRunSegmentStats]
+    private(set) var recorder = PlanRunSeriesRecorder()
+    private(set) var cueLog: [PlanRunCueLog] = []
+
+    private var paceWindow = PlanRunPaceWindow(span: 20)
+    private var hrWindow = PlanRunHRWindow()
+    private var hrTrend = PlanRunHRTrend()
+    private var lastClock: Double?
+    private var lastMiles: Double = 0
+    private var segmentStartClock: Double = 0
+    private var segmentStartMiles: Double = 0
+    // Per-segment cue state.
+    private var leadFired = false
+    private var goFired = false
+    /// The clock (`tick`'s) at which the up-next countdown reaches 0; nil
+    /// while none runs.
+    private var countdownEnd: Double?
+    /// Seconds left on the up-next countdown (the last ~10 s of a block that
+    /// has a next one), what the screens show; nil while none runs. Never
+    /// rises, and falls about a second a second.
+    private(set) var countdownLeft: Double?
+    private var lastCueClock = -Double.infinity
+    private var lastPaceCueClock = -Double.infinity
+    private var lastHRCueClock = -Double.infinity
+    private var lastFeelClock = -Double.infinity
+    private var lastMoveClock = -Double.infinity
+    private var lowHalfSince: Double?
+    private var paceCuesThisSegment = 0
+    private var hrCuesThisSegment = 0
+    private var risingCuesThisSegment = 0
+    private var lastPaceCall: PlanRunPaceCall?
+
+    /// Slowest a block's eased target goes before the coach calls a walk
+    /// break instead: about 4.3 mph (13:57/mi, near the walk–run transition,
+    /// Hreljac 1993), or one step past the plan when the plan is that slow.
+    static func walkFloorPace(plan: Double) -> Double { max(837, plan * 1.04) }
+
+    init(day: PlanRunDay, fewerCues: Bool) {
+        self.day = day
+        self.fewerCues = fewerCues
+        tracker = PlanRunTracker(segments: day.segments)
+        stats = day.segments.map { PlanRunSegmentStats(index: $0.index) }
+        nextIndex = (day.segments.map(\.index).max() ?? -1) + 1
+    }
+
+    /// Resume a relaunched run. The first tick after this does NOT re-announce.
+    init(snapshot: PlanRunSnapshot, fewerCues: Bool) {
+        day = snapshot.day
+        self.fewerCues = fewerCues
+        tracker = snapshot.tracker
+        stats = snapshot.stats.count == snapshot.tracker.segments.count
+            ? snapshot.stats
+            : snapshot.tracker.segments.map { PlanRunSegmentStats(index: $0.index) }
+        segmentStartClock = snapshot.segmentStartClock
+        segmentStartMiles = snapshot.segmentStartMiles
+        lastCueClock = snapshot.segmentStartClock
+        adjustedPace = snapshot.adjustedPace
+        hrCuesThisSegment = snapshot.hrCuesThisSegment ?? 0
+        risingCuesThisSegment = snapshot.risingCuesThisSegment ?? 0
+        lastMoveClock = snapshot.lastMoveClock ?? -Double.infinity
+        walkResumeUnder = snapshot.walkResumeUnder
+        recorder = snapshot.recorder ?? PlanRunSeriesRecorder()
+        cueLog = snapshot.cueLog ?? []
+        audibles = snapshot.audibles ?? []
+        let top = (snapshot.day.segments + snapshot.tracker.segments).map(\.index).max() ?? -1
+        nextIndex = max(snapshot.nextIndex ?? 0, top + 1)
+    }
+
+    var snapshot: PlanRunSnapshot {
+        PlanRunSnapshot(day: day, tracker: tracker, stats: stats,
+                        segmentStartClock: segmentStartClock, segmentStartMiles: segmentStartMiles,
+                        adjustedPace: adjustedPace, hrCuesThisSegment: hrCuesThisSegment,
+                        risingCuesThisSegment: risingCuesThisSegment,
+                        lastMoveClock: lastMoveClock.isFinite ? lastMoveClock : nil,
+                        walkResumeUnder: walkResumeUnder, recorder: recorder, cueLog: cueLog,
+                        audibles: audibles.isEmpty ? nil : audibles, nextIndex: nextIndex)
+    }
+
+    var isFinished: Bool { tracker.finished }
+
+    /// The day as it is being run: the served day with the revised segments.
+    var liveDay: PlanRunDay {
+        var live = day
+        live.segments = tracker.segments
+        return live
+    }
+
+    /// The run's final prescription when the runner changed it, else nil.
+    var revisedSegments: [PlanRunSegment]? { audibles.isEmpty ? nil : tracker.segments }
+
+    /// The plan's tempo block arrived after the run began (the phone reads
+    /// the plan's threshold pace from the server).
+    mutating func setFinishBlock(_ block: PlanRunSegment?) {
+        day.finishBlock = block
+    }
+
+    /// One tick. `clock` = wall time minus manual pauses; `miles` = the run's
+    /// distance; `beltPace` = the paired treadmill's speed as a pace (it wins
+    /// over GPS/pedometer); `heartRate` = the latest bpm, nil without a source
+    /// (callers pass nil once a reading is 20 s old).
+    mutating func tick(clock: Double, miles: Double, beltPace: Double?, heartRate bpm: Double?,
+                       extras: PlanRunTickExtras = PlanRunTickExtras()) -> [PlanRunEvent] {
+        paceWindow.add(clock: clock, miles: miles)
+        pace = beltPace ?? paceWindow.pace
+        hrWindow.add(clock: clock, bpm: bpm)
+        heartRate = hrWindow.average
+        hrTrend.add(clock: clock, average: heartRate)
+        let dt = lastClock.map { min(max(clock - $0, 0), 3) } ?? 0
+        lastClock = clock
+        lastMiles = miles
+
+        let before = status
+        let change = tracker.step(miles: miles, clock: clock)
+        guard let fresh = tracker.status(miles: miles, clock: clock) else { return [] }
+        if let before, dt > 0 { score(before, dt: dt, clock: clock) }
+        status = fresh
+
+        var events: [PlanRunEvent]
+        switch change {
+        case .some(.began):
+            startSegment(clock: clock, miles: miles)
+            events = [.began]
+        case .some(.advanced):
+            if let before { closeSegment(before.index, clock: clock, miles: miles) }
+            let countedDown = leadFired && goFired
+            startSegment(clock: clock, miles: miles)
+            events = [.advanced(countedDown: countedDown)]
+        case .some(.finished):
+            closeSegment(fresh.index, clock: clock, miles: miles)
+            countdownEnd = nil
+            countdownLeft = nil
+            events = [.finished]
+        case .none:
+            events = fresh.finished ? [] : (cue(fresh, clock: clock).map { [$0] } ?? [])
+        }
+        for event in events { log(event, clock: clock) }
+        recorder.add(clock: clock, miles: miles, bpm: bpm,
+                     beltMps: beltPace.map { 1609.344 / $0 }, extras: extras,
+                     seg: fresh.segment.index, target: fresh.segment.quotedPace, adjusted: adjustedPace)
+        return events
+    }
+
+    /// The run ended: close the segment in progress and the series.
+    mutating func close(clock: Double, miles: Double) {
+        recorder.finish(clock: clock, miles: miles)
+        guard !tracker.finished, let status else { return }
+        closeSegment(status.index, clock: clock, miles: miles)
+    }
+
+    /// Paces of the work segments that were run, seconds per mile.
+    var repPaces: [Double] {
+        zip(tracker.segments, stats).compactMap { segment, stat in
+            segment.isWork && !segment.isStride ? stat.avgPace : nil
+        }
+    }
+
+    /// Time-weighted average heart rate over the run.
+    var averageHeartRate: Double? {
+        let seconds = stats.map(\.hrSeconds).reduce(0, +)
+        guard seconds > 0 else { return nil }
+        return stats.map(\.hrSum).reduce(0, +) / seconds
+    }
+
+    /// The run's average heart rate after each block's grace period.
+    var averageHeartRateSettled: Double? {
+        let seconds = stats.compactMap(\.settledHrSeconds).reduce(0, +)
+        guard seconds > 0 else { return nil }
+        return stats.compactMap(\.settledHrSum).reduce(0, +) / seconds
+    }
+
+    // MARK: Mid-run changes (contract §6)
+
+    /// What one change would do: the block in progress (nil = unchanged),
+    /// every block after it, and the block it makes or lengthens.
+    private struct Revision {
+        var current: PlanRunSegment?
+        var tail: [PlanRunSegment]
+        var made: PlanRunSegment?
+        var inCurrent: Bool
+        var detail: String
+    }
+
+    /// The changes on offer right now. nil = none can be: no server limits
+    /// (an older server), the plan is done, or ten changes were made.
+    func changeOptions() -> PlanRunChangeOptions? {
+        guard day.limits != nil, !tracker.finished, audibles.count < Self.maxAudibles else { return nil }
+        var options = PlanRunChangeOptions()
+        if let r = revision(.addStrides) { options.stride = r.made }
+        if let r = revision(.fastFinish) {
+            options.fastFinish = r.made
+            options.fastFinishInCurrent = r.inCurrent
+        }
+        for extra in [0.5, 1.0] {
+            guard let r = revision(.goLonger(miles: extra)) else { continue }
+            options.longer.append(extra)
+            options.longerBlock = r.made
+            options.longerInCurrent = r.inCurrent
+        }
+        options.cutShort = revision(.cutShort) != nil
+        return options
+    }
+
+    /// Makes a change: the block in progress and everything after it are
+    /// replaced (blocks already run, and this block's start and stats, are
+    /// kept); added blocks get indexes after every original one. False when
+    /// the change isn't on offer.
+    @discardableResult
+    mutating func revise(_ change: PlanRunChange) -> Bool {
+        guard day.limits != nil, !tracker.finished, audibles.count < Self.maxAudibles,
+              let r = revision(change) else { return false }
+        let position = tracker.index
+        tracker.revise(current: r.current, tail: r.tail)
+        let kept = (0...position).map { i in
+            stats.indices.contains(i) ? stats[i] : PlanRunSegmentStats(index: tracker.segments[i].index)
+        }
+        stats = kept + r.tail.map { PlanRunSegmentStats(index: $0.index) }
+        nextIndex = max(nextIndex, (tracker.segments.map(\.index).max() ?? -1) + 1)
+        // The countdown was for the old next block, or the old length.
+        let clock = lastClock ?? 0
+        countdownEnd = nil
+        countdownLeft = nil
+        leadFired = false
+        goFired = false
+        lastCueClock = clock
+        status = tracker.status(miles: lastMiles, clock: clock)
+        audibles.append(PlanRunAudible(kind: change.kind, at_s: Int(max(0, clock).rounded()), detail: r.detail))
+        return true
+    }
+
+    private func revision(_ change: PlanRunChange) -> Revision? {
+        guard let now = tracker.status(miles: lastMiles, clock: lastClock ?? 0), !now.finished,
+              tracker.segments.indices.contains(now.index) else { return nil }
+        let position = now.index
+        let current = tracker.segments[position]
+        let rest = Array(tracker.segments.dropFirst(position + 1))
+        let limits = day.limits
+
+        switch change {
+        case .addStrides:
+            guard limits?.stridesOk == true, !made(change), let pace = stridePace else { return nil }
+            var added: [PlanRunSegment] = []
+            var n = nextIndex
+            for rep in 1...4 {
+                added.append(PlanRunSegment(
+                    index: n, kind: "work", durationSeconds: strideSeconds, targetPace: pace,
+                    paceLow: pace, paceHigh: pace, speedMph: Self.mph(pace), scoreBy: "pace",
+                    feel: "Quick and relaxed, not a sprint.", rep: rep, reps: 4))
+                n += 1
+                if rep < 4 {
+                    added.append(PlanRunSegment(
+                        index: n, kind: "recover", durationSeconds: 60,
+                        feel: "Easy jog or walk. Let your breathing settle before the next one.",
+                        rep: rep, reps: 4))
+                    n += 1
+                }
+            }
+            let tail = added + rest
+            guard fits(current: current, tail: tail, now: now, strict: false) else { return nil }
+            return Revision(current: nil, tail: tail, made: added.first, inCurrent: false,
+                            detail: "4 x \(Int(strideSeconds)) s strides after block \(position + 1)")
+
+        case .fastFinish:
+            guard limits?.hardFinishOk == true, !made(change), let template = day.finishBlock,
+                  template.quotedPace != nil else { return nil }
+            if current.kind == "steady", let cut = finishCut(current, done: done(now)) {
+                let tempo = tempoBlock(template, like: current, length: cut.finish)
+                let tail = [tempo] + rest
+                guard fits(current: cut.keep, tail: tail, now: now, strict: false) else { return nil }
+                return Revision(current: cut.keep, tail: tail, made: tempo, inCurrent: true,
+                                detail: "last \(Self.lengthText(tempo)) of block \(position + 1) at tempo")
+            }
+            guard let j = rest.lastIndex(where: { $0.kind == "steady" }),
+                  let cut = finishCut(rest[j], done: 0) else { return nil }
+            let tempo = tempoBlock(template, like: rest[j], length: cut.finish)
+            var tail = rest
+            tail[j] = cut.keep
+            tail.insert(tempo, at: j + 1)
+            guard fits(current: current, tail: tail, now: now, strict: false) else { return nil }
+            return Revision(current: nil, tail: tail, made: tempo, inCurrent: false,
+                            detail: "last \(Self.lengthText(tempo)) of block \(position + 2 + j) at tempo")
+
+        case .goLonger(let extra):
+            guard extra > 0, let maxMi = limits?.maxMi, maxMi > 0 else { return nil }
+            if current.kind == "steady" || current.isCooldown, let longer = lengthened(current, by: extra) {
+                guard fits(current: longer, tail: rest, now: now, strict: true) else { return nil }
+                return Revision(current: longer, tail: rest, made: longer, inCurrent: true,
+                                detail: "+\(Self.milesText(extra)) mi on block \(position + 1)")
+            }
+            guard let j = rest.lastIndex(where: { $0.isCooldown }) ?? rest.lastIndex(where: { $0.kind == "steady" }),
+                  let longer = lengthened(rest[j], by: extra) else { return nil }
+            var tail = rest
+            tail[j] = longer
+            guard fits(current: current, tail: tail, now: now, strict: true) else { return nil }
+            return Revision(current: nil, tail: tail, made: longer, inCurrent: false,
+                            detail: "+\(Self.milesText(extra)) mi on block \(position + 2 + j)")
+
+        case .cutShort:
+            guard !rest.isEmpty else { return nil }
+            return Revision(current: nil, tail: [], made: nil, inCurrent: true,
+                            detail: "plan ended after block \(position + 1) of \(tracker.segments.count)")
+        }
+    }
+
+    private func made(_ change: PlanRunChange) -> Bool {
+        audibles.contains { $0.kind == change.kind }
+    }
+
+    /// How far into the block in progress, in its own unit (miles or seconds).
+    private func done(_ now: PlanRunStatus) -> Double {
+        let segment = now.segment
+        if segment.isDistanceBased, let d = segment.distanceMiles { return max(0, d - (now.remainingMiles ?? d)) }
+        if segment.isDurationBased, let t = segment.durationSeconds { return max(0, t - (now.remainingSeconds ?? t)) }
+        return 0
+    }
+
+    /// Splits a steady block for a fast finish: the last mile, or the last
+    /// third when that's shorter, never more than is left to run (with a
+    /// little room); at least a quarter mile (90 s on a timed block).
+    private func finishCut(_ block: PlanRunSegment, done: Double) -> (keep: PlanRunSegment, finish: Double)? {
+        if block.isDistanceBased, let d = block.distanceMiles {
+            let finish = (min(1, d / 3, d - done - 0.05) * 20).rounded(.down) / 20
+            guard finish >= 0.25 else { return nil }
+            var keep = block
+            keep.distanceMiles = ((d - finish) * 100).rounded() / 100
+            return (keep, finish)
+        }
+        if block.isDurationBased, let t = block.durationSeconds {
+            let mile = block.quotedPace ?? easyPace ?? .infinity
+            let finish = (min(mile, t / 3, t - done - 20) / 5).rounded(.down) * 5
+            guard finish >= 90 else { return nil }
+            var keep = block
+            keep.durationSeconds = t - finish
+            return (keep, finish)
+        }
+        return nil
+    }
+
+    /// The plan's tempo block, `length` long in `like`'s unit, as a new block.
+    private func tempoBlock(_ template: PlanRunSegment, like block: PlanRunSegment, length: Double) -> PlanRunSegment {
+        var tempo = template
+        tempo.index = nextIndex
+        tempo.kind = "work"
+        tempo.rep = nil
+        tempo.reps = nil
+        if block.isDistanceBased {
+            tempo.distanceMiles = length
+            tempo.durationSeconds = nil
+        } else {
+            tempo.distanceMiles = nil
+            tempo.durationSeconds = length
+        }
+        if tempo.speedMph == nil, let pace = tempo.quotedPace { tempo.speedMph = Self.mph(pace) }
+        return tempo
+    }
+
+    /// `block` with `extra` more miles (a timed block: that far at its pace).
+    private func lengthened(_ block: PlanRunSegment, by extra: Double) -> PlanRunSegment? {
+        var longer = block
+        if block.isDistanceBased, let d = block.distanceMiles {
+            longer.distanceMiles = ((d + extra) * 100).rounded() / 100
+            return longer
+        }
+        if block.isDurationBased, let t = block.durationSeconds, let pace = block.quotedPace ?? easyPace {
+            longer.durationSeconds = (t + extra * pace).rounded()
+            return longer
+        }
+        return nil
+    }
+
+    /// The revised run stays inside the server's check (total ≤ the larger of
+    /// the spike limit and the day's plan, plus a little) and, for `strict`
+    /// (Go longer), never past the spike limit, counting what was actually
+    /// run so far plus what's left.
+    private func fits(current: PlanRunSegment, tail: [PlanRunSegment], now: PlanRunStatus, strict: Bool) -> Bool {
+        guard let maxMi = day.limits?.maxMi, maxMi > 0 else { return !strict }
+        let before = tracker.segments.prefix(now.index).map(plannedMiles).reduce(0, +)
+        let ahead = tail.map(plannedMiles).reduce(0, +)
+        let planned = before + plannedMiles(current) + ahead
+        let left = max(0, plannedMiles(current) - doneMiles(now))
+        let run = lastMiles + left + ahead
+        if strict { return planned <= maxMi + 0.01 && run <= maxMi + 0.01 }
+        let original = day.segments.map(plannedMiles).reduce(0, +)
+        return planned <= max(maxMi, original) + 0.2
+    }
+
+    private func doneMiles(_ now: PlanRunStatus) -> Double {
+        if now.segment.isDistanceBased { return done(now) }
+        let pace = now.segment.quotedPace ?? easyPace ?? 600
+        return done(now) / pace
+    }
+
+    /// A block's planned miles (a timed block at its pace, else easy pace).
+    private func plannedMiles(_ segment: PlanRunSegment) -> Double {
+        if segment.isDistanceBased { return segment.distanceMiles ?? 0 }
+        guard segment.isDurationBased, let t = segment.durationSeconds else { return 0 }
+        let pace = segment.quotedPace ?? easyPace ?? 600
+        return pace > 0 ? t / pace : 0
+    }
+
+    /// The day's easy pace: its first easy-running block with a pace.
+    private var easyPace: Double? {
+        day.segments.first { !$0.isWork && !$0.isWalk && $0.quotedPace != nil }?.quotedPace
+    }
+
+    /// The day's own stride pace when it has strides, else its fastest work
+    /// pace, else a fifth quicker than easy.
+    private var stridePace: Double? {
+        let all = day.segments + tracker.segments
+        if let pace = all.first(where: { $0.isStride && $0.quotedPace != nil })?.quotedPace { return pace }
+        if let pace = all.filter(\.isWork).compactMap(\.quotedPace).min() { return pace }
+        return easyPace.map { ($0 * 0.8).rounded() }
+    }
+
+    private static func mph(_ pace: Double) -> Double? {
+        pace > 0 ? (3600 / pace * 10).rounded() / 10 : nil
+    }
+
+    private static func milesText(_ miles: Double) -> String {
+        var text = String(format: "%.2f", miles)
+        while text.hasSuffix("0") { text.removeLast() }
+        if text.hasSuffix(".") { text.removeLast() }
+        return text
+    }
+
+    private static func lengthText(_ segment: PlanRunSegment) -> String {
+        if segment.isDistanceBased, let d = segment.distanceMiles { return "\(milesText(d)) mi" }
+        return "\(Int((segment.durationSeconds ?? 0).rounded())) s"
+    }
+
+    private mutating func log(_ event: PlanRunEvent, clock: Double) {
+        let kind: String
+        switch event {
+        case .heartRate(let call):
+            switch call {
+            case .high: kind = "high"
+            case .rising: kind = "rising"
+            case .low: kind = "low"
+            case .walk: kind = "walk"
+            case .runAgain: kind = "run_again"
+            case .unwind: kind = "unwind"
+            }
+        case .pace(let call):
+            switch call {
+            case .fast: kind = "pace_fast"
+            case .slow: kind = "pace_slow"
+            case .onTarget: return
+            }
+        default:
+            return
+        }
+        recorder.noteCue(kind)
+        if cueLog.count < 200 {
+            cueLog.append(PlanRunCueLog(t_s: clock, kind: kind, target_before: lastTargetBefore,
+                                        target_after: adjustedPace ?? status?.segment.quotedPace))
+        }
+    }
+    private var lastTargetBefore: Double?
+
+    // MARK: Segments
+
+    private mutating func startSegment(clock: Double, miles: Double) {
+        segmentStartClock = clock
+        segmentStartMiles = miles
+        leadFired = false
+        goFired = false
+        countdownEnd = nil
+        countdownLeft = nil
+        paceCuesThisSegment = 0
+        hrCuesThisSegment = 0
+        risingCuesThisSegment = 0
+        adjustedPace = nil
+        walkResumeUnder = nil
+        lowHalfSince = nil
+        lastPaceCall = nil
+        // A segment change was just announced: every correction waits a full
+        // gap, and the feel reminder counts from here.
+        lastCueClock = clock
+        lastPaceCueClock = clock
+        lastHRCueClock = clock
+        lastFeelClock = clock
+        lastMoveClock = -Double.infinity
+    }
+
+    private mutating func closeSegment(_ position: Int, clock: Double, miles: Double) {
+        guard stats.indices.contains(position) else { return }
+        stats[position].actualSeconds = max(0, clock - segmentStartClock)
+        stats[position].actualMiles = max(0, miles - segmentStartMiles)
+    }
+
+    /// Heart rate lags effort by 1–3 minutes, so it isn't held to a band
+    /// until it has had time to get there: the run's first 5 minutes (you
+    /// can't start in zone 2; research rule 16), and each block's first
+    /// 90 s, or 2 minutes on a cool-down after harder running.
+    static func hrGrace(_ segment: PlanRunSegment, clock: Double, segmentSeconds: Double) -> Bool {
+        clock < 300 || segmentSeconds < (segment.isCooldown ? 120 : 90)
+    }
+
+    private mutating func score(_ status: PlanRunStatus, dt: Double, clock: Double) {
+        let position = status.index
+        guard stats.indices.contains(position), !status.finished else { return }
+        let segment = status.segment
+        if let bpm = heartRate {
+            stats[position].hrSum += bpm * dt
+            stats[position].hrSeconds += dt
+            if !Self.hrGrace(segment, clock: clock, segmentSeconds: status.segmentSeconds) {
+                stats[position].settledHrSum = (stats[position].settledHrSum ?? 0) + bpm * dt
+                stats[position].settledHrSeconds = (stats[position].settledHrSeconds ?? 0) + dt
+            }
+        }
+        // Strides: their own ±4% band, from the moment the runner (or the
+        // belt, which takes seconds to spin up) reaches 95% of the speed.
+        if segment.isStride, let target = segment.quotedPace, target > 0 {
+            guard let pace, pace > 0 else { return }
+            if stats[position].strideReached != true {
+                guard pace <= target / 0.95 else { return }
+                stats[position].strideReached = true
+            }
+            stats[position].scoredSeconds += dt
+            stats[position].stridePaceSum = (stats[position].stridePaceSum ?? 0) + pace * dt
+            if pace < target * 0.96 {
+                stats[position].fastSeconds += dt
+            } else if pace > target * 1.04 {
+                stats[position].slowSeconds += dt
+            } else {
+                stats[position].inBandSeconds += dt
+            }
+            return
+        }
+        guard status.segmentSeconds >= 15 else { return }
+        switch segment.scoreBy ?? "" {
+        case "effort":
+            // Judged by how it felt, not by a number.
+            return
+        case "hr" where segment.hrHigh != nil || segment.hrLow != nil:
+            // A walk break the coach called is the prescription on an HR
+            // day, not a miss.
+            if walkResumeUnder != nil {
+                stats[position].scoredSeconds += dt
+                stats[position].inBandSeconds += dt
+                return
+            }
+            if let bpm = heartRate {
+                // An HR-scored block is on target while the heart rate is in
+                // its zone, however much the pace had to slow to keep it there.
+                guard !Self.hrGrace(segment, clock: clock, segmentSeconds: status.segmentSeconds) else { return }
+                stats[position].scoredSeconds += dt
+                // A cool-down's heart rate is still coming down from the work.
+                let slack: Double = segment.isCooldown ? 8 : 2
+                if let high = segment.hrHigh, bpm > high + slack {
+                    stats[position].fastSeconds += dt
+                } else if let low = segment.hrLow, bpm < low - 3 {
+                    stats[position].slowSeconds += dt
+                } else {
+                    stats[position].inBandSeconds += dt
+                }
+                return
+            }
+            // No heart rate: pace stands in, but slowing down is never wrong
+            // on a day scored on heart rate.
+            guard let band = segment.paceBand, let pace else { return }
+            stats[position].scoredSeconds += dt
+            if pace < band.lowerBound {
+                stats[position].fastSeconds += dt
+            } else {
+                stats[position].inBandSeconds += dt
+            }
+            return
+        default:
+            // pace, pace_and_hr (pace governs tempo work), and the rest.
+            break
+        }
+        // Against the coach's moved target when it moved one: easing off
+        // when told to is on target.
+        guard let band = segment.effectiveBand(adjusted: adjustedPace), let pace else { return }
+        stats[position].scoredSeconds += dt
+        if pace < band.lowerBound {
+            stats[position].fastSeconds += dt
+        } else if pace > band.upperBound {
+            stats[position].slowSeconds += dt
+        } else {
+            stats[position].inBandSeconds += dt
+        }
+    }
+
+    // MARK: Cues
+
+    /// Starts, steers or drops the up-next countdown; returns its seconds left.
+    /// A distance block's end is only an estimate (distance arrives in
+    /// uneven steps, pace wobbles), so the countdown is anchored once at
+    /// ~10 s and then only nudged toward the estimate: it never jumps or
+    /// climbs. Dropped when the runner clearly stopped (estimate 15 s past it).
+    private mutating func runCountdown(_ status: PlanRunStatus, eta: Double?, clock: Double) -> Double? {
+        guard status.next != nil, !status.finished, let eta else {
+            countdownEnd = nil
+            countdownLeft = nil
+            return nil
+        }
+        if let end = countdownEnd {
+            let target = clock + eta
+            if target - end > 15 {
+                countdownEnd = nil
+                countdownLeft = nil
+                return nil
+            }
+            countdownEnd = end + min(max(target - end, -0.35), 0.35)
+        } else if eta <= 10.5, status.segmentSeconds >= 3 {
+            countdownEnd = clock + min(eta, 10)
+        }
+        guard let end = countdownEnd else { countdownLeft = nil; return nil }
+        // Never above the last value shown: a nudge can't make it climb.
+        let left = max(0, min(end - clock, countdownLeft ?? .infinity))
+        countdownLeft = left
+        return left
+    }
+
+    /// Seconds until this segment ends, nil when it can't be told.
+    private func eta(_ status: PlanRunStatus) -> Double? {
+        if let seconds = status.remainingSeconds { return seconds }
+        if let miles = status.remainingMiles, let pace = pace ?? status.segment.quotedPace { return miles * pace }
+        return nil
+    }
+
+    private mutating func cue(_ status: PlanRunStatus, clock: Double) -> PlanRunEvent? {
+        let segment = status.segment
+        let left = eta(status)
+        trackLowHalf(segment, clock: clock)
+
+        // The countdown outranks everything and ignores every gap: it has to
+        // land on time. The lead needs >5 s of runway for "3, 2, 1". Both
+        // read the countdown's own clock, so the voice and the screen agree.
+        let countdown = runCountdown(status, eta: left, clock: clock)
+        if let next = status.next, let countdown {
+            if !leadFired, countdown > 5, status.segmentSeconds >= 8 {
+                leadFired = true
+                lastCueClock = clock
+                return .lead(next)
+            }
+            if leadFired, !goFired, countdown <= 3.4 {
+                goFired = true
+                lastCueClock = clock
+                return .go(next)
+            }
+        }
+        if leadFired || countdown != nil { return nil }
+        // Quiet into a change: a correction now would only collide with it.
+        if status.next != nil, let left, left < 15 { return nil }
+        guard clock - lastCueClock >= (fewerCues ? 25 : 12) else { return nil }
+
+        if let call = heartRateCall(status, clock: clock) {
+            lastTargetBefore = adjustedPace ?? segment.quotedPace
+            adjust(for: call, segment: segment, clock: clock)
+            hrCuesThisSegment += 1
+            lastHRCueClock = clock
+            lastCueClock = clock
+            return .heartRate(call)
+        }
+        if let call = paceCall(status, clock: clock) {
+            lastTargetBefore = adjustedPace ?? segment.quotedPace
+            paceCuesThisSegment += 1
+            lastPaceCall = call
+            lastPaceCueClock = clock
+            lastCueClock = clock
+            return .pace(call)
+        }
+        // Every 10 minutes into a block, which only a long easy one reaches.
+        if heartRate == nil, !segment.isWork, !segment.isWalk,
+           clock - lastFeelClock >= (fewerCues ? 20 * 60 : 10 * 60) {
+            lastFeelClock = clock
+            lastCueClock = clock
+            return .feel(segment.feel ?? "")
+        }
+        return nil
+    }
+
+    /// The zone's middle: what the controller aims at.
+    private static func zoneMiddle(_ segment: PlanRunSegment) -> Double? {
+        let ceiling = (segment.hrHigh ?? 0) > 0 ? segment.hrHigh : nil
+        let floor = (segment.hrLow ?? 0) > 0 ? segment.hrLow : nil
+        switch (floor, ceiling) {
+        case let (f?, c?): return (f + c) / 2
+        case let (nil, c?): return c - 6
+        case let (f?, nil): return f + 6
+        default: return nil
+        }
+    }
+
+    /// When the heart rate entered the lower half of the zone (floor to
+    /// middle) and has stayed there; nil once it leaves.
+    private mutating func trackLowHalf(_ segment: PlanRunSegment, clock: Double) {
+        guard let bpm = heartRate, let mid = Self.zoneMiddle(segment) else { lowHalfSince = nil; return }
+        let floor = (segment.hrLow ?? 0) > 0 ? segment.hrLow! - 3 : -Double.infinity
+        if bpm <= mid, bpm >= floor {
+            if lowHalfSince == nil { lowHalfSince = clock }
+        } else {
+            lowHalfSince = nil
+        }
+    }
+
+    private mutating func heartRateCall(_ status: PlanRunStatus, clock: Double) -> PlanRunHRCall? {
+        let segment = status.segment
+        guard let bpm = heartRate else { return nil }
+        guard !segment.isShortRep else { return nil }
+        // Reps are coached on pace unless the plan scores them on HR.
+        if segment.isWork, !segment.scoresHeartRate { return nil }
+        let ceiling = (segment.hrHigh ?? 0) > 0 ? segment.hrHigh : nil
+        let floor = (segment.hrLow ?? 0) > 0 ? segment.hrLow : nil
+        guard ceiling != nil || floor != nil else { return nil }
+        let settled = !Self.hrGrace(segment, clock: clock, segmentSeconds: status.segmentSeconds)
+        guard settled else { return nil }
+        let slack: Double = segment.isCooldown ? 8 : 2
+        let trend = hrTrend.risePerMinute ?? 0
+        let sinceMove = clock - lastMoveClock
+        // Reminders while it stays out of the zone get a little further apart
+        // (60, 90, then 120 s; double with fewer cues), never capped.
+        let base: Double = fewerCues ? 120 : 60
+        let gapOK = clock - lastHRCueClock >= base * (1 + 0.5 * Double(min(hrCuesThisSegment, 2)))
+
+        // Tempo work: pace governs; heart rate only guards the ceiling after
+        // 3 minutes of the rep (VO₂ kinetics: HR keeps rising through it).
+        if segment.isWork, segment.scoreBy == "pace_and_hr" {
+            guard let ceiling, status.segmentSeconds >= 180, bpm > ceiling + slack, gapOK else { return nil }
+            return .high(bpm: Int(bpm.rounded()), ceiling: Int(ceiling.rounded()))
+        }
+
+        // A walk break: run again once it's well down.
+        if let resume = walkResumeUnder {
+            return bpm < Double(resume) ? .runAgain(bpm: Int(bpm.rounded())) : nil
+        }
+
+        if let ceiling, bpm > ceiling + slack {
+            // Already coming down after a move: give it time (dead time).
+            if trend <= -2, sinceMove < 180 { return nil }
+            guard gapOK else { return nil }
+            // Easing further would drop below a jog: walk instead.
+            if sinceMove >= 120, let plan = segment.quotedPace ?? pace,
+               (proposedSlower(plan: plan) ?? 0) > Self.walkFloorPace(plan: plan) {
+                return .walk(bpm: Int(bpm.rounded()), resumeUnder: Int((ceiling - 10).rounded()))
+            }
+            return .high(bpm: Int(bpm.rounded()), ceiling: Int(ceiling.rounded()))
+        }
+        // Climbing toward it: within 5 bpm of the ceiling and still rising
+        // (2+ bpm a minute), and the last move has had time to work.
+        if let ceiling, !segment.isCooldown, bpm >= ceiling - 5, trend >= 2, sinceMove >= 120, gapOK,
+           risingCuesThisSegment < (fewerCues ? 1 : 2) {
+            risingCuesThisSegment += 1
+            return .rising(bpm: Int(bpm.rounded()), ceiling: Int(ceiling.rounded()))
+        }
+        // Settled low in the zone for 2 minutes after an ease-off: give some
+        // speed back (unwind), one step at a time.
+        if let adjusted = adjustedPace, let plan = segment.quotedPace, adjusted > plan * 1.01,
+           let since = lowHalfSince, clock - since >= 120, sinceMove >= 120, trend < 2,
+           clock - lastHRCueClock >= 60 {
+            return .unwind(bpm: Int(bpm.rounded()))
+        }
+        // Under the floor: HR rises slowly, so not in the first 5 minutes
+        // of the run or 90 s of a block; never on a warm-up or cool-down
+        // (they're meant to be gentle), and only clearly under (3+ bpm).
+        guard let floorBpm = floor, clock >= 5 * 60, status.segmentSeconds >= 90,
+              !segment.isWarmup, !segment.isCooldown, sinceMove >= 120, gapOK else { return nil }
+        if bpm < floorBpm - (segment.isWork ? 5 : 3) {
+            return .low(bpm: Int(bpm.rounded()), floor: Int(floorBpm.rounded()))
+        }
+        return nil
+    }
+
+    /// The pace an ease-off would move to: from the slower of what they run
+    /// and the current target, by the runner's own bpm-per-speed slope
+    /// (aiming at the zone middle), else 4%; each move 2–8%.
+    private func proposedSlower(plan: Double) -> Double? {
+        guard let segment = status?.segment else { return nil }
+        let from = [pace, adjustedPace].compactMap { $0 }.max() ?? plan
+        var factor = 1.04
+        if let k = hrPerMps, k > 5, k < 120, let bpm = heartRate, let mid = Self.zoneMiddle(segment) {
+            let speed = 1609.344 / from
+            let newSpeed = speed - max(0, bpm - mid) / k
+            if newSpeed > 0 { factor = min(max(speed / newSpeed, 1.02), 1.08) }
+        }
+        return from * factor
+    }
+
+    /// Moves the block's target after a heart-rate call. Never slower than
+    /// the walk floor (that's a walk break) or past 35% faster than the plan.
+    /// Every ease-off or pick-up moves it at least 2% from the target on
+    /// screen, so what the coach says always shows as a new number (tempo
+    /// reps included: their ceiling guard eases the rep's target too).
+    private mutating func adjust(for call: PlanRunHRCall, segment: PlanRunSegment, clock: Double) {
+        guard let plan = segment.quotedPace ?? pace else { return }
+        let floorPace = Self.walkFloorPace(plan: plan)
+        let current = adjustedPace ?? plan
+        let now = [pace, adjustedPace].compactMap { $0 }
+        var next: Double?
+        switch call {
+        case .high:
+            next = min(max(proposedSlower(plan: plan) ?? plan * 1.04, current * 1.02), floorPace)
+        case .rising:
+            // Half a step: it's still under the ceiling.
+            let from = now.max() ?? plan
+            next = min(max(from, current) * 1.02, floorPace)
+        case .low:
+            next = min(now.min() ?? plan, current) / 1.04
+        case .unwind(let bpm):
+            // Well under the middle: straight back to the plan; else a step.
+            let mid = Self.zoneMiddle(segment) ?? Double(bpm)
+            let stepped = (adjustedPace ?? plan) / 1.04
+            next = Double(bpm) <= mid - 3 || stepped <= plan * 1.01 ? nil : stepped
+        case .walk(_, let resume):
+            walkResumeUnder = resume
+            lastMoveClock = clock
+            return
+        case .runAgain:
+            walkResumeUnder = nil
+            lowHalfSince = nil
+            next = floorPace
+        }
+        if let n = next {
+            adjustedPace = min(max(n, plan / 1.35), floorPace)
+            if let a = adjustedPace, abs(a - plan) / plan < 0.01 { adjustedPace = nil }
+        } else {
+            adjustedPace = nil
+        }
+        lastMoveClock = clock
+    }
+
+    private func paceCall(_ status: PlanRunStatus, clock: Double) -> PlanRunPaceCall? {
+        let segment = status.segment
+        // Scored on heart rate with a heart rate: it alone decides faster or
+        // slower (`heartRateCall`), so pace never argues with it.
+        if heartRate != nil, segment.scoreBy == "hr" { return nil }
+        // A stride's own band (±4%) is the score; the voice stays out of it.
+        if segment.isStride { return nil }
+        guard let call = PlanRunPaceCall.judge(pace: pace, segment: segment, adjusted: adjustedPace) else { return nil }
+        let gap: Double = segment.isWork ? (fewerCues ? 60 : 30) : (fewerCues ? 180 : 75)
+        guard paceCuesThisSegment < (fewerCues ? 2 : 3), clock - lastPaceCueClock >= gap else { return nil }
+        switch call {
+        case .onTarget:
+            // Only worth saying right after a correction landed.
+            guard !fewerCues, let previous = lastPaceCall, previous != .onTarget else { return nil }
+        case .fast:
+            guard status.segmentSeconds >= 20 else { return nil }
+        case .slow:
+            guard status.segmentSeconds >= (segment.isWork ? 30 : 60) else { return nil }
+            // Heart rate governs: easy runs over 45 minutes and HR-scored
+            // easy blocks let the pace slow.
+            if heartRate != nil, day.holdsHeartRate || segment.scoreBy == "hr" { return nil }
+            if day.isEasyDay, clock > 45 * 60 { return nil }
+        }
+        return call
+    }
+}
+
+/// "1:40", "1:02:10". Plan clocks, for both platforms.
+enum PlanRunFormat {
+    static func clock(_ seconds: Double) -> String {
+        let total = max(0, Int(seconds.rounded()))
+        let h = total / 3600, m = (total % 3600) / 60, s = total % 60
+        if h > 0 { return String(format: "%d:%02d:%02d", h, m, s) }
+        return String(format: "%d:%02d", m, s)
+    }
+}
+
+// MARK: - Phone run ⇄ Watch (mirrored workout session)
+
+/// What the iPhone and the Watch say to each other over a MIRRORED
+/// `HKWorkoutSession` (`sendToRemoteWorkoutSession(data:)`, iOS 17 /
+/// watchOS 10) while a run the iPhone records is live. The phone started
+/// the Watch's session (`startWatchApp(with:)`); the Watch's session is
+/// the heart-rate source and the wrist's plan screen, and it DISCARDS its
+/// own workout at the end: the phone's workout is the one saved.
+///
+/// Lives here because both targets compile this file. JSON, Foundation
+/// only. Add cases and fields (Optional), never rename: a phone and a
+/// Watch on different builds must still read what they know, and an
+/// unknown case simply fails to decode and is ignored.
+enum WorkoutMirrorMessage: Codable, Equatable {
+    /// Watch → phone: the latest heart rate and when the Watch measured it.
+    case heartRate(bpm: Double, at: Date)
+    /// Watch → phone, indoor runs: the Watch's step distance (miles) since
+    /// its session began, as of `at`. Never saved on the Watch; the phone
+    /// blends it with its own pedometer (`IndoorMotionFusion`). An older
+    /// phone can't decode it and drops it.
+    case motion(miles: Double, at: Date)
+    /// Watch → phone: the Watch session's measured active energy (kcal)
+    /// since it began, as of `at`. The phone writes this as the workout's
+    /// calories (`WorkoutEnergyEstimate`); an older phone drops it.
+    case energy(kcal: Double, at: Date)
+    /// Phone → Watch: the run as the phone measures it (every 2 s, and at
+    /// once when the plan coach fires an event).
+    case run(WorkoutMirrorRun)
+    /// Either way: the runner ended the run on this device. The Watch
+    /// ends its session and discards it; the phone ends and saves its run.
+    case ended
+
+    var encoded: Data? { try? JSONEncoder().encode(self) }
+
+    static func decode(_ data: Data) -> WorkoutMirrorMessage? {
+        try? JSONDecoder().decode(WorkoutMirrorMessage.self, from: data)
+    }
+}
+
+/// One phone → Watch update. The phone owns distance (GPS, pedometer or
+/// treadmill) and the plan coach; the Watch only mirrors them.
+struct WorkoutMirrorRun: Codable, Equatable {
+    /// When the phone sent it: events in a batch the Watch got late (it was
+    /// suspended) are shown, never tapped.
+    var at: Date
+    /// This run's distance, miles.
+    var miles: Double
+    /// Wall time minus manual pauses (the plan's clock).
+    var elapsed: Double
+    var paused: Bool
+    /// The plan day (`PlanRunDay.date`), nil for a run without a plan.
+    var planDate: String?
+    /// Where the run is in the plan: segment index, the segment itself
+    /// (kind, targets, HR band), its elapsed and remaining, the rep count.
+    var status: PlanRunStatus?
+    /// The coach's smoothed pace (or the belt's), seconds per mile.
+    var pace: Double?
+    /// The plan coach's events since the last update: the Watch taps and
+    /// shows its own few words for each (`WatchWorkoutManager.cue`).
+    var events: [PlanRunEvent]
+    /// The coach's moved target after a heart-rate call (s/mi); nil = the
+    /// plan's. Optional and last: an older Watch ignores it.
+    var adjustedPace: Double? = nil
+    /// A paired treadmill feeds this run: the wrist shows belt speed as the
+    /// target, like the phone. Optional and last, like `adjustedPace`.
+    var onTreadmill: Bool? = nil
+    /// The belt's speed, mph, 0.1 (`PlanRunCoachV2.beltMph`).
+    var beltMph: Double? = nil
+    /// Seconds left on the up-next countdown (`PlanRunCoachEngine.countdownLeft`),
+    /// so the wrist shows the phone's number; nil = none. Optional and last.
+    var countdown: Double? = nil
+    /// A walk break the coach called: run again under this bpm. Optional, last.
+    var walkResumeUnder: Int? = nil
+}
+
+#if os(watchOS)
+/// The plan days the iPhone last pushed. Watch-only; fed by
+/// `MADWatchBridge.apply` from a full app context, persisted by the system
+/// (`receivedApplicationContext`, re-applied at launch).
+final class WatchPlanRunStore: ObservableObject {
+    static let shared = WatchPlanRunStore()
+
+    @Published private(set) var days: [PlanRunDay] = []
+
+    /// Today's session, when one was pushed (read at render time, so it
+    /// rolls over at midnight without a new push).
+    var today: PlanRunDay? {
+        days.first { $0.isForToday && !$0.segments.isEmpty }
+    }
+
+    /// Called on the main thread from `MADWatchBridge.apply`.
+    func apply(json: String?) {
+        let fresh = PlanRunDay.decodeDays(json)
+        if fresh != days { days = fresh }
+    }
+}
+#endif
