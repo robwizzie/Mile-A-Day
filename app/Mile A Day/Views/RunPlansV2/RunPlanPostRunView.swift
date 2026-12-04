@@ -33,6 +33,8 @@ struct RunPlanPostRunView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 if let day {
+                    FlameySays(text: reaction(day.grade?.score), pose: pose(day.grade?.score),
+                               mood: (day.grade?.score ?? 0) >= 85 ? .party : .done)
                     gradeCard(day)
                     RunPlanEffortCard(model: effortModel)
                     if let summary = aiSummary ?? day.grade?.summary, !summary.isEmpty {
@@ -46,14 +48,9 @@ struct RunPlanPostRunView: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.horizontal, 4)
                 } else if polling {
-                    VStack(spacing: 12) {
-                        ProgressView().tint(.white)
-                        Text(String(localized: "Grading your run…"))
-                            .madFont(size: 14, weight: .bold, design: .rounded)
-                            .foregroundStyle(.white.opacity(0.6))
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 60)
+                    FlameySays(text: String(localized: "Grading your run…"), pose: .think, mood: .done)
+                        .padding(.top, 24)
+                    ProgressView().tint(.white).frame(maxWidth: .infinity)
                 } else {
                     RPV2Notice(icon: "clock", text: String(localized: "Your grade will show on your plan once this run syncs."))
                 }
@@ -74,6 +71,22 @@ struct RunPlanPostRunView: View {
         // The after-run coach pass waits while this is up (`workoutDidSync`).
         .onAppear { RunPlanPostRunView.openCount += 1 }
         .onDisappear { RunPlanPostRunView.openCount = max(0, RunPlanPostRunView.openCount - 1) }
+    }
+
+    // MARK: Flamey's reaction (the grade's own words stay in the card)
+
+    private func reaction(_ score: Int?) -> String {
+        guard let score else { return String(localized: "Run done. Here's how it went.") }
+        if score >= 85 { return String(localized: "That's how you follow a plan!") }
+        if score >= 65 { return String(localized: "Solid run. Here's how it went.") }
+        return String(localized: "Every run counts. Here's how it went.")
+    }
+
+    private func pose(_ score: Int?) -> FlameyPose {
+        guard let score else { return .present }
+        if score >= 85 { return .champ }
+        if score >= 65 { return .cheer }
+        return .present
     }
 
     // MARK: Grade

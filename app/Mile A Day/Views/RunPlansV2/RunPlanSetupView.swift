@@ -273,33 +273,67 @@ struct RunPlanSetupView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var model = RunPlanSetupModel()
     @State private var step = 1
+    /// The last move went forward (the next screen slides in from the right).
+    @State private var forward = true
     @ObservedObject private var store = RunPlanV2Store.shared
     @ObservedObject private var analyzer = RunFitnessAnalyzer.shared
     @State private var showConsent = false
+    /// The plan was just built: the finish moment, then the plan page.
+    @State private var built = false
 
     var body: some View {
+        ZStack {
+            if built {
+                RunPlanReadyView(day: store.current?.today ?? store.current?.next_run) { dismiss() }
+                    .transition(.opacity)
+            } else {
+                setup
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+
+    private var setup: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    switch step {
-                    case 1: RunPlanGoalsStep(model: model, profile: analyzer.profile)
-                    case 2: RunPlanEffortStep(model: model, profile: analyzer.profile)
-                    default: RunPlanFindingsStep(model: model, tier: store.coachTier)
+                VStack(alignment: .leading, spacing: 14) {
+                    switch screen {
+                    case .goal:
+                        RunPlanGoalsStep(model: model, profile: analyzer.profile, step: step, total: screens.count, part: .kind)
+                    case .target:
+                        RunPlanGoalsStep(model: model, profile: analyzer.profile, step: step, total: screens.count, part: .target)
+                    case .runs: effortStep(.runs)
+                    case .effort: effortStep(.effort)
+                    case .schedule: effortStep(.schedule)
+                    case .walkDays: effortStep(.walkDays)
+                    case .review:
+                        RunPlanFindingsStep(model: model, tier: store.coachTier, onEdit: { s in go(to: s) },
+                                            step: step, total: screens.count)
                     }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 4)
+                .padding(.bottom, 24)
+            }
+            // The one action stays in reach under every question.
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                VStack(spacing: 8) {
                     if let error = model.error {
                         RPV2Notice(icon: "exclamationmark.triangle.fill", text: error, tint: RPV2Colors.orange)
                     }
                     actionButton
-                        .padding(.top, 4)
                 }
                 .padding(.horizontal, 16)
-                .padding(.bottom, 24)
+                .padding(.top, 10)
+                .padding(.bottom, 8)
+                .background(Color.black.opacity(0.92))
             }
             // A fresh scroll view per step, so each opens at its top: the one
             // shared view kept step 1's offset (scrolled down to Next) and
             // showed step 2's walk-day options first, then jumped (Nov 30 2026).
             .id(step)
-            .transition(.opacity)
+            .transition(.asymmetric(insertion: .move(edge: forward ? .trailing : .leading).combined(with: .opacity),
+                                    removal: .opacity))
             .scrollDismissesKeyboard(.interactively)
             .background(Color.black.ignoresSafeArea())
             .navigationTitle(String(localized: "New plan"))
@@ -307,9 +341,9 @@ struct RunPlanSetupView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(step == 1 ? String(localized: "Cancel") : String(localized: "Back")) {
-                        if step == 1 { dismiss() } else { withAnimation { step -= 1 } }
+                        if step == 1 { dismiss() } else { go(to: step - 1) }
                     }
-                    .foregroundStyle(RPV2Colors.orange)
+                    .foregroundStyle(.white)
                 }
             }
             .sheet(isPresented: $showConsent) {
@@ -327,18 +361,40 @@ struct RunPlanSetupView: View {
         }
     }
 
+    /// One question per screen. A flexible plan has no walk-day question.
+    private enum Screen { case goal, target, runs, effort, schedule, walkDays, review }
+
+    private var screens: [Screen] {
+        [.goal, .target, .runs, .effort, .schedule] + (model.scheduleMode == .fixed ? [.walkDays] : []) + [.review]
+    }
+
+    private var screen: Screen { screens[min(max(step, 1), screens.count) - 1] }
+
+    private func effortStep(_ part: RunPlanEffortStep.Part) -> some View {
+        RunPlanEffortStep(model: model, profile: analyzer.profile, part: part, step: step, total: screens.count)
+    }
+
+    private func go(to target: Int) {
+        forward = target > step
+        withAnimation(.spring(response: 0.42, dampingFraction: 0.9)) { step = min(max(target, 1), screens.count) }
+    }
+
     @ViewBuilder
     private var actionButton: some View {
-        switch step {
-        case 1:
-            RPV2Button(title: String(localized: "Next")) { withAnimation { step = 2 }; model.refreshPreview() }
+        switch screen {
+        case .goal:
+            RPV2Button(title: String(localized: "Next")) { go(to: step + 1) }
+        case .target:
+            RPV2Button(title: String(localized: "Next")) { go(to: step + 1); model.refreshPreview() }
                 .disabled(!model.goalsValid)
                 .opacity(model.goalsValid ? 1 : 0.45)
-        case 2:
-            RPV2Button(title: String(localized: "Next")) { withAnimation { step = 3 } }
+        case .runs, .effort, .schedule:
+            RPV2Button(title: String(localized: "Next")) { go(to: step + 1) }
+        case .walkDays:
+            RPV2Button(title: String(localized: "Next")) { go(to: step + 1) }
                 .disabled(!model.effortValid)
                 .opacity(model.effortValid ? 1 : 0.45)
-        default:
+        case .review:
             RPV2Button(title: String(localized: "Build plan"), icon: "sparkles", isBusy: model.isBuilding) {
                 if store.ai.mode == .anthropic, !store.ai.hasAnthropicConsent {
                     showConsent = true
@@ -358,12 +414,90 @@ struct RunPlanSetupView: View {
         do {
             try await RunPlanCoach.createPlan(model.createRequest(), profile: analyzer.profile)
             MADHaptics.success()
-            dismiss()
+            withAnimation(.easeInOut(duration: 0.35)) { built = true }
         } catch let e as RunPlanV2Error {
             model.error = e.message
         } catch {
             model.error = RunPlanV2Error.offline.message
         }
+    }
+}
+
+/// The finish moment after "Build plan": Flamey jumps, the plan is ready and
+/// the first run is on the screen, then one button to the plan page.
+struct RunPlanReadyView: View {
+    let day: RunPlanV2Day?
+    let onDone: () -> Void
+
+    var body: some View {
+        // Scrolls when it has to (a short phone, large text); the button
+        // stays pinned either way.
+        ScrollView { content }
+        // His jump may pass the top edge; never cut it.
+        .scrollClipDisabled()
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            RPV2Button(title: String(localized: "See my plan"), action: onDone)
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+                .padding(.bottom, 8)
+                .background(Color.black.opacity(0.92))
+        }
+        .background(Color.black.ignoresSafeArea())
+    }
+
+    var content: some View {
+          VStack(spacing: 0) {
+            FlameyPosedFigure(look: FlameyFacts.planLook(mood: .party), pose: .jump, mood: .party,
+                              size: RPV2Layout.isShort ? 150 : 190)
+                .frame(height: RPV2Layout.isShort ? 150 : 190)
+                .rpv2Rise(0)
+            Text(String(localized: "Your plan is ready"))
+                .madFont(size: 34, weight: .black, design: .rounded, maxScale: 1.3)
+                .foregroundStyle(.white)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+                .padding(.top, 14)
+                .rpv2Rise(1)
+            Text(String(localized: "Built from your runs. I'll suggest changes as you go, and nothing changes without your yes."))
+                .madFont(size: 15, weight: .semibold, design: .rounded)
+                .foregroundStyle(.white.opacity(0.65))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 6)
+                .rpv2Rise(2)
+            if let day {
+                RPV2Card(stroke: RPV2Colors.tint(day.dayKind), radius: 22, padding: 16) {
+                    HStack(alignment: .center, spacing: 8) {
+                        RPV2Eyebrow(text: day.dateKey == RunPlanV2Date.todayKey()
+                                    ? String(localized: "First up · today")
+                                    : String(localized: "First up · \(RPV2Format.dayHeader(day.dateKey))"))
+                        Spacer(minLength: 4)
+                        RPV2KindPill(kind: day.dayKind)
+                    }
+                    Text(RPV2Format.title(day))
+                        .madFont(size: 30, weight: .black, design: .rounded, maxScale: 1.3)
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.6)
+                        .padding(.top, 4)
+                    if let sub = day.subtitle, !sub.isEmpty {
+                        Text(sub)
+                            .madFont(size: 13, weight: .heavy, design: .rounded)
+                            .foregroundStyle(.white.opacity(0.6))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.top, 4)
+                    }
+                }
+                .padding(.top, 22)
+                .rpv2Rise(3)
+            }
+          }
+          .padding(.horizontal, 16)
+          // Room over his head for a party hat and the jump.
+          .padding(.top, RPV2Layout.isShort ? 70 : 110)
+          .padding(.bottom, 20)
+          .frame(maxWidth: .infinity)
     }
 }
 
@@ -377,12 +511,12 @@ struct RunPlanChipFlow: View {
             ForEach(items, id: \.id) { item in
                 Button { MADHaptics.tap(); onTap(item.id) } label: {
                     Text(item.label)
-                        .madFont(size: 12, weight: .heavy, design: .rounded)
+                        .madFont(size: 14, weight: .heavy, design: .rounded)
                         .lineLimit(1)
-                        .foregroundStyle(item.on ? .black : .white.opacity(0.75))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Capsule().fill(item.on ? RPV2Colors.orange : Color.white.opacity(0.07)))
+                        .foregroundStyle(item.on ? .black : .white.opacity(0.8))
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 8)
+                        .background(Capsule().fill(item.on ? RPV2Colors.orange : Color.white.opacity(0.08)))
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(item.on ? .isSelected : [])
@@ -426,29 +560,22 @@ struct RunPlanEffortStep: View {
     @Bindable var model: RunPlanSetupModel
     let profile: RunPlanV2FitnessProfile?
     var showsHeader = true
+    /// Setup asks one of these per screen; nil (plan settings) shows them all.
+    var part: Part? = nil
+    var step = 2
+    var total = 3
+
+    enum Part { case runs, effort, schedule, walkDays }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if showsHeader {
-                RPV2StepHeader(step: String(localized: "Step 2 of 3"), title: String(localized: "How often, how much?"))
+        Group {
+            switch part {
+            case .runs: runsScreen
+            case .effort: effortScreen
+            case .schedule: scheduleScreen
+            case .walkDays: walkDaysScreen
+            case nil: everything
             }
-            runsCard
-            difficultyCard
-            scheduleSection
-            if model.scheduleMode == .fixed {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(String(localized: "Walk days")).madFont(size: 13, weight: .bold, design: .rounded)
-                    Text(String(localized: "\"Walk it off\": the days you don't run."))
-                        .madFont(size: 12, design: .rounded).foregroundStyle(.white.opacity(0.5))
-                }
-                walkOption(.builtIn, title: String(localized: "Built in"),
-                           text: String(localized: "The coach places them around your hard runs."))
-                walkOption(.fixed, title: String(localized: "Fixed days"), text: String(localized: "You pick the days."))
-                walkOption(.flexible, title: String(localized: "Flexible"),
-                           text: String(localized: "Walk when you want. I'll tell you when you've earned one, or when you need one."))
-            }
-            RPV2Notice(icon: "figure.walk", text: String(localized: "Walk days still keep your streak: 1 mile or 10k steps."),
-                       tint: RPV2Colors.mint, fill: RPV2Colors.green.opacity(0.12))
         }
         .onChange(of: model.runsPerWeek) { _, _ in model.refreshPreview() }
         .onChange(of: model.difficulty) { _, _ in model.refreshPreview() }
@@ -457,76 +584,181 @@ struct RunPlanEffortStep: View {
         .onChange(of: model.busyDays) { _, _ in model.refreshPreview() }
     }
 
+    // MARK: One question per screen (setup)
+
+    /// He stands for a light week, runs for a real one and jumps at seven.
+    private var runsPose: FlameyPose {
+        switch model.runsPerWeek {
+        case ...2: return .rest
+        case 7: return .jump
+        default: return .run
+        }
+    }
+
+    /// His effort matches the one picked.
+    private var effortPose: FlameyPose {
+        switch model.difficulty {
+        case .easy: return .rest
+        case .steady: return .present
+        case .push: return .run
+        case .allIn: return .champ
+        }
+    }
+
+    private var runsScreen: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            RPV2StepHeader(step: step, total: total, title: String(localized: "How many runs a week?"),
+                           pose: runsPose, mood: .ready)
+            RPV2BigAnswer(value: model.runsPerWeek == 1 ? String(localized: "1 run") : String(localized: "\(model.runsPerWeek) runs"),
+                          caption: runsCaptionText, captionTint: RPV2Colors.walk)
+                .padding(.vertical, 6)
+                .rpv2Rise(1)
+            runsPicker
+                .rpv2Rise(2)
+            hardSessionsLine
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(RPV2Colors.card))
+                .rpv2Rise(3)
+        }
+    }
+
+    private var effortScreen: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            RPV2StepHeader(step: step, total: total, title: String(localized: "How big should each week be?"),
+                           subtitle: String(localized: "Effort changes how much you run, not how many hard days."),
+                           pose: effortPose, mood: .ready)
+            RPV2BigAnswer(value: RPV2Format.difficultyLabel(model.difficulty), tint: RPV2Colors.orange)
+                .padding(.vertical, 6)
+                .rpv2Rise(1)
+            RunPlanDifficultySlider(value: $model.difficulty)
+                .padding(16)
+                .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(RPV2Colors.card))
+                .rpv2Rise(2)
+            volumeLine
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(RPV2Colors.card))
+                .rpv2Rise(3)
+        }
+    }
+
+    private var scheduleScreen: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            RPV2StepHeader(step: step, total: total, title: String(localized: "How should your plan work?"),
+                           subtitle: String(localized: "You can change this later in plan settings."),
+                           pose: .threeQuarterRight, mood: .ready)
+                .padding(.bottom, 4)
+            scheduleOption(.fixed, icon: "calendar", title: String(localized: "Fixed schedule"),
+                           text: String(localized: "Set days for each run. Today's run is ready when you are."))
+                .rpv2Rise(1)
+            scheduleOption(.flexible, icon: "shuffle", title: String(localized: "Flexible"),
+                           text: String(localized: "Pick each day's run with the coach, from what the week still needs."))
+                .rpv2Rise(2)
+        }
+    }
+
+    private var walkDaysScreen: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            RPV2StepHeader(step: step, total: total, title: String(localized: "Walk days"),
+                           subtitle: String(localized: "\"Walk it off\": the days you don't run."),
+                           pose: .peek, mood: .ready)
+                .padding(.bottom, 4)
+            walkOptions
+            walkNotice
+                .rpv2Rise(4)
+        }
+    }
+
+    @ViewBuilder
+    private var walkOptions: some View {
+        walkOption(.builtIn, icon: "sparkles", title: String(localized: "Built in"),
+                   text: String(localized: "The coach places them around your hard runs."))
+            .rpv2Rise(part == nil ? -1 : 1)
+        walkOption(.fixed, icon: "calendar", title: String(localized: "Fixed days"), text: String(localized: "You pick the days."))
+            .rpv2Rise(part == nil ? -1 : 2)
+        walkOption(.flexible, icon: "figure.walk", title: String(localized: "Flexible"),
+                   text: String(localized: "Walk when you want. I'll tell you when you've earned one, or when you need one."))
+            .rpv2Rise(part == nil ? -1 : 3)
+    }
+
+    private var walkNotice: some View {
+        RPV2Notice(icon: "figure.walk", text: String(localized: "Walk days still keep your streak: 1 mile or 10k steps."),
+                   tint: RPV2Colors.walk, fill: RPV2Colors.walk.opacity(0.12))
+    }
+
+    // MARK: Everything on one page (plan settings)
+
+    private var everything: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            runsCard
+            difficultyCard
+            scheduleSection
+                .padding(.top, 8)
+            if model.scheduleMode == .fixed {
+                VStack(alignment: .leading, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        RPV2SectionTitle(title: String(localized: "Walk days"))
+                        Text(String(localized: "\"Walk it off\": the days you don't run."))
+                            .madFont(size: 13, weight: .semibold, design: .rounded).foregroundStyle(.white.opacity(0.55))
+                    }
+                    walkOptions
+                }
+                .padding(.top, 8)
+            }
+            walkNotice
+        }
+    }
+
     // MARK: Schedule (fixed vs flexible)
 
     /// "How should your plan work?": a fixed schedule (with optional busy
     /// days), or a flexible week picked each day with the coach.
     private var scheduleSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(String(localized: "How should your plan work?")).madFont(size: 13, weight: .bold, design: .rounded)
+                RPV2SectionTitle(title: String(localized: "How should your plan work?"))
                 Text(String(localized: "You can change this later in plan settings."))
-                    .madFont(size: 12, design: .rounded).foregroundStyle(.white.opacity(0.5))
+                    .madFont(size: 13, weight: .semibold, design: .rounded).foregroundStyle(.white.opacity(0.55))
             }
-            scheduleOption(.fixed, title: String(localized: "Fixed schedule"),
+            scheduleOption(.fixed, icon: "calendar", title: String(localized: "Fixed schedule"),
                            text: String(localized: "Set days for each run. Today's run is ready when you are."))
-            scheduleOption(.flexible, title: String(localized: "Flexible"),
+            scheduleOption(.flexible, icon: "shuffle", title: String(localized: "Flexible"),
                            text: String(localized: "Pick each day's run with the coach, from what the week still needs."))
         }
     }
 
-    private func scheduleOption(_ mode: RunPlanV2ScheduleMode, title: String, text: String) -> some View {
-        let on = model.scheduleMode == mode
-        return VStack(alignment: .leading, spacing: 10) {
-            Button { MADHaptics.tap(); model.scheduleMode = mode } label: {
-                HStack(alignment: .top, spacing: 8) {
-                    RPV2CheckDot(on: on)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(title).madFont(size: 14, weight: .black, design: .rounded)
-                        Text(text).madFont(size: 12, design: .rounded).foregroundStyle(.white.opacity(0.55))
-                            .fixedSize(horizontal: false, vertical: true)
-                            .multilineTextAlignment(.leading)
-                    }
-                    Spacer(minLength: 0)
-                }
-                .foregroundStyle(.white)
-            }
-            .buttonStyle(.plain)
-            .accessibilityAddTraits(on ? .isSelected : [])
-            if on, mode == .fixed { busyDaysPicker }
-            if on, mode == .flexible {
+    private func scheduleOption(_ mode: RunPlanV2ScheduleMode, icon: String, title: String, text: String) -> some View {
+        RPV2ChoiceRow(title: title, text: text, icon: icon, on: model.scheduleMode == mode,
+                      action: { model.scheduleMode = mode }) {
+            if mode == .fixed { busyDaysPicker }
+            if mode == .flexible {
                 Text(RunPlanFlexCopy.restBankLine(runsPerWeek: model.runsPerWeek))
-                    .madFont(size: 12, weight: .medium, design: .rounded)
-                    .foregroundStyle(RPV2Colors.mint)
+                    .madFont(size: 13, weight: .semibold, design: .rounded)
+                    .foregroundStyle(.white.opacity(0.75))
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.leading, 28)
             }
         }
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(on ? RPV2Colors.orange.opacity(0.10) : RPV2Colors.card)
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(on ? RPV2Colors.orange : .clear, lineWidth: 1.5))
-        )
     }
 
     /// Fixed plans: "Days you're usually busy" (optional, up to 5). No hard
     /// session or long run lands on them.
     private var busyDaysPicker: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             Text(String(localized: "Days you're usually busy (optional)"))
-                .madFont(size: 12, weight: .bold, design: .rounded)
+                .madFont(size: 13, weight: .heavy, design: .rounded)
                 .foregroundStyle(.white.opacity(0.8))
-            HStack(spacing: 3) {
+            HStack(spacing: 4) {
                 ForEach(0..<7, id: \.self) { d in
                     let on = model.busyDays.contains(d)
                     let full = !on && model.busyDays.count >= RunPlanSetupModel.maxBusyDays
                     Button { MADHaptics.tap(); model.toggleBusyDay(d) } label: {
                         Text(Self.weekdayLetters[d])
-                            .madFont(size: 11, weight: .black, design: .rounded, maxScale: 1.3)
-                            .foregroundStyle(on ? .black : .white.opacity(0.6))
-                            .frame(maxWidth: .infinity, minHeight: 28)
-                            .background(RoundedRectangle(cornerRadius: 8).fill(on ? RPV2Colors.orange : Color.white.opacity(0.05)))
+                            .madFont(size: 13, weight: .black, design: .rounded, maxScale: 1.3)
+                            .foregroundStyle(on ? .black : .white.opacity(0.7))
+                            .frame(maxWidth: .infinity, minHeight: 36)
+                            .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(on ? RPV2Colors.orange : Color.white.opacity(0.07)))
                     }
                     .buttonStyle(.plain)
                     .disabled(full)
@@ -536,51 +768,45 @@ struct RunPlanEffortStep: View {
                 }
             }
             Text(String(localized: "No hard runs or long runs on these days."))
-                .madFont(size: 11, design: .rounded)
-                .foregroundStyle(.white.opacity(0.5))
+                .madFont(size: 12, weight: .semibold, design: .rounded)
+                .foregroundStyle(.white.opacity(0.55))
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(.leading, 28)
     }
 
     private var runsCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .firstTextBaseline) { runsTitle; Spacer(minLength: 6); runsCaption }
-                VStack(alignment: .leading, spacing: 2) { runsTitle; runsCaption }
-            }
+        VStack(alignment: .leading, spacing: 12) {
+            RPV2SectionTitle(title: String(localized: "Runs per week"), trailing: runsCaptionText)
+            runsPicker
+            hardSessionsLine
+        }
+        .padding(16)
+        .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(RPV2Colors.card))
+    }
+
+    private var runsPicker: some View {
             HStack(spacing: 4) {
                 ForEach(1...7, id: \.self) { n in
                     Button { MADHaptics.tap(); model.setRuns(n) } label: {
                         Text("\(n)")
-                            .madFont(size: 15, weight: .black, design: .rounded, maxScale: 1.3)
+                            .madFont(size: 17, weight: .black, design: .rounded, maxScale: 1.3)
                             .foregroundStyle(n == model.runsPerWeek ? .black : .white)
-                            .frame(maxWidth: .infinity, minHeight: 34)
-                            .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(n == model.runsPerWeek ? RPV2Colors.orange : Color.white.opacity(0.06)))
+                            .frame(maxWidth: .infinity, minHeight: 42)
+                            .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(n == model.runsPerWeek ? RPV2Colors.orange : Color.white.opacity(0.07)))
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(String(localized: "\(n) runs a week"))
                     .accessibilityAddTraits(n == model.runsPerWeek ? .isSelected : [])
                 }
             }
-            hardSessionsLine
-        }
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(RPV2Colors.card))
     }
 
-    private var runsTitle: some View {
-        Text(String(localized: "Runs per week")).madFont(size: 13, weight: .bold, design: .rounded)
-    }
-
-    private var runsCaption: some View {
-        Text(model.walkDayCount == 1
-             ? (model.scheduleMode == .flexible ? String(localized: "about 1 rest day") : String(localized: "1 walk day"))
-             : (model.scheduleMode == .flexible ? String(localized: "about \(model.walkDayCount) rest days")
-                                                : String(localized: "\(model.walkDayCount) walk days")))
-            .madFont(size: 11, weight: .heavy, design: .rounded)
-            .foregroundStyle(.white.opacity(0.45))
+    private var runsCaptionText: String {
+        model.walkDayCount == 1
+            ? (model.scheduleMode == .flexible ? String(localized: "about 1 rest day") : String(localized: "1 walk day"))
+            : (model.scheduleMode == .flexible ? String(localized: "about \(model.walkDayCount) rest days")
+                                               : String(localized: "\(model.walkDayCount) walk days"))
     }
 
     /// "4 runs → 2 hard sessions a week. The rest stay easy (about 80% of
@@ -592,7 +818,7 @@ struct RunPlanEffortStep: View {
                 .foregroundStyle(RPV2Colors.red).padding(.top, 2).accessibilityHidden(true)
             (Text(hardSessionsBold).foregroundColor(.white).bold()
              + Text(" " + hardSessionsRest).foregroundColor(.white.opacity(0.65)))
-                .madFont(size: 12, design: .rounded)
+                .madFont(size: 13, weight: .medium, design: .rounded)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.top, 2)
@@ -621,34 +847,25 @@ struct RunPlanEffortStep: View {
     }
 
     private var difficultyCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .firstTextBaseline) { effortTitle; Spacer(minLength: 6); effortCaption }
-                VStack(alignment: .leading, spacing: 2) { effortTitle; effortCaption }
-            }
+        VStack(alignment: .leading, spacing: 10) {
+            RPV2SectionTitle(title: String(localized: "Effort"), trailing: String(localized: "how much, not how hard"))
             RunPlanDifficultySlider(value: $model.difficulty)
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: "waveform.path.ecg").madFont(size: 13, weight: .bold, maxScale: 1.15)
-                    .foregroundStyle(RPV2Colors.orange).padding(.top, 2).accessibilityHidden(true)
-                (Text(volume.bold).foregroundColor(.white).bold()
-                 + Text(volume.rest.isEmpty ? "" : " " + volume.rest).foregroundColor(.white.opacity(0.7)))
-                    .madFont(size: 13, design: .rounded)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(.top, 4)
+            volumeLine
+                .padding(.top, 4)
         }
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(RPV2Colors.card))
+        .padding(16)
+        .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(RPV2Colors.card))
     }
 
-    private var effortTitle: some View {
-        Text(String(localized: "Effort")).madFont(size: 13, weight: .bold, design: .rounded)
-    }
-
-    private var effortCaption: some View {
-        Text(String(localized: "sets volume, not hard days"))
-            .madFont(size: 11, weight: .heavy, design: .rounded)
-            .foregroundStyle(.white.opacity(0.45))
+    private var volumeLine: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "waveform.path.ecg").madFont(size: 13, weight: .bold, maxScale: 1.15)
+                .foregroundStyle(RPV2Colors.orange).padding(.top, 2).accessibilityHidden(true)
+            (Text(volume.bold).foregroundColor(.white).bold()
+             + Text(volume.rest.isEmpty ? "" : " " + volume.rest).foregroundColor(.white.opacity(0.7)))
+                .madFont(size: 14, weight: .medium, design: .rounded)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     /// What this effort level means: the preview's `volume` when it is for
@@ -660,37 +877,16 @@ struct RunPlanEffortStep: View {
         return (RunPlanEffortMapping.headline(level), RunPlanEffortMapping.detail(level, volume: current))
     }
 
-    private func walkOption(_ mode: RunPlanV2WalkMode, title: String, text: String) -> some View {
-        let on = model.walkMode == mode
-        return VStack(alignment: .leading, spacing: 8) {
-            Button { MADHaptics.tap(); model.walkMode = mode } label: {
-                HStack(alignment: .top, spacing: 8) {
-                    RPV2CheckDot(on: on)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(title).madFont(size: 14, weight: .black, design: .rounded)
-                        Text(text).madFont(size: 12, design: .rounded).foregroundStyle(.white.opacity(0.55))
-                            .fixedSize(horizontal: false, vertical: true)
-                            .multilineTextAlignment(.leading)
-                    }
-                    Spacer(minLength: 0)
-                }
-                .foregroundStyle(.white)
-            }
-            .buttonStyle(.plain)
-            .accessibilityAddTraits(on ? .isSelected : [])
-            if mode == .fixed, on { fixedDays }
+    private func walkOption(_ mode: RunPlanV2WalkMode, icon: String, title: String, text: String) -> some View {
+        RPV2ChoiceRow(title: title, text: text, icon: icon, on: model.walkMode == mode,
+                      action: { model.walkMode = mode }) {
+            if mode == .fixed { fixedDays }
         }
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(on ? RPV2Colors.orange.opacity(0.10) : RPV2Colors.card)
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(on ? RPV2Colors.orange : .clear, lineWidth: 1.5))
-        )
     }
 
     private var fixedDays: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 3) {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 4) {
                 ForEach(0..<7, id: \.self) { d in
                     let on = model.fixedWalkDays.contains(d)
                     Button {
@@ -698,11 +894,17 @@ struct RunPlanEffortStep: View {
                         if on { model.fixedWalkDays.remove(d) } else { model.fixedWalkDays.insert(d) }
                         model.refreshPreview()
                     } label: {
-                        Text(Self.weekdayLetters[d])
-                            .madFont(size: 11, weight: .black, design: .rounded, maxScale: 1.3)
-                            .foregroundStyle(on ? .white : .white.opacity(0.45))
-                            .frame(maxWidth: .infinity, minHeight: 28)
-                            .background(RoundedRectangle(cornerRadius: 8).fill(on ? Color.white.opacity(0.18) : Color.white.opacity(0.05)))
+                        VStack(spacing: 3) {
+                            Text(Self.weekdayLetters[d])
+                                .madFont(size: 13, weight: .black, design: .rounded, maxScale: 1.3)
+                            Image(systemName: on ? "figure.walk" : "figure.run")
+                                .font(.system(size: 11, weight: .bold))
+                                .accessibilityHidden(true)
+                        }
+                        .foregroundStyle(on ? Color.white : .white.opacity(0.45))
+                        .frame(maxWidth: .infinity, minHeight: 46)
+                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(on ? RPV2Colors.walk : Color.white.opacity(0.07)))
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(Self.weekdayNames[d])
@@ -713,11 +915,10 @@ struct RunPlanEffortStep: View {
                 Text(model.walkDayCount == 1
                      ? String(localized: "Pick 1 walk day.")
                      : String(localized: "Pick \(model.walkDayCount) walk days."))
-                    .madFont(size: 11, weight: .bold, design: .rounded)
+                    .madFont(size: 12, weight: .bold, design: .rounded)
                     .foregroundStyle(RPV2Colors.orange)
             }
         }
-        .padding(.leading, 28)
     }
 
     /// Monday-first, localized.
@@ -747,7 +948,7 @@ struct RunPlanDifficultySlider: View {
                         let i = CGFloat(d.rawValue - 1)
                         let on = d == value
                         Circle()
-                            .fill(on ? Color.white : RPV2Colors.card)
+                            .fill(on ? Color.white : Color(white: 0.1))
                             .overlay(Circle().strokeBorder(on ? Color.white : Color.white.opacity(0.3), lineWidth: 3))
                             .frame(width: on ? 23 : 15, height: on ? 23 : 15)
                             .position(x: inset + w * i / 3, y: 15)
@@ -766,8 +967,8 @@ struct RunPlanDifficultySlider: View {
             HStack(spacing: 0) {
                 ForEach(RunPlanV2Difficulty.allCases, id: \.rawValue) { d in
                     Text(RPV2Format.difficultyLabel(d))
-                        .madFont(size: 11, weight: .black, design: .rounded, maxScale: 1.4)
-                        .foregroundStyle(d == value ? RPV2Colors.orange : .white.opacity(0.45))
+                        .madFont(size: 12, weight: .black, design: .rounded, maxScale: 1.4)
+                        .foregroundStyle(d == value ? RPV2Colors.orange : .white.opacity(0.5))
                         .multilineTextAlignment(.center)
                         .lineLimit(2)
                         .minimumScaleFactor(0.8)
@@ -859,13 +1060,23 @@ enum RunPlanEffortMapping {
 struct RunPlanFindingsStep: View {
     @Bindable var model: RunPlanSetupModel
     let tier: RunPlanV2CoachTier
+    /// Jump back to a step (1 goal, 2 week) from "Your plan at a glance".
+    var onEdit: ((Int) -> Void)? = nil
+    var step = 3
+    var total = 3
     @ObservedObject private var analyzer = RunFitnessAnalyzer.shared
     @State private var started = false
 
+    private var reading: Bool { analyzer.profile == nil && (analyzer.isAnalyzing || !started) }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            RPV2StepHeader(step: String(localized: "Step 3 of 3"), title: String(localized: "What I found"))
-            if analyzer.profile == nil && (analyzer.isAnalyzing || !started) {
+            RPV2StepHeader(step: step, total: total, title: String(localized: "What I found"),
+                           pose: reading ? .think : .cheer, mood: .ready)
+                .padding(.bottom, 4)
+            RunPlanGlanceCard(model: model, onEdit: onEdit)
+                .rpv2Rise(1)
+            if reading {
                 analyzing
             } else if let p = analyzer.profile {
                 RunPlanFindingsCard(profile: p)
@@ -885,8 +1096,7 @@ struct RunPlanFindingsStep: View {
 
     private var analyzing: some View {
         RPV2Card {
-            HStack(spacing: 10) {
-                FlameyAvatar(size: 30)
+            HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(String(localized: "Reading your last 100 runs…"))
                         .madFont(size: 15, weight: .black, design: .rounded)
@@ -907,7 +1117,7 @@ struct RunPlanFindingsStep: View {
                        fill: RPV2Colors.orange.opacity(0.10))
         } else {
             RPV2Notice(icon: "checkmark.circle.fill", text: String(localized: "No calibration runs needed"),
-                       tint: RPV2Colors.mint, fill: RPV2Colors.green.opacity(0.12))
+                       tint: RPV2Colors.green, fill: RPV2Colors.green.opacity(0.12))
         }
     }
 
@@ -983,17 +1193,16 @@ struct RunPlanFindingsCard: View {
 
     var body: some View {
         RPV2Card {
-            HStack(spacing: 10) {
-                FlameyAvatar(size: 30)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(profile.runs_analyzed == 1
-                         ? String(localized: "I read your last run")
-                         : String(localized: "I read your last \(profile.runs_analyzed ?? 0) runs"))
-                        .madFont(size: 15, weight: .black, design: .rounded)
-                    Text(subtitle)
-                        .madFont(size: 12, design: .rounded).foregroundStyle(.white.opacity(0.55))
-                        .madBodyLines(2)
-                }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(profile.runs_analyzed == 1
+                     ? String(localized: "I read your last run")
+                     : String(localized: "I read your last \(profile.runs_analyzed ?? 0) runs"))
+                    .madFont(size: 17, weight: .black, design: .rounded)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                Text(subtitle)
+                    .madFont(size: 13, weight: .semibold, design: .rounded).foregroundStyle(.white.opacity(0.6))
+                    .fixedSize(horizontal: false, vertical: true)
             }
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
                 ForEach(Array(tiles.enumerated()), id: \.offset) { _, t in
@@ -1051,16 +1260,16 @@ struct RunPlanFindingsCard: View {
         VStack(alignment: .leading, spacing: 1) {
             RPV2Eyebrow(text: label, color: .white.opacity(0.5))
             Text(value)
-                .madFont(size: 19, weight: .black, design: .rounded, maxScale: 1.5)
+                .madFont(size: 21, weight: .black, design: .rounded, maxScale: 1.5)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
             if let sub {
-                Text(sub).madFont(size: 11, design: .rounded).foregroundStyle(.white.opacity(0.5)).lineLimit(2)
+                Text(sub).madFont(size: 11, weight: .semibold, design: .rounded).foregroundStyle(.white.opacity(0.55)).lineLimit(2)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, minHeight: 64, alignment: .topLeading)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.05)))
         .accessibilityElement(children: .combine)
     }
@@ -1070,8 +1279,103 @@ struct RunPlanFindingsCard: View {
             Image(systemName: icon).madFont(size: 13, weight: .semibold, maxScale: 1.15)
                 .foregroundStyle(tint).padding(.top, 1).accessibilityHidden(true)
             (Text(bold.map { $0 + " " } ?? "").foregroundColor(.white).bold() + Text(rest).foregroundColor(.white.opacity(0.7)))
-                .madFont(size: 12, design: .rounded)
+                .madFont(size: 13, weight: .medium, design: .rounded)
                 .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// Setup step 3's "Your plan at a glance": the answers from steps 1 and 2 in
+/// plain words, each with Edit back to its step. Nothing new is asked here.
+struct RunPlanGlanceCard: View {
+    let model: RunPlanSetupModel
+    var onEdit: ((Int) -> Void)? = nil
+
+    var body: some View {
+        RPV2Card(padding: 6) {
+            Text(String(localized: "Your plan at a glance"))
+                .madFont(size: 17, weight: .black, design: .rounded)
+                .foregroundStyle(.white)
+                .accessibilityAddTraits(.isHeader)
+                .padding(.horizontal, 10)
+                .padding(.top, 10)
+                .padding(.bottom, 4)
+            row(icon: "target", title: goalLine, value: goalDate, step: 2)
+            divider
+            row(icon: "calendar", title: weekLine, value: scheduleLine, step: 3)
+            divider
+            row(icon: "waveform.path.ecg", title: String(localized: "Effort"),
+                value: RPV2Format.difficultyLabel(model.difficulty), step: 4)
+        }
+    }
+
+    private var divider: some View {
+        Rectangle().fill(Color.white.opacity(0.07)).frame(height: 1).padding(.leading, 50)
+    }
+
+    private var goalLine: String {
+        var line = RPV2Format.goalTitle(model.primary.goal(role: .primary))
+        if let s = model.secondary { line += " + " + RPV2Format.goalTitle(s.goal(role: .secondary)) }
+        return line
+    }
+
+    private var goalDate: String {
+        model.primary.hasDate ? RPV2Format.dayHeader(RunPlanV2Date.key(for: model.primary.date))
+                              : String(localized: "As soon as possible")
+    }
+
+    private var weekLine: String {
+        let n = model.runsPerWeek
+        return n == 1 ? String(localized: "1 run a week") : String(localized: "\(n) runs a week")
+    }
+
+    private var scheduleLine: String {
+        if model.scheduleMode == .flexible { return String(localized: "Flexible: pick each day's run") }
+        switch model.walkMode {
+        case .builtIn: return String(localized: "Fixed schedule · walk days built in")
+        case .fixed: return String(localized: "Fixed schedule · walk days you picked")
+        case .flexible: return String(localized: "Fixed schedule · walk when you want")
+        }
+    }
+
+    @ViewBuilder
+    private func row(icon: String, title: String, value: String, step: Int) -> some View {
+        let content = HStack(spacing: 12) {
+            Image(systemName: icon)
+                .madFont(size: 14, weight: .bold, maxScale: 1.15)
+                .foregroundStyle(RPV2Colors.orange)
+                .frame(width: 28, height: 28)
+                .background(Circle().fill(RPV2Colors.orange.opacity(0.14)))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .madFont(size: 15, weight: .black, design: .rounded)
+                    .foregroundStyle(.white)
+                    .madBodyLines(2)
+                Text(value)
+                    .madFont(size: 13, weight: .semibold, design: .rounded)
+                    .foregroundStyle(.white.opacity(0.6))
+                    .madBodyLines(2)
+            }
+            Spacer(minLength: 4)
+            if onEdit != nil {
+                Text(String(localized: "Edit"))
+                    .madFont(size: 14, weight: .black, design: .rounded)
+                    .foregroundStyle(RPV2Colors.orange)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 10)
+        .contentShape(Rectangle())
+        if let onEdit {
+            Button { MADHaptics.tap(); onEdit(step) } label: { content }
+                .buttonStyle(.plain)
+                .accessibilityElement(children: .combine)
+                .accessibilityHint(String(localized: "Edit"))
+        } else {
+            content.accessibilityElement(children: .combine)
         }
     }
 }

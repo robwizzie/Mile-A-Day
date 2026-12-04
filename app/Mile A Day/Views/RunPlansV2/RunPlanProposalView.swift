@@ -131,6 +131,8 @@ struct RunPlanProposalCard: View {
     var compact = false
     let decide: (RunPlanProposalView.Action) -> Void
 
+    @State private var showsBasis = false
+
     private var touchesToday: Bool { proposal.touches(RunPlanV2Date.todayKey()) }
 
     /// A goal swap regenerates up to 14 days: show the first week.
@@ -149,7 +151,7 @@ struct RunPlanProposalCard: View {
     }
 
     var body: some View {
-        RPV2Card(stroke: RPV2Colors.gold.opacity(0.33), radius: 22, padding: 16) {
+        RPV2Card(stroke: RPV2Colors.gold, radius: 22, padding: 16) {
             if !compact { header }
             if let swap = goalSwap {
                 RPV2Notice(icon: "arrow.triangle.swap", text: swap, tint: .white.opacity(0.8), fill: RPV2Colors.gold.opacity(0.10))
@@ -173,33 +175,60 @@ struct RunPlanProposalCard: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, 12)
             }
-            if let evidence = evidenceText {
-                HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: "list.bullet.clipboard").madFont(size: 12, maxScale: 1.15)
-                        .foregroundStyle(RPV2Colors.gold).padding(.top, 1).accessibilityHidden(true)
-                    Text(evidence).madFont(size: 12, design: .rounded).foregroundStyle(.white.opacity(0.65))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(.top, 8)
-                .accessibilityElement(children: .combine)
-            }
             if let impact = impactText {
-                RPV2Notice(icon: "chart.line.uptrend.xyaxis", text: impact, tint: RPV2Colors.mint, fill: RPV2Colors.green.opacity(0.12))
-                    .padding(.top, 8)
+                RPV2Notice(icon: "chart.line.uptrend.xyaxis", text: impact, tint: RPV2Colors.green, fill: RPV2Colors.green.opacity(0.12))
+                    .padding(.top, 10)
             }
-            if let check = proposal.checks?.text, !check.isEmpty {
-                HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: "checkmark.shield.fill").madFont(size: 12, maxScale: 1.15)
-                        .foregroundStyle(RPV2Colors.green).padding(.top, 1).accessibilityHidden(true)
-                    Text(check).madFont(size: 11, design: .rounded).foregroundStyle(.white.opacity(0.5))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(.top, 8)
+            // Plain words above; the numbers and rules behind one tap.
+            if evidenceText != nil || !(proposal.checks?.text ?? "").isEmpty {
+                basedOn.padding(.top, 10)
             }
             if let error {
                 RPV2Notice(icon: "exclamationmark.triangle.fill", text: error, tint: RPV2Colors.orange).padding(.top, 8)
             }
             actions.padding(.top, 14)
+        }
+    }
+
+    @ViewBuilder
+    private var basedOn: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                MADHaptics.tap()
+                withAnimation(.easeInOut(duration: 0.2)) { showsBasis.toggle() }
+            } label: {
+                HStack(spacing: 6) {
+                    Text(String(localized: "What this is based on"))
+                    Image(systemName: "chevron.down")
+                        .rotationEffect(.degrees(showsBasis ? 180 : 0))
+                        .accessibilityHidden(true)
+                    Spacer(minLength: 0)
+                }
+                .madFont(size: 13, weight: .heavy, design: .rounded)
+                .foregroundStyle(.white.opacity(0.6))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(showsBasis ? String(localized: "Shown") : String(localized: "Hidden"))
+            if showsBasis {
+                if let evidence = evidenceText {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "list.bullet.clipboard").madFont(size: 12, maxScale: 1.15)
+                            .foregroundStyle(RPV2Colors.gold).padding(.top, 1).accessibilityHidden(true)
+                        Text(evidence).madFont(size: 12, weight: .medium, design: .rounded).foregroundStyle(.white.opacity(0.65))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+                if let check = proposal.checks?.text, !check.isEmpty {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "checkmark.shield.fill").madFont(size: 12, maxScale: 1.15)
+                            .foregroundStyle(RPV2Colors.green).padding(.top, 1).accessibilityHidden(true)
+                        Text(check).madFont(size: 12, weight: .medium, design: .rounded).foregroundStyle(.white.opacity(0.6))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
         }
     }
 
@@ -221,8 +250,10 @@ struct RunPlanProposalCard: View {
     }
 
     private var header: some View {
-        HStack(spacing: 10) {
-            FlameyAvatar(size: 28)
+        HStack(spacing: 8) {
+            FlameyPosedFigure(look: FlameyFacts.planLook(), pose: .think, size: 56)
+                .frame(width: 52, height: 56)
+                .padding(.leading, 12)
             VStack(alignment: .leading, spacing: 1) {
                 RPV2Eyebrow(text: proposal.isPending ? String(localized: "Suggested change") : statusLabel, color: RPV2Colors.gold)
                 Text([sourceLabel, RPV2Format.when(proposal.created_at)].filter { !$0.isEmpty }.joined(separator: " · "))
@@ -287,7 +318,7 @@ struct RunPlanProposalCard: View {
         case .applied where proposal.canUndo():
             VStack(alignment: .leading, spacing: 8) {
                 RPV2Notice(icon: "checkmark.circle.fill", text: String(localized: "Applied. Your plan is updated."),
-                           tint: RPV2Colors.mint, fill: RPV2Colors.green.opacity(0.12))
+                           tint: RPV2Colors.green, fill: RPV2Colors.green.opacity(0.12))
                 RPV2SecondaryButton(title: String(localized: "Undo"), isBusy: busy == .undo) { decide(.undo) }
             }
         default:

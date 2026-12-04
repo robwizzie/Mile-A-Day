@@ -111,7 +111,7 @@ struct RunPlanChatView: View {
         let outcome = decided[p.id]
         let pending = store.pendingProposals.contains { $0.id == p.id }
         if outcome != nil || pending {
-            RPV2Card(stroke: RPV2Colors.gold.opacity(0.4), radius: 18, padding: 14) {
+            RPV2Card(stroke: RPV2Colors.gold, radius: 18, padding: 14) {
                 Text(p.title ?? String(localized: "Flamey's pick for today"))
                     .madFont(size: 15, weight: .black, design: .rounded)
                     .foregroundStyle(.white)
@@ -152,7 +152,7 @@ struct RunPlanChatView: View {
 
     /// "Save every Thursday as a short, easy day?" — written only on Save.
     private func suggestionCard(_ s: RunPlanCoachSuggestion) -> some View {
-        RPV2Card(stroke: RPV2Colors.orange.opacity(0.35), radius: 18, padding: 14) {
+        RPV2Card(stroke: RPV2Colors.orange, radius: 18, padding: 14) {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: s.isPattern ? "repeat" : "calendar")
                     .madFont(size: 14, weight: .bold, maxScale: 1.15)

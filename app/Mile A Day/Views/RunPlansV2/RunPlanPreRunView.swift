@@ -47,7 +47,11 @@ struct RunPlanPreRunView: View {
             VStack(alignment: .leading, spacing: 12) {
                 if let today = store.today {
                     todayCard(today)
-                    RPV2Eyebrow(text: String(localized: "Check in · all optional"))
+                    FlameySays(text: lowEnergy ? String(localized: "Running low? Tell me and I'll fit today's run to it.")
+                                               : String(localized: "How are you feeling today?"),
+                               detail: String(localized: "Check in · all optional"),
+                               pose: lowEnergy ? .tired : .run, mood: lowEnergy ? .groggy : .ready, size: 84)
+                        .padding(.top, 6)
                     checkinCard(today)
                     if let reply = outcome?.reply, !reply.isEmpty { FlameyNote(text: reply) }
                     if let p = outcome?.proposal, !decided, p.isPending { proposalCard(p, today: today) }
@@ -128,6 +132,9 @@ struct RunPlanPreRunView: View {
 
     // MARK: Check-in
 
+    /// The runner said they're drained or sore: Flamey slumps with them.
+    private var lowEnergy: Bool { (touchedEnergy && energy <= 3) || (touchedSoreness && soreness >= 7) }
+
     private var hasCheckinInput: Bool {
         timeMin != nil || touchedEnergy || touchedSoreness || goFurther != nil
             || !text.trimmingCharacters(in: .whitespaces).isEmpty
@@ -144,8 +151,8 @@ struct RunPlanPreRunView: View {
             if store.coachTier.isAI { textBox }
             coachToggle
         }
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(RPV2Colors.card))
+        .padding(16)
+        .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(RPV2Colors.card))
     }
 
     private var timeChips: some View {
@@ -276,7 +283,7 @@ struct RunPlanPreRunView: View {
     // MARK: Proposal
 
     private func proposalCard(_ p: RunPlanV2Proposal, today: RunPlanV2Day) -> some View {
-        RPV2Card(stroke: RPV2Colors.gold.opacity(0.33), radius: 18, padding: 12) {
+        RPV2Card(stroke: RPV2Colors.gold, radius: 18, padding: 12) {
             HStack(alignment: .top, spacing: 10) {
                 FlameyAvatar(size: 24)
                 VStack(alignment: .leading, spacing: 2) {

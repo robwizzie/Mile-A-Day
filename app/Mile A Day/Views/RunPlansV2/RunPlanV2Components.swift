@@ -13,8 +13,14 @@ enum RPV2Colors {
     static let orange = Color(red: 1.0, green: 0.584, blue: 0.0)
     static let gold = Color(red: 1.0, green: 0.702, blue: 0.278)
     static let blue = Color(red: 0.251, green: 0.6, blue: 0.949)
-    static let card = Color(red: 0.075, green: 0.075, blue: 0.086)
-    static let cardStroke = Color.white.opacity(0.095)
+    /// Walk days are blue here, as everywhere else in the app.
+    static let walk = blue
+    /// Long runs (blue went to walk days).
+    static let long = Color(red: 0.69, green: 0.55, blue: 1.0)
+    /// The one card fill (`DashboardCardSurface`): rimless, colour in the content.
+    static let card = Color.white.opacity(0.045)
+    static let cardStroke = Color.clear
+    /// Text on a green "good news" notice.
     static let mint = Color(red: 0.588, green: 0.882, blue: 0.647)
     static let flamey = LinearGradient(colors: [orange, red], startPoint: .topLeading, endPoint: .bottomTrailing)
     static let aiBadge = LinearGradient(colors: [orange, red], startPoint: .leading, endPoint: .trailing)
@@ -25,9 +31,9 @@ enum RPV2Colors {
         case .intervals: return red
         case .tempo: return orange
         case .easy: return green
-        case .long: return blue
+        case .long: return long
         case .race, .calibration: return gold
-        case .walk: return .white.opacity(0.55)
+        case .walk: return walk
         }
     }
 }
@@ -309,20 +315,21 @@ enum RPV2Format {
 
 // MARK: - Flamey
 
-/// Flamey as an avatar: a gradient circle with a flame (no emoji, no art).
+/// Flamey as an avatar: the runner's OWN dressed Flamey, framed on his face
+/// in a soft orange circle (the coach is him, in their outfit).
 struct FlameyAvatar: View {
     var size: CGFloat = 26
 
     var body: some View {
-        Circle()
-            .fill(RPV2Colors.flamey)
-            .frame(width: size, height: size)
-            .overlay(
-                Image(systemName: "flame.fill")
-                    .font(.system(size: size * 0.52, weight: .bold))
-                    .foregroundStyle(.white)
-            )
-            .accessibilityHidden(true)
+        let look = FlameyFacts.planLook(detail: size < 30 ? .compact : .full)
+        ZStack {
+            Circle().fill(RPV2Colors.orange.opacity(0.18))
+            FlameyPosedFigure(look: look, pose: FlameyPose(), size: size * 1.7, animated: false)
+                .offset(y: size * 0.06)
+        }
+        .frame(width: size, height: size)
+        .clipShape(Circle())
+        .accessibilityHidden(true)
     }
 }
 
@@ -343,6 +350,7 @@ struct FlameyNote: View {
                     Text(tag)
                         .madFont(size: 11, weight: .bold, design: .rounded)
                         .foregroundStyle(.white.opacity(0.5))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -414,8 +422,8 @@ struct RPV2KindPill: View {
     let kind: RunPlanV2DayKind
 
     var body: some View {
-        Text(RPV2Format.kindLabel(kind).uppercased())
-            .madFont(size: 10, weight: .black, design: .rounded)
+        Text(RPV2Format.kindLabel(kind))
+            .madFont(size: 11, weight: .black, design: .rounded)
             .lineLimit(1)
             .fixedSize()
             .foregroundStyle(RPV2Colors.tint(kind))
@@ -425,15 +433,14 @@ struct RPV2KindPill: View {
     }
 }
 
-/// Caps label used above sections ("TODAY · MON NOV 23").
+/// The small label above a section ("Today · Mon Nov 23"), sentence case.
 struct RPV2Eyebrow: View {
     let text: String
-    var color: Color = .white.opacity(0.5)
+    var color: Color = .white.opacity(0.55)
 
     var body: some View {
-        Text(text.uppercased())
-            .madFont(size: 11, weight: .black, design: .rounded)
-            .tracking(1)
+        Text(text)
+            .madFont(size: 12, weight: .heavy, design: .rounded)
             .foregroundStyle(color)
             .lineLimit(1)
             .minimumScaleFactor(0.75)
@@ -442,9 +449,11 @@ struct RPV2Eyebrow: View {
 
 /// The card every screen here sits on (mockup CARD + hairline).
 struct RPV2Card<Content: View>: View {
-    var stroke: Color = RPV2Colors.cardStroke
+    /// A tint that marks the card (a suggestion, a pick): a soft wash of it,
+    /// never a border. nil = the plain card.
+    var stroke: Color? = nil
     var radius: CGFloat = 20
-    var padding: CGFloat = 14
+    var padding: CGFloat = 16
     @ViewBuilder let content: Content
 
     var body: some View {
@@ -452,9 +461,8 @@ struct RPV2Card<Content: View>: View {
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .fill(RPV2Colors.card)
-                    .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(stroke, lineWidth: 1))
+                RoundedRectangle(cornerRadius: min(radius, 22), style: .continuous)
+                    .fill(stroke.map { $0.opacity(0.08) } ?? RPV2Colors.card)
             )
     }
 }
@@ -479,12 +487,13 @@ struct RPV2Button: View {
                         .accessibilityHidden(true)
                 }
                 Text(title)
-                    .madFont(size: 16, weight: .black, design: .rounded)
+                    .madFont(size: 16, weight: .black, design: .rounded, maxScale: 1.3)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.7)
+                    .minimumScaleFactor(0.6)
             }
             .foregroundStyle(text)
-            .frame(maxWidth: .infinity, minHeight: 46)
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity, minHeight: 54)
             .background(Capsule().fill(fill))
             .contentShape(Capsule())
         }
@@ -503,14 +512,14 @@ struct RPV2SecondaryButton: View {
             Group {
                 if isBusy { ProgressView().tint(.white) } else {
                     Text(title)
-                        .madFont(size: 14, weight: .black, design: .rounded)
+                        .madFont(size: 15, weight: .black, design: .rounded)
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
                 }
             }
             .foregroundStyle(.white)
-            .frame(maxWidth: .infinity, minHeight: 40)
-            .background(Capsule().fill(Color.white.opacity(0.08)))
+            .frame(maxWidth: .infinity, minHeight: 48)
+            .background(Capsule().fill(Color.white.opacity(0.1)))
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -771,6 +780,9 @@ struct RPV2TodayCard: View {
     var treadmill: Bool = false
     var compactTitle = false
     var today: String = RunPlanV2Date.todayKey()
+    /// Today's one action. With it the card is the page's hero: the run in
+    /// big type and Start right under it, before the steps and the note.
+    var onStart: (() -> Void)? = nil
 
     private var isToday: Bool { day.dateKey == today }
     private var isPast: Bool { !day.dateKey.isEmpty && day.dateKey < today }
@@ -784,10 +796,10 @@ struct RPV2TodayCard: View {
                 RPV2KindPill(kind: day.dayKind)
             }
             Text(RPV2Format.title(day))
-                .madFont(size: compactTitle ? 28 : 34, weight: .black, design: .rounded, maxScale: 1.4)
+                .madFont(size: compactTitle ? 28 : (onStart != nil ? 44 : 34), weight: .black, design: .rounded, maxScale: 1.3)
                 .foregroundStyle(.white)
                 .lineLimit(2)
-                .minimumScaleFactor(0.6)
+                .minimumScaleFactor(0.5)
                 .padding(.top, 4)
             ForEach(Array(detailLines.enumerated()), id: \.offset) { i, line in
                 Text(line)
@@ -799,6 +811,10 @@ struct RPV2TodayCard: View {
             if let result {
                 resultRow(result)
                     .padding(.top, 12)
+            }
+            if let onStart {
+                RPV2Button(title: String(localized: "Start today's run"), icon: "play.fill", action: onStart)
+                    .padding(.top, 14)
             }
             if !steps.isEmpty {
                 RunPlanStepList(segments: steps, dayKind: day.dayKind.rawValue, treadmill: treadmill)
@@ -974,9 +990,8 @@ struct RPV2ProposalBanner: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(RPV2Colors.gold.opacity(0.10))
-                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(RPV2Colors.gold.opacity(0.4), lineWidth: 1.5))
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(RPV2Colors.gold.opacity(0.12))
         )
     }
 }
@@ -1005,26 +1020,316 @@ struct RPV2Notice: View {
     }
 }
 
-/// The step header in setup ("STEP 1 OF 3" / title / subtitle).
+/// The step header in setup: a progress bar (no "STEP 1 OF 3"), then the
+/// question, and Flamey asking it when `pose` is set.
+enum RPV2Layout {
+    /// A screen under 700pt tall (iPhone SE, mini in zoomed display).
+    @MainActor static var isShort: Bool { UIScreen.main.bounds.height < 700 }
+}
+
 struct RPV2StepHeader: View {
-    let step: String
+    let step: Int
+    var total: Int = 3
     let title: String
     var subtitle: String? = nil
+    var pose: FlameyPose? = nil
+    var mood: FlameMoodKind? = nil
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            RPV2Eyebrow(text: step, color: .white.opacity(0.5))
-            Text(title)
-                .madFont(size: 24, weight: .black, design: .rounded, maxScale: 1.5)
-                .foregroundStyle(.white)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityAddTraits(.isHeader)
-            if let subtitle {
-                Text(subtitle)
-                    .madFont(size: 13, design: .rounded)
-                    .foregroundStyle(.white.opacity(0.55))
+        VStack(alignment: .leading, spacing: 14) {
+            RPV2Progress(step: step, total: total)
+            if let pose {
+                // One big question, Flamey above it, nothing else.
+                VStack(spacing: 6) {
+                    // A short phone (SE, mini) gets a smaller Flamey, so the
+                    // question and its answers share the first screen.
+                    let figure: CGFloat = RPV2Layout.isShort ? 92 : 128
+                    FlameyPosedFigure(look: FlameyFacts.planLook(mood: mood), pose: pose, mood: mood, size: figure)
+                        .frame(height: figure)
+                        // Room for a hat under the progress bar.
+                        .padding(.top, RPV2Layout.isShort ? 26 : 34)
+                    Text(title)
+                        .madFont(size: RPV2Layout.isShort ? 26 : 30, weight: .black, design: .rounded, maxScale: 1.4)
+                        .foregroundStyle(.white)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityAddTraits(.isHeader)
+                    if let subtitle {
+                        Text(subtitle)
+                            .madFont(size: 15, weight: .semibold, design: .rounded)
+                            .foregroundStyle(.white.opacity(0.6))
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+            } else {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title)
+                        .madFont(size: 28, weight: .black, design: .rounded, maxScale: 1.5)
+                        .foregroundStyle(.white)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityAddTraits(.isHeader)
+                    if let subtitle {
+                        Text(subtitle)
+                            .madFont(size: 14, weight: .semibold, design: .rounded)
+                            .foregroundStyle(.white.opacity(0.6))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Setup's progress: one segment per step, orange up to this one.
+struct RPV2Progress: View {
+    let step: Int
+    let total: Int
+
+    var body: some View {
+        HStack(spacing: 5) {
+            ForEach(1...max(total, 1), id: \.self) { i in
+                Capsule()
+                    .fill(i <= step ? RPV2Colors.orange : Color.white.opacity(0.12))
+                    .frame(height: 5)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(String(localized: "Step \(step) of \(total)"))
+    }
+}
+
+// MARK: - Entrance
+
+private struct RPV2StillKey: EnvironmentKey { static let defaultValue = false }
+extension EnvironmentValues {
+    /// Renders (share images, previews) show the settled frame at once.
+    var rpv2Still: Bool {
+        get { self[RPV2StillKey.self] }
+        set { self[RPV2StillKey.self] = newValue }
+    }
+}
+
+/// Pieces of a screen arrive one after another, rising a little: `order`
+/// is the piece's place in line. Off under Reduce Motion.
+private struct RPV2Rise: ViewModifier {
+    let order: Int
+    @State private var shown = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.rpv2Still) private var still
+
+    func body(content: Content) -> some View {
+        let settled = shown || reduceMotion || still
+        content
+            .opacity(settled ? 1 : 0)
+            .offset(y: settled ? 0 : 18)
+            .onAppear {
+                guard !shown else { return }
+                withAnimation(.spring(response: 0.5, dampingFraction: 0.82).delay(0.06 + Double(order) * 0.07)) { shown = true }
+            }
+    }
+}
+
+extension View {
+    func rpv2Rise(_ order: Int) -> some View { modifier(RPV2Rise(order: order)) }
+}
+
+/// The one big answer on a setup screen ("5 runs", "Steady") with a line
+/// under it.
+struct RPV2BigAnswer: View {
+    let value: String
+    var caption: String? = nil
+    var tint: Color = .white
+    var captionTint: Color = .white.opacity(0.6)
+
+    var body: some View {
+        VStack(spacing: 2) {
+            Text(value)
+                .madFont(size: 52, weight: .black, design: .rounded, maxScale: 1.2)
+                .foregroundStyle(tint)
+                .lineLimit(1)
+                .minimumScaleFactor(0.5)
+                .contentTransition(.numericText())
+            if let caption {
+                Text(caption)
+                    .madFont(size: 16, weight: .heavy, design: .rounded)
+                    .foregroundStyle(captionTint)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+// MARK: - Flamey, posed and talking
+
+/// The runner's own dressed Flamey in a pose, with a speech bubble: the one
+/// way a Run Plan screen talks (a short line, never a paragraph).
+struct FlameySays: View {
+    let text: String
+    var detail: String? = nil
+    var pose: FlameyPose = .rest
+    var mood: FlameMoodKind? = nil
+    var size: CGFloat = 96
+    /// The bubble is the screen's title (large, a header for VoiceOver).
+    var isHeader = false
+
+    var body: some View {
+        HStack(alignment: .bottom, spacing: 4) {
+            // Room on his left for a trail he wears (it draws beside him).
+            FlameyPosedFigure(look: FlameyFacts.planLook(mood: mood), pose: pose, mood: mood, size: size)
+                .frame(width: size * 0.92, height: size)
+                .padding(.leading, size * 0.24)
+            bubble
+                .padding(.bottom, size * 0.28)
+                .rpv2Rise(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var bubble: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(text)
+                .madFont(size: isHeader ? 21 : 15, weight: .black, design: .rounded, maxScale: 1.5)
+                .foregroundStyle(.white)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(isHeader ? .isHeader : [])
+            if let detail {
+                Text(detail)
+                    .madFont(size: 13, weight: .semibold, design: .rounded)
+                    .foregroundStyle(.white.opacity(0.62))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RPV2BubbleShape().fill(Color.white.opacity(0.09)))
+    }
+}
+
+/// A rounded bubble with a small tail on its lower left, toward Flamey.
+struct RPV2BubbleShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var p = Path(roundedRect: rect, cornerRadius: 18, style: .continuous)
+        let y = rect.maxY - 14
+        p.move(to: CGPoint(x: rect.minX + 1, y: y - 9))
+        p.addQuadCurve(to: CGPoint(x: rect.minX - 8, y: y + 6), control: CGPoint(x: rect.minX - 1, y: y + 2))
+        p.addQuadCurve(to: CGPoint(x: rect.minX + 1, y: y + 4), control: CGPoint(x: rect.minX - 2, y: y + 6))
+        p.closeSubpath()
+        return p
+    }
+}
+
+// MARK: - Choice row
+
+/// One option of a question: title + one line, an orange wash and a filled
+/// radio when picked. Extra content (a day picker) shows under a picked row.
+struct RPV2ChoiceRow<Extra: View>: View {
+    let title: String
+    let text: String
+    var icon: String? = nil
+    let on: Bool
+    let action: () -> Void
+    @ViewBuilder var extra: Extra
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Button(action: { MADHaptics.tap(); action() }) {
+                HStack(alignment: .center, spacing: 12) {
+                    if let icon {
+                        Image(systemName: icon)
+                            .madFont(size: 17, weight: .bold, maxScale: 1.15)
+                            .foregroundStyle(on ? RPV2Colors.orange : .white.opacity(0.55))
+                            .frame(width: 24)
+                            .accessibilityHidden(true)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title).madFont(size: 16, weight: .black, design: .rounded)
+                        Text(text).madFont(size: 13, weight: .semibold, design: .rounded)
+                            .foregroundStyle(.white.opacity(0.6))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .multilineTextAlignment(.leading)
+                    }
+                    Spacer(minLength: 0)
+                    RPV2Radio(on: on)
+                }
+                .foregroundStyle(.white)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(on ? .isSelected : [])
+            if on { extra }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .background(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(on ? RPV2Colors.orange.opacity(0.10) : RPV2Colors.card)
+                .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(on ? RPV2Colors.orange : .clear, lineWidth: 2))
+        )
+    }
+}
+
+extension RPV2ChoiceRow where Extra == EmptyView {
+    init(title: String, text: String, icon: String? = nil, on: Bool, action: @escaping () -> Void) {
+        self.init(title: title, text: text, icon: icon, on: on, action: action) { EmptyView() }
+    }
+}
+
+struct RPV2Radio: View {
+    let on: Bool
+
+    var body: some View {
+        Circle()
+            .strokeBorder(on ? RPV2Colors.orange : Color.white.opacity(0.3), lineWidth: on ? 7 : 2)
+            .frame(width: 22, height: 22)
+            .accessibilityHidden(true)
+    }
+}
+
+/// A section title in setup ("Runs per week") with an optional right-hand
+/// note ("2 walk days").
+struct RPV2SectionTitle: View {
+    let title: String
+    var trailing: String? = nil
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline) {
+                titleText
+                Spacer(minLength: 6)
+                trailingText
+            }
+            VStack(alignment: .leading, spacing: 2) { titleText; trailingText }
+        }
+    }
+
+    private var titleText: some View {
+        Text(title).madFont(size: 17, weight: .black, design: .rounded).foregroundStyle(.white)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    @ViewBuilder
+    private var trailingText: some View {
+        if let trailing {
+            Text(trailing).madFont(size: 13, weight: .heavy, design: .rounded).foregroundStyle(.white.opacity(0.55))
+        }
+    }
+}
+
+extension FlameyFacts {
+    /// The runner's own Flamey for a Run Plan screen: what he WEARS (hat,
+    /// shades, chest, shorts, shoes, costume, a thing in his hand), without
+    /// what floats around him (trail, aura, companion, speech bubble). Those
+    /// crowd a screen whose job is the plan, and a small Flamey reads cleaner.
+    @MainActor
+    static func planLook(mood: FlameMood.Kind? = nil, detail: FlameyRenderDetail = .full) -> FlameyLook {
+        ownLook(mood: mood, detail: detail).trimmed(removing: [.trail, .aura, .companion, .bubble])
     }
 }

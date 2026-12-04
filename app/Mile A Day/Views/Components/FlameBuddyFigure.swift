@@ -110,6 +110,29 @@ struct FlameBuddyFigure: View {
     /// lift itself) and draws his arms in this pose, static. nil — every
     /// other caller — is byte-identical.
     var limbs: FlameArmPose? = nil
+    /// A three-quarter turn about his vertical axis, -1…1 (positive faces
+    /// the viewer's right): his face and inner flame slide toward that side
+    /// and the far eye narrows, as on a turned head. The outfit and arms are
+    /// turned to match by `FlameyPosedFigure`. Zero — every other caller,
+    /// and the widget copies of this file — is byte-identical.
+    var turn: CGFloat = 0
+    /// Where each foot is, away from where it stands, in body units (x to
+    /// the viewer's right, negative y is UP): a running stride, a jumping
+    /// jack. The shoes are moved to match by `FlameyPosedFigure`. Zero —
+    /// every other caller, and the widget copies of this file — is
+    /// byte-identical.
+    var leftFoot: CGSize = .zero
+    var rightFoot: CGSize = .zero
+
+    /// How far the face slides at a full turn, as a fraction of `size`.
+    static let turnFaceShift: CGFloat = 0.115
+    /// How far apart his feet stay at `turn` (1 = facing you).
+    static func turnedLegSpread(_ turn: CGFloat) -> CGFloat { 1 - 0.22 * abs(turn) }
+    /// How much higher the far foot (the one on the side he faces) sits, in
+    /// body units.
+    static func turnedFootRise(_ turn: CGFloat, side: CGFloat) -> CGFloat {
+        turn != 0 && (side > 0) == (turn > 0) ? 0.014 * abs(turn) : 0
+    }
 
     /// Where each leg meets the floor, ±x from his centre, in body units.
     /// The wardrobe plants the shoes on this.
@@ -153,8 +176,8 @@ struct FlameBuddyFigure: View {
                             FlameyPaletteInnerFX(palette: activePalette, size: size)
                         }
                     }
-                    .frame(width: size * 0.54, height: size * 0.58)
-                    .offset(y: size * 0.13)
+                    .frame(width: size * (0.54 - 0.05 * abs(turn)), height: size * 0.58)
+                    .offset(x: turn * size * 0.06, y: size * 0.13)
                     .opacity(health == .dead ? 0 : (activePalette?.innerOpacity ?? innerOpacity))
 
                 if showsFace {
@@ -168,7 +191,7 @@ struct FlameBuddyFigure: View {
                         // sunglasses meant to cover them. Nothing in here may
                         // ever animate implicitly.
                         .transaction { $0.animation = nil }
-                        .offset(y: size * 0.18)
+                        .offset(x: turn * size * Self.turnFaceShift, y: size * 0.18)
                 }
             }
             .frame(width: size * 0.82, height: size)
@@ -358,15 +381,22 @@ struct FlameBuddyFigure: View {
                 let top = bottom - 0.10 * u
                 let ankle = bottom + legLength * u - 0.06 * u
                 let thick = 0.10 * u
-                let spread = Self.legSpread
+                // Turned, his feet come together, both toes point the way he
+                // faces and the far foot sits a touch further back (higher).
+                let spread = Self.legSpread * Self.turnedLegSpread(turn)
                 for side in [-1.0, 1.0] as [CGFloat] {
+                    let step = side < 0 ? leftFoot : rightFoot
+                    let ankle = ankle - Self.turnedFootRise(turn, side: side) * u + step.height * u
                     let hip = CGPoint(x: cx + side * (spread - 0.025) * u, y: top)
-                    let foot = CGPoint(x: cx + side * spread * u, y: ankle)
-                    let knee = CGPoint(x: cx + side * (spread + 0.02) * u, y: (top + ankle) / 2)
+                    let foot = CGPoint(x: cx + side * spread * u + step.width * u, y: ankle)
+                    // A lifted foot bends the knee the way he faces.
+                    let knee = CGPoint(x: cx + side * (spread + 0.02) * u + step.width * 0.5 * u - step.height * turn * 0.9 * u,
+                                       y: (top + ankle) / 2)
                     // A little rounded foot, toes out — bare, it reads as
                     // his foot; shod, the shoe covers it.
                     let rimW = max(1.5, size * 0.012)
-                    let toe = CGRect(x: foot.x - 0.062 * u + side * 0.022 * u, y: ankle - 0.012 * u, width: 0.124 * u, height: 0.066 * u)
+                    let toeOut = side * (1 - abs(turn)) + turn
+                    let toe = CGRect(x: foot.x - 0.062 * u + toeOut * 0.022 * u, y: ankle - 0.012 * u, width: 0.124 * u, height: 0.066 * u)
                     ctx.fill(Path(ellipseIn: toe.insetBy(dx: -rimW, dy: -rimW)), with: .color(rim))
                     ctx.fill(Path(ellipseIn: toe), with: .linearGradient(Gradient(colors: [upper, lower]),
                                                                           startPoint: CGPoint(x: 0, y: toe.minY), endPoint: CGPoint(x: 0, y: toe.maxY)))
@@ -409,14 +439,16 @@ struct FlameBuddyFigure: View {
 
     private var face: some View {
         ZStack {
-            HStack(spacing: size * 0.17) {
-                eye(isLeft: true)
-                eye(isLeft: false)
+            HStack(spacing: size * (0.17 - 0.045 * abs(turn))) {
+                // The eye on the side he turns toward is the far one.
+                eye(isLeft: true).scaleEffect(x: turn < 0 ? 1 + 0.36 * turn : 1, y: turn < 0 ? 1 + 0.08 * turn : 1)
+                eye(isLeft: false).scaleEffect(x: turn > 0 ? 1 - 0.36 * turn : 1, y: turn > 0 ? 1 - 0.08 * turn : 1)
             }
             .offset(x: gaze.width * size, y: gaze.height * size)
 
             mouth
-                .offset(y: size * 0.13)
+                .scaleEffect(x: 1 - 0.16 * abs(turn))
+                .offset(x: turn * size * 0.012, y: size * 0.13)
         }
     }
 
@@ -713,6 +745,9 @@ struct FlameBuddyArms: View {
     var hold: FlameArmHold? = nil
     var sway: Bool = false
     var flail: Double = 0
+    /// Draw one arm only (-1 left, 1 right): a turned Flamey's far arm goes
+    /// BEHIND his body and the near one in front. nil = both.
+    var only: CGFloat? = nil
 
     /// Resting arm length and thickness, in body units.
     static let armLength: CGFloat = 0.145
@@ -726,8 +761,30 @@ struct FlameBuddyArms: View {
     private var u: CGFloat { figure.size * figure.effectiveBodyScale }
 
     /// Where the shoulder sits in the figure's frame (origin at its centre).
+    /// The shoulder's x in body units. Turned, both shoulders come in toward
+    /// his middle and slide a little the way he faces (the near one more: it
+    /// is in front of him).
+    private func shoulderX(_ side: CGFloat) -> CGFloat { Self.shoulderX(side, turn: figure.turn) }
+
+    /// The same, for a pose that swings an arm from its shoulder.
+    static func shoulderX(_ side: CGFloat, turn t: CGFloat) -> CGFloat {
+        let far = t != 0 && (side > 0) == (t > 0)
+        return side * shoulderX * (1 - (far ? 0.10 : 0.34) * abs(t)) + t * 0.02
+    }
+
+    /// `reaching` from where the shoulder really is, so a hand lands ON its
+    /// target (a held prop's grip) at every angle, not beside it.
+    private func reach(_ target: CGPoint, side: CGFloat) -> FlameArmAngle {
+        guard figure.turn != 0 else { return Self.reaching(target, side: side) }
+        let dx = (target.x - shoulderX(side)) * side
+        let dy = target.y - Self.shoulderY
+        let dist = sqrt(dx * dx + dy * dy)
+        return FlameArmAngle(atan2(Double(dx), Double(dy)) * 180 / .pi, min(1.6, max(0.55, dist / Self.armLength)))
+    }
+
     private func shoulder(_ side: CGFloat) -> CGPoint {
-        CGPoint(x: side * Self.shoulderX * u,
+        let x = shoulderX(side)
+        return CGPoint(x: x * u,
                 y: figure.size / 2 - figure.resolvedLift * figure.size + Self.shoulderY * u)
     }
 
@@ -751,8 +808,8 @@ struct FlameBuddyArms: View {
     var body: some View {
         ZStack {
             if figure.health != .dead {
-                arm(side: -1)
-                arm(side: 1)
+                if only != 1 { arm(side: -1) }
+                if only != -1 { arm(side: 1) }
             }
         }
         .frame(width: figure.size, height: figure.size)
@@ -765,11 +822,11 @@ struct FlameBuddyArms: View {
         // A mitt covers the hand in every pose and on every target.
         let bare = hold?.mittLayer(side: side) == nil
         if let hold {
-            if side < 0, let t = hold.left { return (Self.reaching(t, side: -1), hold.leftHand && bare) }
+            if side < 0, let t = hold.left { return (reach(t, side: -1), hold.leftHand && bare) }
             // A reaction (high five, feeding) takes the free RIGHT arm even
             // from a two-handed prop.
             if side > 0, let t = hold.right, ![.highFive, .feedOut, .feed, .flail].contains(pose) {
-                return (Self.reaching(t, side: 1), hold.rightHand && bare)
+                return (reach(t, side: 1), hold.rightHand && bare)
             }
         }
         return (side < 0 ? pose.arms.left : pose.arms.right, bare)
@@ -782,9 +839,11 @@ struct FlameBuddyArms: View {
         let length = Self.armLength * u * a.length * (compact ? 0.9 : 1)
         let thick = (compact ? 0.11 : 0.098) * u
         let mitt = hold?.mittLayer(side: side)
-        // Room for the longest arm (the champ's salute) and a mitt past the wrist.
+        // Room for the longest arm (the champ's salute) and a mitt past the
+        // wrist. The foam finger stands 0.6 body units past it: a tighter box
+        // cut its finger off on a short arm (the Closet, Dec 3 2026).
         let box = max((Self.armLength * 1.7 + 0.1) * u * 2,
-                      (length + (mitt != nil ? 0.3 : 0.08) * u) * 2)
+                      (length + (mitt != nil ? 0.8 : 0.08) * u) * 2)
         let swayDeg: Double = compact ? 0 : (sway ? 4 : -2)
         let flailDeg = flail * (side < 0 ? 2.6 : -2.6)
         FlameArmLimb(length: length, thickness: thick, handRadius: showsHand ? (compact ? 0.06 : 0.056) * u : 0,

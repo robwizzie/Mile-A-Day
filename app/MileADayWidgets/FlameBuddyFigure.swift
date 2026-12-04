@@ -714,7 +714,7 @@ struct FlameBuddyArms: View {
         let mitt = hold?.mittLayer(side: side)
         // Room for the longest arm (the champ's salute) and a mitt past the wrist.
         let box = max((Self.armLength * 1.7 + 0.1) * u * 2,
-                      (length + (mitt != nil ? 0.3 : 0.08) * u) * 2)
+                      (length + (mitt != nil ? 0.8 : 0.08) * u) * 2)
         let swayDeg: Double = compact ? 0 : (sway ? 4 : -2)
         let flailDeg = flail * (side < 0 ? 2.6 : -2.6)
         FlameArmLimb(length: length, thickness: thick, handRadius: showsHand ? (compact ? 0.06 : 0.056) * u : 0,

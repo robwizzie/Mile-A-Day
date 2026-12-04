@@ -10,23 +10,128 @@ struct RunPlanGoalsStep: View {
     @Bindable var model: RunPlanSetupModel
     let profile: RunPlanV2FitnessProfile?
     var showsHeader = true
+    /// Setup's place in line: this step and how many there are.
+    var step = 1
+    var total = 3
+    /// Setup asks the goal as two questions: what kind, then the target.
+    /// nil (plan settings) is the whole editor on one page.
+    var part: Part? = nil
     @State private var editing: RunPlanV2GoalRole?
+    /// He acts out the goal that is picked, and moves into the next one when
+    /// the pick changes (the figure blends between poses itself).
+    private var kindPose: FlameyPose {
+        switch model.primary.type {
+        case .justImprove: return .cheer
+        case .burnCalories: return .jacks
+        default: return .run
+        }
+    }
+
+    enum Part { case kind, target }
 
     var body: some View {
+        switch part {
+        case .kind: kindScreen
+        case .target: targetScreen
+        case nil: everything
+        }
+    }
+
+    // MARK: Question 1: what kind of goal
+
+    private var kindScreen: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            RPV2StepHeader(step: step, total: total, title: String(localized: "What are you training for?"),
+                           subtitle: String(localized: "Pick the one that matters most."),
+                           pose: kindPose,
+                           // Burning calories is a workout: jumping jacks and a sweat drop.
+                           mood: model.primary.type == .burnCalories ? .nervous : .ready)
+                .padding(.bottom, 6)
+            kindRow(.distanceTime, icon: "target", title: String(localized: "A distance or a time"),
+                    text: String(localized: "A mile, 5K, 10K, half, marathon or your own. A target time if you want one."))
+                .rpv2Rise(1)
+            kindRow(.justImprove, icon: "chart.line.uptrend.xyaxis", title: String(localized: "Just improve"),
+                    text: String(localized: "4-week blocks that build, then a retest every 6 to 8 weeks."))
+                .rpv2Rise(2)
+            kindRow(.burnCalories, icon: "flame.fill", title: String(localized: "Burn more calories"),
+                    text: String(localized: "Plans around time on your feet: 150 minutes a week. No diet advice."))
+                .rpv2Rise(3)
+        }
+    }
+
+    private func kindRow(_ type: RunPlanV2GoalType, icon: String, title: String, text: String) -> some View {
+        RPV2ChoiceRow(title: title, text: text, icon: icon, on: model.primary.type == type) {
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { model.primary.type = type }
+        }
+    }
+
+    // MARK: Question 2: the target
+
+    private var targetScreen: some View {
+        let goal = model.primary.goal(role: .primary)
+        return VStack(alignment: .leading, spacing: 12) {
+            RPV2StepHeader(step: step, total: total, title: targetTitle,
+                           subtitle: String(localized: "You can change it any time in plan settings."),
+                           pose: .pointRight, mood: .ready)
+            RPV2BigAnswer(value: RPV2Format.goalTitle(goal), caption: RPV2Format.goalSubtitle(goal), tint: RPV2Colors.orange)
+                .padding(.bottom, 4)
+            RPV2Card(radius: 20, padding: 16) {
+                VStack(alignment: .leading, spacing: 12) {
+                    RunPlanGoalEditor(draft: $model.primary, profile: profile, dateRange: model.targetDateRange,
+                                      estimate: model.estimate(for: .primary),
+                                      estimating: estimating && model.primary.isValid, showsType: false)
+                    RunPlanGoalEstimateLine(estimate: model.estimate(for: .primary),
+                                            estimating: estimating && model.primary.isValid)
+                }
+            }
+            .rpv2Rise(1)
+            secondaryCard
+                .rpv2Rise(2)
+            if let problem = model.secondaryProblem {
+                RPV2Notice(icon: "exclamationmark.triangle.fill", text: problem, tint: RPV2Colors.orange)
+            }
+            goalsFootnote
+        }
+        .onAppear { model.refreshPreview() }
+        .onChange(of: model.primary) { _, _ in model.refreshPreview() }
+        .onChange(of: model.secondary) { _, _ in model.refreshPreview() }
+    }
+
+    private var targetTitle: String {
+        switch model.primary.type {
+        case .distanceTime: return String(localized: "What's your target?")
+        case .justImprove, .burnCalories: return String(localized: "When do you want it by?")
+        }
+    }
+
+    private var goalsFootnote: some View {
+        Text(String(localized: "Your primary goal shapes the plan. Your secondary gets one speed session a week. When you hit the primary, the plan offers to swap."))
+            .madFont(size: 12, weight: .semibold, design: .rounded)
+            .foregroundStyle(.white.opacity(0.5))
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 4)
+    }
+
+    // MARK: Plan settings: both goals on one page
+
+    private var everything: some View {
         VStack(alignment: .leading, spacing: 12) {
             if showsHeader {
-                RPV2StepHeader(step: String(localized: "Step 1 of 3"), title: String(localized: "What are you training for?"),
-                               subtitle: String(localized: "One primary goal. A secondary one if you want it."))
+                RPV2StepHeader(step: step, total: total, title: String(localized: "What are you training for?"),
+                               subtitle: String(localized: "One primary goal. A secondary one if you want it."),
+                               pose: .present, mood: .ready)
+                    .padding(.bottom, 6)
             }
             RunPlanGoalCard(role: .primary, draft: $model.primary, estimate: model.estimate(for: .primary),
                             estimating: estimating, profile: profile, dateRange: model.targetDateRange,
                             editing: editingBinding(.primary))
+                .rpv2Rise(showsHeader ? 1 : -1)
             secondaryCard
+                .rpv2Rise(showsHeader ? 2 : -1)
             if let problem = model.secondaryProblem {
                 RPV2Notice(icon: "exclamationmark.triangle.fill", text: problem, tint: RPV2Colors.orange)
             }
-            RPV2Notice(icon: "info.circle",
-                       text: String(localized: "Your primary goal shapes the plan. Your secondary gets one speed session a week. When you hit the primary, the plan offers to swap."))
+            goalsFootnote
         }
         .onAppear {
             if showsHeader, editing == nil, model.preview == nil { editing = .primary }
@@ -54,25 +159,28 @@ struct RunPlanGoalsStep: View {
                 withAnimation { model.addSecondary() }
                 editing = .secondary
             } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "plus.circle.fill").madFont(size: 16, weight: .bold, maxScale: 1.15)
-                        .foregroundStyle(RPV2Colors.orange).accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 12) {
+                    Image(systemName: "plus")
+                        .madFont(size: 15, weight: .black, maxScale: 1.15)
+                        .foregroundStyle(RPV2Colors.orange)
+                        .frame(width: 32, height: 32)
+                        .background(Circle().fill(RPV2Colors.orange.opacity(0.14)))
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
                         Text(String(localized: "Add a secondary goal"))
-                            .madFont(size: 14, weight: .black, design: .rounded)
+                            .madFont(size: 16, weight: .black, design: .rounded)
                         Text(String(localized: "Optional. It gets one speed session a week."))
-                            .madFont(size: 12, design: .rounded)
-                            .foregroundStyle(.white.opacity(0.5))
+                            .madFont(size: 13, weight: .semibold, design: .rounded)
+                            .foregroundStyle(.white.opacity(0.55))
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 0)
                 }
                 .foregroundStyle(.white)
-                .padding(12)
-                .background(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.2), style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
-                )
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+                .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(RPV2Colors.card))
+                .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
             }
             .buttonStyle(.plain)
         }
@@ -105,7 +213,7 @@ struct RunPlanGoalCard: View {
     private var goal: RunPlanV2Goal { draft.goal(role: role) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             headerRow
             titleRow
             if editing { RunPlanGoalEditor(draft: $draft, profile: profile, dateRange: dateRange, estimate: estimate, estimating: estimating && draft.isValid) }
@@ -121,28 +229,32 @@ struct RunPlanGoalCard: View {
                 .buttonStyle(.plain)
             }
         }
-        .padding(12)
+        .padding(16)
         .background(background)
     }
 
+    /// Plain card; the orange ring only while it's being edited.
     private var background: some View {
-        RoundedRectangle(cornerRadius: 18, style: .continuous)
-            .fill(prominent ? RPV2Colors.orange.opacity(0.10) : RPV2Colors.card)
-            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(prominent ? RPV2Colors.orange : Color.white.opacity(0.08), lineWidth: prominent ? 2 : 1))
+        RoundedRectangle(cornerRadius: 20, style: .continuous)
+            .fill(editing ? RPV2Colors.orange.opacity(0.08) : RPV2Colors.card)
+            .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(editing ? RPV2Colors.orange : .clear, lineWidth: 2))
     }
 
     private var headerRow: some View {
         HStack(spacing: 8) {
             RPV2Eyebrow(text: prominent ? String(localized: "Primary goal") : String(localized: "Secondary goal · optional"),
-                        color: prominent ? RPV2Colors.orange : .white.opacity(0.45))
+                        color: prominent ? RPV2Colors.orange : .white.opacity(0.55))
             Spacer(minLength: 6)
             Button { MADHaptics.tap(); editing.toggle() } label: {
                 Text(editing ? String(localized: "Done") : String(localized: "Edit"))
-                    .madFont(size: 13, weight: .black, design: .rounded)
+                    .madFont(size: 14, weight: .black, design: .rounded)
                     .foregroundStyle(RPV2Colors.orange)
                     .lineLimit(1)
                     .fixedSize()
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .background(Capsule().fill(RPV2Colors.orange.opacity(0.14)))
             }
             .buttonStyle(.plain)
             .accessibilityLabel(editing ? String(localized: "Done editing goal") : String(localized: "Edit goal"))
@@ -150,19 +262,20 @@ struct RunPlanGoalCard: View {
     }
 
     private var titleRow: some View {
-        HStack(alignment: .top, spacing: 8) {
+        HStack(alignment: .center, spacing: 12) {
             Image(systemName: icon)
-                .madFont(size: prominent ? 17 : 15, weight: .bold, maxScale: 1.15)
+                .madFont(size: 16, weight: .bold, maxScale: 1.15)
                 .foregroundStyle(prominent ? RPV2Colors.orange : RPV2Colors.red)
-                .padding(.top, 2)
+                .frame(width: 36, height: 36)
+                .background(Circle().fill((prominent ? RPV2Colors.orange : RPV2Colors.red).opacity(0.14)))
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(RPV2Format.goalTitle(goal))
-                    .madFont(size: prominent ? 17 : 15, weight: .black, design: .rounded, maxScale: 1.4)
+                    .madFont(size: prominent ? 20 : 17, weight: .black, design: .rounded, maxScale: 1.4)
                     .fixedSize(horizontal: false, vertical: true)
                 Text(RPV2Format.goalSubtitle(goal))
-                    .madFont(size: 12, weight: .heavy, design: .rounded)
-                    .foregroundStyle(.white.opacity(0.5))
+                    .madFont(size: 13, weight: .semibold, design: .rounded)
+                    .foregroundStyle(.white.opacity(0.6))
                     .madBodyLines(2)
             }
             Spacer(minLength: 0)
@@ -192,10 +305,10 @@ struct RunPlanGoalCard: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
         }
-        .madFont(size: 12, weight: .heavy, design: .rounded)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.black.opacity(0.3)))
+        .madFont(size: 13, weight: .heavy, design: .rounded)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.05)))
         .accessibilityElement(children: .combine)
     }
 }
@@ -210,16 +323,20 @@ struct RunPlanGoalEditor: View {
     var estimate: RunPlanV2GoalEstimate? = nil
     /// A fresh estimate is on its way (the one held may be for the old draft).
     var estimating = false
+    /// false when the kind of goal was already asked (setup's first question).
+    var showsType = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            RunPlanChipFlow(items: typeItems) { raw in
-                if let t = RunPlanV2GoalType(rawValue: raw) { draft.type = t }
+            if showsType {
+                RunPlanChipFlow(items: typeItems) { raw in
+                    if let t = RunPlanV2GoalType(rawValue: raw) { draft.type = t }
+                }
             }
             switch draft.type {
             case .distanceTime: distanceEditor
             case .justImprove:
-                note(String(localized: "4-week blocks that build, then a retest every 6 to 8 weeks."))
+                if showsType { note(String(localized: "4-week blocks that build, then a retest every 6 to 8 weeks.")) }
             case .burnCalories:
                 note(String(localized: "Plans around time on your feet: 150 min a week, stretch 225+. You can track your weight in the Health app. No diet advice."))
                 Toggle(isOn: $draft.burnStretch) {
@@ -263,7 +380,7 @@ struct RunPlanGoalEditor: View {
     private var dateEditor: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(String(localized: "Target date"))
-                .madFont(size: 13, weight: .bold, design: .rounded)
+                .madFont(size: 14, weight: .black, design: .rounded)
             dateOption(on: !draft.hasDate, title: String(localized: "As soon as possible")) { draft.hasDate = false }
             dateOption(on: draft.hasDate, title: String(localized: "By a date")) {
                 draft.hasDate = true
@@ -293,7 +410,7 @@ struct RunPlanGoalEditor: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
             .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(on ? RPV2Colors.orange.opacity(0.12) : Color.black.opacity(0.3)))
+                .fill(on ? RPV2Colors.orange.opacity(0.12) : Color.white.opacity(0.06)))
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(on ? .isSelected : [])
@@ -352,11 +469,11 @@ struct RunPlanGoalTargetRow: View {
             Text(footnote)
                 .madFont(size: 11, design: .rounded)
                 .foregroundStyle(draft.isValid ? .white.opacity(0.5) : RPV2Colors.orange)
-                .madBodyLines(2)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.black.opacity(0.3)))
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.06)))
     }
 
     private var footnote: String {
@@ -414,6 +531,7 @@ struct RunPlanGoalEstimateLine: View {
                 Text(String(localized: "Estimating from your runs…"))
                     .madFont(size: 11, weight: .bold, design: .rounded)
                     .foregroundStyle(.white.opacity(0.45))
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -442,6 +560,8 @@ struct RunPlanGoalEstimateLine: View {
 /// projected date, the secondary smaller with its date and next checkpoint.
 struct RunPlanGoalsHeader: View {
     let plan: RunPlanV2Plan
+    /// Off where the second goal is drawn elsewhere (`RunPlanRoadStrip`).
+    var showsSecondary = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -451,7 +571,7 @@ struct RunPlanGoalsHeader: View {
                 Text(RPV2Format.goalsLine(plan.goals))
                     .madFont(size: 21, weight: .black, design: .rounded, maxScale: 1.5)
             }
-            if let s = plan.secondaryGoal { secondaryRow(s) }
+            if showsSecondary, let s = plan.secondaryGoal { secondaryRow(s) }
         }
         .foregroundStyle(.white)
     }
@@ -475,10 +595,9 @@ struct RunPlanGoalsHeader: View {
     }
 
     private func secondaryRow(_ g: RunPlanV2Goal) -> some View {
-        let label = Text(String(localized: "Secondary").uppercased())
-            .madFont(size: 10, weight: .black, design: .rounded)
-            .tracking(0.8)
-            .foregroundStyle(.white.opacity(0.4))
+        let label = Text(String(localized: "Secondary"))
+            .madFont(size: 12, weight: .heavy, design: .rounded)
+            .foregroundStyle(.white.opacity(0.5))
             .lineLimit(1)
             .fixedSize()
         let name = Text(RPV2Format.goalTitle(g))

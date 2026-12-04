@@ -178,10 +178,8 @@ struct RunPlanStepList: View {
         if !steps.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 Text(String(localized: "Steps"))
-                    .madFont(size: 11, weight: .black, design: .rounded, maxScale: 1.3)
-                    .tracking(1)
-                    .textCase(.uppercase)
-                    .foregroundStyle(.white.opacity(0.5))
+                    .madFont(size: 12, weight: .heavy, design: .rounded, maxScale: 1.3)
+                    .foregroundStyle(.white.opacity(0.55))
                 ForEach(Array(steps.enumerated()), id: \.element.id) { n, step in
                     row(number: n + 1, step: step)
                 }

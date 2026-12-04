@@ -34,13 +34,24 @@ struct RunPlanHomeView: View {
                 if let current = store.current {
                     content(current)
                 } else if store.loaded {
-                    RunPlanEmptyState { showSetup = true }
+                    RunPlanEmptyState()
                 } else {
                     ProgressView().tint(.white).frame(maxWidth: .infinity).padding(.top, 60)
                 }
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 28)
+        }
+        // No plan yet: the one action sits at the bottom of the screen, in
+        // reach, not wherever the text above it happens to end.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if store.current == nil, store.loaded {
+                RPV2Button(title: String(localized: "Build my plan"), icon: "sparkles") { showSetup = true }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 10)
+                    .padding(.bottom, 8)
+                    .background(Color.black.opacity(0.92))
+            }
         }
         .background(Color.black.ignoresSafeArea())
         .navigationTitle(String(localized: "Your plan"))
@@ -94,31 +105,37 @@ struct RunPlanHomeView: View {
                 .buttonStyle(.plain)
         }
         if current.plan.isFlexible {
-            // Flexible plan (contract §9): the week, then the next few days.
-            RunPlanFlexWeekHeader(plan: current.plan)
-            RunPlanFlexNextDays { flexDay = RunPlanFlexDayTarget(date: $0) }
-                .padding(.top, 4)
+            // Flexible plan (contract §9): today first, then the week.
+            if let error {
+                RPV2Notice(icon: "exclamationmark.triangle.fill", text: error, tint: RPV2Colors.orange)
+            }
+            flexToday(current, ai: tier.isAI)
+            RunPlanFlexWeekCard(plan: current.plan) { flexDay = RunPlanFlexDayTarget(date: $0) }
+                .rpv2Rise(1)
         } else {
             weekPager(current.plan)
+                .rpv2Rise(0)
         }
         ForEach(store.suggestions) { s in
             RunPlanWalkSuggestionCard(proposal: s, busy: busyId == s.id) { apply in
                 Task { await decide(s, apply: apply) }
             }
+            .rpv2Rise(2)
         }
-        if let error {
+        if let error, !current.plan.isFlexible {
             RPV2Notice(icon: "exclamationmark.triangle.fill", text: error, tint: RPV2Colors.orange)
         }
         if current.plan.isFlexible {
-            flexToday(current)
+            // Today sits above the week (see above).
         } else if selectedKey != todayKey {
             otherDay(selectedKey)
         } else if let today = current.today {
-            RPV2TodayCard(day: today, treadmill: treadmill, today: todayKey)
+            let canStart = !today.isWalk && !today.dayStatus.isComplete
+            RPV2TodayCard(day: today, treadmill: treadmill, today: todayKey,
+                          onStart: canStart ? { showPreRun = true } : nil)
+                .rpv2Rise(1)
             if today.isWalk {
                 RunPlanWalkDayStepsCard()
-            } else if !today.dayStatus.isComplete {
-                RPV2Button(title: String(localized: "Start today's run"), icon: "play.fill") { showPreRun = true }
             } else if let id = today.completed?.workout_ids.first {
                 seeHowItWent(id)
             }
@@ -126,8 +143,11 @@ struct RunPlanHomeView: View {
             nextRun(next)
         }
         if tier.isAI {
-            Button { showChat = true } label: { askBar }
-                .buttonStyle(.plain)
+            // Today's tile already holds Flamey and "Ask Flamey".
+            if !flexHeroShown(current) {
+                Button { showChat = true } label: { askBar }
+                    .buttonStyle(.plain)
+            }
         } else {
             RPV2Notice(icon: "info.circle", text: formulaNote)
         }
@@ -139,25 +159,34 @@ struct RunPlanHomeView: View {
 
     /// Today on a flexible plan: done → the day's card; the runner's pick
     /// (locked) → "YOUR PICK" with Start and Change; else today's options.
+    /// Today's big tile (`RunPlanFlexHero`) is on the page.
+    private func flexHeroShown(_ current: RunPlanV2Current) -> Bool {
+        guard current.plan.isFlexible else { return false }
+        if let today = current.today, today.dayStatus.isComplete { return false }
+        if current.today?.isFlexLocked == true { return true }
+        return !RunPlanFlexTodayPicker.rows(date: todayKey).isEmpty
+    }
+
     @ViewBuilder
-    private func flexToday(_ current: RunPlanV2Current) -> some View {
+    private func flexToday(_ current: RunPlanV2Current, ai: Bool) -> some View {
+        let ask: (() -> Void)? = ai ? { showChat = true } : nil
         if let today = current.today, today.dayStatus.isComplete {
             RPV2TodayCard(day: today, treadmill: treadmill, today: todayKey)
             if let id = today.completed?.workout_ids.first, !today.isWalk {
                 seeHowItWent(id)
             }
         } else if let today = current.today, today.isFlexLocked {
-            RPV2Eyebrow(text: String(localized: "Today"))
-                .padding(.top, 4)
             RunPlanFlexLockedTodayCard(day: today,
+                                       onAsk: ask,
                                        onStart: { showPreRun = true },
                                        onChange: { flexDay = RunPlanFlexDayTarget(date: todayKey) })
+                .rpv2Rise(0)
             if today.isWalk { RunPlanWalkDayStepsCard() }
         } else {
             // Nothing to pick (or the read failed): the plain start path.
             let start: (() -> Void)? = current.today?.isWalk == true ? nil : { showPreRun = true }
-            RunPlanFlexPickList(date: todayKey, title: String(localized: "Pick today's run"), onStart: start)
-                .padding(.top, 4)
+            RunPlanFlexTodayPicker(date: todayKey, onAsk: ask, onStart: start)
+                .rpv2Rise(0)
         }
     }
 
@@ -176,10 +205,8 @@ struct RunPlanHomeView: View {
         return VStack(alignment: .leading, spacing: 6) {
             if week != thisWeek {
                 Text(String(localized: "Week of \(RPV2Format.dayHeader(week))"))
-                    .madFont(size: 11, weight: .black, design: .rounded, maxScale: 1.3)
-                    .tracking(1)
-                    .textCase(.uppercase)
-                    .foregroundStyle(.white.opacity(0.5))
+                    .madFont(size: 12, weight: .heavy, design: .rounded, maxScale: 1.3)
+                    .foregroundStyle(.white.opacity(0.55))
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
             }
@@ -310,7 +337,12 @@ struct RunPlanHomeView: View {
                 Spacer(minLength: 4)
                 RPV2TierBadge(ai: ai)
             }
-            RunPlanGoalsHeader(plan: plan)
+            // A flexible plan with a goal draws the second goal on the road.
+            let road = plan.isFlexible && plan.primaryGoal != nil
+            RunPlanGoalsHeader(plan: plan, showsSecondary: !road)
+            if road {
+                RunPlanRoadStrip(plan: plan).padding(.top, 8)
+            }
         }
     }
 
@@ -355,23 +387,34 @@ struct RunPlanHomeView: View {
     }
 
     private var askBar: some View {
-        HStack(spacing: 8) {
-            Text(String(localized: "Ask Flamey about your plan…"))
-                .madFont(size: 13, design: .rounded)
-                .foregroundStyle(.white.opacity(0.4))
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Circle().fill(RPV2Colors.red).frame(width: 28, height: 28)
-                .overlay(Image(systemName: "paperplane.fill").font(.system(size: 12, weight: .bold)).foregroundStyle(.white))
+        HStack(alignment: .bottom, spacing: 4) {
+            // The whole Flamey, standing beside the bar.
+            FlameyPosedFigure(look: FlameyFacts.planLook(detail: .compact), pose: FlameyPose(), size: 54, animated: false)
+                .frame(width: 48, height: 54)
+                .padding(.top, 16)
                 .accessibilityHidden(true)
+            askField
         }
-        .padding(.leading, 16)
-        .padding(.trailing, 6)
-        .padding(.vertical, 7)
-        .background(Capsule().fill(Color.white.opacity(0.06)).overlay(Capsule().strokeBorder(Color.white.opacity(0.1))))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(String(localized: "Ask Flamey about your plan"))
         .accessibilityAddTraits(.isButton)
+    }
+
+    private var askField: some View {
+        HStack(spacing: 8) {
+            Text(String(localized: "Ask Flamey about your plan…"))
+                .madFont(size: 14, weight: .semibold, design: .rounded)
+                .foregroundStyle(.white.opacity(0.55))
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Circle().fill(Color.white.opacity(0.1)).frame(width: 32, height: 32)
+                .overlay(Image(systemName: "arrow.up").font(.system(size: 13, weight: .black)).foregroundStyle(.white))
+                .accessibilityHidden(true)
+        }
+        .padding(.leading, 16)
+        .padding(.trailing, 7)
+        .padding(.vertical, 7)
+        .background(Capsule().fill(RPV2Colors.card))
     }
 
     private var formulaNote: String {
@@ -423,35 +466,75 @@ struct RPV2SecondaryButtonLabel: View {
 
     var body: some View {
         Text(title)
-            .madFont(size: 14, weight: .black, design: .rounded)
+            .madFont(size: 15, weight: .black, design: .rounded)
             .lineLimit(1)
             .minimumScaleFactor(0.7)
             .foregroundStyle(.white)
-            .frame(maxWidth: .infinity, minHeight: 40)
-            .background(Capsule().fill(Color.white.opacity(0.08)))
+            .frame(maxWidth: .infinity, minHeight: 48)
+            .background(Capsule().fill(Color.white.opacity(0.1)))
     }
 }
 
-/// No plan yet: what it is, and the way in.
+/// No plan yet: what it is. The way in is `RunPlanHomeView`'s pinned button.
 struct RunPlanEmptyState: View {
-    let onStart: () -> Void
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                FlameyAvatar(size: 36)
+        VStack(alignment: .leading, spacing: 18) {
+            VStack(spacing: 10) {
+                FlameyPosedFigure(look: FlameyFacts.planLook(mood: .ready), pose: .wave, mood: .ready, size: 170)
+                    .frame(height: 170)
                 Text(String(localized: "A plan that fits your runs"))
-                    .madFont(size: 22, weight: .black, design: .rounded)
+                    .madFont(size: 28, weight: .black, design: .rounded, maxScale: 1.4)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
             }
-            .padding(.top, 8)
-            Text(String(localized: "Tell me what you're training for. I'll read your runs, build a week of runs and walk days, and suggest changes as you go. Nothing changes without your yes."))
-                .madFont(size: 14, design: .rounded)
-                .foregroundStyle(.white.opacity(0.7))
-                .fixedSize(horizontal: false, vertical: true)
-            RPV2Notice(icon: "figure.walk", text: String(localized: "Walk days still keep your streak: 1 mile or 10k steps."),
-                       tint: RPV2Colors.mint, fill: RPV2Colors.green.opacity(0.12))
-            RPV2Button(title: String(localized: "Build my plan"), icon: "sparkles", action: onStart)
+            .frame(maxWidth: .infinity)
+            // Room for a hat under the navigation title.
+            .padding(.top, 44)
+            RPV2Card(padding: 6) {
+                point(icon: "target", tint: RPV2Colors.orange, title: String(localized: "Tell me what you're training for"),
+                      text: String(localized: "A distance, a time, or just getting better."))
+                divider
+                point(icon: "chart.line.uptrend.xyaxis", tint: RPV2Colors.green, title: String(localized: "I read your runs and build your week"),
+                      text: String(localized: "Runs sized to you, and I suggest changes as you go."))
+                divider
+                point(icon: "figure.walk", tint: RPV2Colors.walk, title: String(localized: "Walk days keep your streak"),
+                      text: String(localized: "1 mile or 10k steps still counts."))
+                divider
+                point(icon: "hand.thumbsup.fill", tint: RPV2Colors.gold, title: String(localized: "Nothing changes without your yes"),
+                      text: String(localized: "Every change is a suggestion you accept or skip."))
+            }
+            .rpv2Rise(1)
         }
+    }
+
+    private var divider: some View {
+        Rectangle().fill(Color.white.opacity(0.07)).frame(height: 1).padding(.leading, 54)
+    }
+
+    private func point(icon: String, tint: Color, title: String, text: String) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            Image(systemName: icon)
+                .madFont(size: 15, weight: .bold, maxScale: 1.15)
+                .foregroundStyle(tint)
+                .frame(width: 32, height: 32)
+                .background(Circle().fill(tint.opacity(0.14)))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .madFont(size: 15, weight: .black, design: .rounded)
+                    .foregroundStyle(.white)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(text)
+                    .madFont(size: 13, weight: .semibold, design: .rounded)
+                    .foregroundStyle(.white.opacity(0.6))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 10)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -464,17 +547,17 @@ struct RunPlanWalkSuggestionCard: View {
     let onDecide: (Bool) -> Void
 
     private var earned: Bool { proposal.proposalKind == .walkDayEarned }
-    private var tint: Color { earned ? RPV2Colors.green : RPV2Colors.orange }
+    private var tint: Color { earned ? RPV2Colors.walk : RPV2Colors.orange }
 
     var body: some View {
-        RPV2Card(stroke: tint.opacity(0.4), radius: 20, padding: 16) {
-            HStack(spacing: 10) {
-                Circle().fill(tint).frame(width: 30, height: 30)
-                    .overlay(Image(systemName: earned ? "figure.walk" : "exclamationmark.triangle.fill")
-                        .font(.system(size: 14, weight: .bold)).foregroundStyle(.black))
-                    .accessibilityHidden(true)
+        RPV2Card(stroke: tint, radius: 20, padding: 16) {
+            HStack(alignment: .center, spacing: 8) {
+                FlameyPosedFigure(look: FlameyFacts.planLook(mood: earned ? .done : .groggy),
+                                  pose: earned ? .cheer : .tired, mood: earned ? nil : .groggy, size: 64)
+                    .frame(width: 58, height: 64)
+                    .padding(.leading, 14)
                 Text(proposal.title ?? (earned ? String(localized: "You've earned a walk day") : String(localized: "You're overdoing it")))
-                    .madFont(size: 16, weight: .black, design: .rounded)
+                    .madFont(size: 17, weight: .black, design: .rounded)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let reason = proposal.reason {
@@ -486,7 +569,7 @@ struct RunPlanWalkSuggestionCard: View {
             }
             HStack(spacing: 8) {
                 RPV2Button(title: earned ? String(localized: "Take it today") : String(localized: "Apply"),
-                           fill: earned ? RPV2Colors.green : RPV2Colors.red, text: earned ? .black : .white,
+                           fill: earned ? RPV2Colors.walk : RPV2Colors.red, text: .white,
                            isBusy: busy) { onDecide(true) }
                 RPV2SecondaryButton(title: earned ? String(localized: "Keep running") : String(localized: "Keep")) { onDecide(false) }
             }
@@ -503,7 +586,7 @@ struct RunPlanWalkDayStepsCard: View {
         let steps = health.todaysSteps
         let goal = 10_000
         let frac = min(Double(steps) / Double(goal), 1)
-        return RPV2Card(radius: 16, padding: 12) {
+        return RPV2Card(radius: 20, padding: 16) {
             HStack {
                 Label(String(localized: "Streak today"), systemImage: "figure.walk")
                     .foregroundStyle(.white)
@@ -517,7 +600,7 @@ struct RunPlanWalkDayStepsCard: View {
             GeometryReader { g in
                 ZStack(alignment: .leading) {
                     Capsule().fill(Color.white.opacity(0.1))
-                    Capsule().fill(RPV2Colors.green).frame(width: g.size.width * frac)
+                    Capsule().fill(RPV2Colors.walk).frame(width: g.size.width * frac)
                 }
             }
             .frame(height: 6)

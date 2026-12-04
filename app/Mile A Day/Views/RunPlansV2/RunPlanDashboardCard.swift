@@ -86,14 +86,61 @@ struct RunPlanDashboardCard: View {
         .contentShape(Rectangle())
     }
 
+    /// The way in when there is no plan: the runner's own Flamey, what they
+    /// get in one line, and a button-shaped label so it reads as something
+    /// to tap. Still the rimless dashboard surface: colour is in the content.
+    var offerCard: some View {
+        HStack(alignment: .center, spacing: 12) {
+            FlameyPosedFigure(look: FlameyFacts.planLook(mood: .ready), pose: .wave, mood: nil, size: 84, animated: false)
+                .frame(width: 78, height: 96)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(String(localized: "New · Mile A Day+"))
+                    .madFont(size: 11, weight: .heavy, design: .rounded)
+                    .foregroundStyle(RPV2Colors.orange)
+                    .lineLimit(1)
+                // One line at the default text size on every phone; it
+                // shrinks a little before it wraps at larger sizes.
+                Text(String(localized: "Get your run plan"))
+                    .madFont(size: UIScreen.main.bounds.width < 350 ? 16 : 20, weight: .black, design: .rounded, maxScale: 1.4)
+                    .foregroundStyle(.white)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.85)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(String(localized: "From your own runs, with walk days that keep your streak."))
+                    .madFont(size: 13, weight: .semibold, design: .rounded)
+                    .foregroundStyle(.white.opacity(0.6))
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 6) {
+                    Text(String(localized: "Build my plan"))
+                        .madFont(size: 14, weight: .black, design: .rounded, maxScale: 1.3)
+                        .lineLimit(1)
+                        .fixedSize()
+                    Image(systemName: "arrow.right")
+                        .madFont(size: 12, weight: .black, maxScale: 1.2)
+                        .accessibilityHidden(true)
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14)
+                .frame(minHeight: 36)
+                .background(Capsule().fill(RPV2Colors.red))
+                .padding(.top, 6)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 30)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(DashboardCardSurface(style: style))
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+    }
+
     private var offer: some View {
         ZStack(alignment: .topTrailing) {
-            NavigationLink { RunPlanHomeView() } label: {
-                DashboardQuietCard(style: style, icon: "flame.fill", tint: RPV2Colors.orange,
-                                   title: String(localized: "Run plan"),
-                                   subtitle: String(localized: "A plan built from your runs, with walk days that keep your streak."))
-            }
-            .buttonStyle(.plain)
+            NavigationLink { RunPlanHomeView() } label: { offerCard }
+                .buttonStyle(.plain)
             Button {
                 MADHaptics.tap()
                 offerDismissed = true
@@ -101,7 +148,7 @@ struct RunPlanDashboardCard: View {
                 Image(systemName: "xmark")
                     .madFont(size: 11, weight: .bold, maxScale: 1.3)
                     .foregroundStyle(.white.opacity(0.4))
-                    .frame(width: 32, height: 32)
+                    .frame(width: 36, height: 36)
                     .contentShape(Rectangle())
             }
             .accessibilityLabel(String(localized: "Hide"))

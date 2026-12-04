@@ -167,10 +167,85 @@ enum RunPlanFlexCopy {
     }
 }
 
+// MARK: - Road to the goal
+
+/// The slim road above today: a line from Today to the goal's flag, with the
+/// second goal (and its next checkpoint) as stops on the way. Labels sit in
+/// equal columns, so they can't run into each other at any width.
+struct RunPlanRoadStrip: View {
+    let plan: RunPlanV2Plan
+
+    private struct Stop: Identifiable {
+        let id: Int
+        let title: String
+        var detail: String? = nil
+        var tint: Color = .white
+        var flag = false
+    }
+
+    private var stops: [Stop] {
+        var list = [Stop(id: 0, title: String(localized: "Today"))]
+        if let s = plan.secondaryGoal {
+            if let e = s.estimate, !e.isAchieved, let label = e.nextCheckpoint?.label, !label.isEmpty {
+                list.append(Stop(id: 1, title: label, detail: String(localized: "next"), tint: RPV2Colors.green))
+            }
+            list.append(Stop(id: 2, title: RPV2Format.goalTitle(s),
+                             detail: s.estimate.flatMap { RPV2Format.estimateChip($0)?.text }, tint: RPV2Colors.long))
+        } else if let e = plan.primaryGoal?.estimate, !e.isAchieved, let label = e.nextCheckpoint?.label, !label.isEmpty {
+            list.append(Stop(id: 1, title: label, detail: String(localized: "next"), tint: RPV2Colors.green))
+        }
+        list.append(Stop(id: 3, title: String(localized: "Goal"), flag: true))
+        return list
+    }
+
+    var body: some View {
+        let list = stops
+        HStack(alignment: .top, spacing: 4) {
+            ForEach(list) { stop in
+                let edge: HorizontalAlignment = stop.id == 0 ? .leading : (stop.flag ? .trailing : .center)
+                VStack(alignment: edge, spacing: 2) {
+                    marker(stop).frame(height: 22)
+                    Text(stop.title)
+                        .madFont(size: 11, weight: .heavy, design: .rounded, maxScale: 1.3)
+                        .foregroundStyle(stop.id == 0 || stop.flag ? Color.white : Color.white.opacity(0.65))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.65)
+                    if let detail = stop.detail {
+                        Text(detail)
+                            .madFont(size: 10, weight: .bold, design: .rounded, maxScale: 1.3)
+                            .foregroundStyle(.white.opacity(0.45))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: Alignment(horizontal: edge, vertical: .top))
+            }
+        }
+        .background(alignment: .top) {
+            Capsule().fill(Color.white.opacity(0.14)).frame(height: 5).padding(.horizontal, 4).padding(.top, 8.5)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(list.dropFirst().dropLast().map { [$0.title, $0.detail].compactMap { $0 }.joined(separator: " ") }
+            .joined(separator: ", "))
+        .accessibilityHidden(list.count <= 2)
+    }
+
+    @ViewBuilder
+    private func marker(_ stop: Stop) -> some View {
+        if stop.flag {
+            Circle().fill(Color.white).frame(width: 22, height: 22)
+                .overlay(Image(systemName: "flag.checkered").font(.system(size: 10, weight: .black)).foregroundStyle(.black))
+        } else {
+            Circle().fill(Color.black).frame(width: 16, height: 16)
+                .overlay(Circle().fill(stop.tint).frame(width: stop.id == 0 ? 12 : 10, height: stop.id == 0 ? 12 : 10))
+        }
+    }
+}
+
 // MARK: - Week header
 
-/// "0 / 13 mi this week", the miles bar, and "Zone 2 0 / 120 min · 1 rest
-/// day banked".
+/// "This week · 0 / 13 mi", the miles bar, and "Zone 2 0 / 120 min" with
+/// "1 rest day banked" across from it.
 struct RunPlanFlexWeekHeader: View {
     let plan: RunPlanV2Plan
 
@@ -181,51 +256,74 @@ struct RunPlanFlexWeekHeader: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(String(localized: "This week"))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .fixedSize()
+                Spacer(minLength: 6)
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
                     Text(RPV2Format.number(done))
                         .foregroundStyle(.white)
                     Text(verbatim: "/ \(RPV2Format.number(planned)) \(RPV2Format.unit)")
-                        .foregroundStyle(.white.opacity(0.4))
+                        .foregroundStyle(.white.opacity(0.5))
                 }
-                .madFont(size: 26, weight: .black, design: .rounded, maxScale: 1.4)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
-                Spacer(minLength: 6)
-                Text(String(localized: "this week"))
-                    .madFont(size: 12, weight: .heavy, design: .rounded, maxScale: 1.4)
-                    .foregroundStyle(.white.opacity(0.55))
-                    .lineLimit(1)
-                    .fixedSize()
             }
+            .madFont(size: 15, weight: .black, design: .rounded, maxScale: 1.4)
             GeometryReader { bar in
                 ZStack(alignment: .leading) {
                     Capsule().fill(Color.white.opacity(0.1))
-                    Capsule().fill(RPV2Colors.orange).frame(width: max(bar.size.width * fraction, fraction > 0 ? 6 : 0))
+                    Capsule().fill(Color.white).frame(width: max(bar.size.width * fraction, fraction > 0 ? 6 : 0))
                 }
             }
-            .frame(height: 6)
-            .padding(.top, 8)
+            .frame(height: 5)
+            .padding(.top, 10)
             .accessibilityHidden(true)
-            if let line = detailLine {
-                Text(line)
-                    .madFont(size: 12, weight: .heavy, design: .rounded)
-                    .foregroundStyle(.white.opacity(0.55))
-                    .madBodyLines(2)
-                    .padding(.top, 6)
+            if zoneLine != nil || restLine != nil {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        if let zoneLine { Text(zoneLine).lineLimit(1) }
+                        Spacer(minLength: 0)
+                        if let restLine { Text(restLine).lineLimit(1) }
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        if let zoneLine { Text(zoneLine) }
+                        if let restLine { Text(restLine) }
+                    }
+                }
+                .madFont(size: 12, weight: .heavy, design: .rounded)
+                .foregroundStyle(.white.opacity(0.55))
+                .padding(.top, 8)
             }
         }
         .accessibilityElement(children: .combine)
     }
 
-    private var detailLine: String? {
-        var parts: [String] = []
-        if let z = plan.zone2, let total = z.week_planned_min, total > 0 {
-            parts.append(String(localized: "Zone 2 \(z.week_done_min ?? 0) / \(total) min"))
+    private var zoneLine: String? {
+        guard let z = plan.zone2, let total = z.week_planned_min, total > 0 else { return nil }
+        return String(localized: "Zone 2 \(z.week_done_min ?? 0) / \(total) min")
+    }
+
+    private var restLine: String? {
+        guard let n = plan.rest_bank?.days else { return nil }
+        return n == 1 ? String(localized: "1 rest day banked") : String(localized: "\(n) rest days banked")
+    }
+}
+
+/// The week in one card: the header, then the next few days.
+struct RunPlanFlexWeekCard: View {
+    let plan: RunPlanV2Plan
+    /// Fixed days in place of the store's (previews).
+    var days: [RunPlanV2Day]? = nil
+    let onSelect: (String) -> Void
+
+    var body: some View {
+        RPV2Card(radius: 22, padding: 16) {
+            RunPlanFlexWeekHeader(plan: plan)
+            RunPlanFlexNextDays(days: days, onSelect: onSelect)
+                .padding(.top, 16)
         }
-        if let n = plan.rest_bank?.days {
-            parts.append(n == 1 ? String(localized: "1 rest day banked") : String(localized: "\(n) rest days banked"))
-        }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 }
 
@@ -244,6 +342,8 @@ struct RunPlanFlexDayTarget: Identifiable, Hashable {
 struct RunPlanFlexNextDays: View {
     @ObservedObject private var store = RunPlanV2Store.shared
     var count = 5
+    /// Fixed days in place of the store's (previews).
+    var days: [RunPlanV2Day]? = nil
     let onSelect: (String) -> Void
 
     private var today: String { RunPlanV2Date.todayKey() }
@@ -261,7 +361,8 @@ struct RunPlanFlexNextDays: View {
     }
 
     private func day(_ key: String) -> RunPlanV2Day? {
-        store.days(weekOf: RunPlanV2Store.weekStart(of: key))?.first { $0.dateKey == key }
+        if let days { return days.first { $0.dateKey == key } }
+        return store.days(weekOf: RunPlanV2Store.weekStart(of: key))?.first { $0.dateKey == key }
     }
 
     var body: some View {
@@ -270,16 +371,7 @@ struct RunPlanFlexNextDays: View {
         let anyLocked = keys.contains { day($0)?.isFlexLocked == true }
         let anyMoved = !moved.isDisjoint(with: keys)
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                RPV2Eyebrow(text: String(localized: "Next few days"))
-                Spacer(minLength: 6)
-                Text(String(localized: "tap a day to plan it"))
-                    .madFont(size: 11, weight: .bold, design: .rounded, maxScale: 1.4)
-                    .foregroundStyle(.white.opacity(0.5))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-            }
-            HStack(spacing: 6) {
+            HStack(alignment: .top, spacing: 2) {
                 ForEach(keys, id: \.self) { key in
                     tile(key, day: day(key), moved: moved.contains(key))
                 }
@@ -306,7 +398,14 @@ struct RunPlanFlexNextDays: View {
                 .foregroundStyle(.white.opacity(0.55))
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
+                .frame(maxWidth: .infinity)
             }
+            Text(String(localized: "Tap a day to plan it"))
+                .madFont(size: 12, weight: .bold, design: .rounded, maxScale: 1.4)
+                .foregroundStyle(.white.opacity(0.45))
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .frame(maxWidth: .infinity)
         }
         // Next week's days, when the tiles reach past Sunday (reloads when
         // the store drops its other weeks after a fresh plan).
@@ -350,25 +449,40 @@ struct RunPlanFlexNextDays: View {
     private func face(_ key: String, day: RunPlanV2Day?, moved: Bool) -> some View {
         let isToday = key == today
         let tint = RunPlanFlexCopy.tint(day)
-        return VStack(spacing: 2) {
-            Text(isToday ? String(localized: "Today").uppercased() : RPV2Format.weekdayShort(key).uppercased())
-                .madFont(size: 11, weight: .black, design: .rounded, maxScale: 1.2)
-                .foregroundStyle(isToday ? Color.white : Color.white.opacity(0.5))
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
-            Text(RPV2Format.dayOfMonth(key))
-                .madFont(size: 15, weight: .black, design: .rounded, maxScale: 1.2)
-                .foregroundStyle(.white)
-                .lineLimit(1)
-            ring(day, tint: tint)
-                .frame(width: 30, height: 30)
-                .padding(.top, 2)
-            Text(day.map(RunPlanFlexCopy.shortLabel) ?? " ")
+        return VStack(spacing: 3) {
+            Text(RPV2Format.weekdayShort(key))
                 .madFont(size: 11, weight: .heavy, design: .rounded, maxScale: 1.2)
-                .foregroundStyle(.white.opacity(0.7))
+                .foregroundStyle(isToday ? Color.white : Color.white.opacity(0.45))
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
-                .padding(.top, 2)
+            // Today is the white circle: no boxes, like a calendar.
+            Text(RPV2Format.dayOfMonth(key))
+                .madFont(size: 16, weight: .black, design: .rounded, maxScale: 1.2)
+                .foregroundStyle(isToday ? Color.black : Color.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .frame(width: 34, height: 34)
+                .background(Circle().fill(isToday ? Color.white : Color.clear))
+            ZStack {
+                if let day, day.dayStatus.isComplete {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 11, weight: .black))
+                        .foregroundStyle(RPV2Colors.green)
+                } else {
+                    Circle().fill(day == nil ? Color.white.opacity(0.2) : tint).frame(width: 6, height: 6)
+                }
+            }
+            .frame(height: 12)
+            Text(day.map(RunPlanFlexCopy.shortLabel) ?? "–")
+                .madFont(size: 11, weight: .heavy, design: .rounded, maxScale: 1.2)
+                .foregroundStyle(isToday ? Color.white : Color.white.opacity(0.7))
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+            Text(day.map { $0.isWalk || $0.miles <= 0 ? " " : RPV2Format.distance($0.miles) } ?? " ")
+                .madFont(size: 11, weight: .bold, design: .rounded, maxScale: 1.2)
+                .foregroundStyle(.white.opacity(0.45))
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
             ZStack {
                 if day?.isFlexLocked == true {
                     Image(systemName: "lock.fill")
@@ -378,44 +492,10 @@ struct RunPlanFlexNextDays: View {
                     Circle().fill(RPV2Colors.orange).frame(width: 6, height: 6)
                 }
             }
-            .frame(height: 12)
+            .frame(height: 10)
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, 6)
-        .padding(.bottom, 4)
-        .padding(.horizontal, 2)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(isToday ? Color(red: 0.118, green: 0.102, blue: 0.078) : RPV2Colors.card)
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(isToday ? Color.white : RPV2Colors.cardStroke, lineWidth: 1))
-        )
-        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-    }
-
-    @ViewBuilder
-    private func ring(_ day: RunPlanV2Day?, tint: Color) -> some View {
-        ZStack {
-            if let day, day.dayStatus.isComplete {
-                Circle().fill(RPV2Colors.green)
-                Image(systemName: "checkmark")
-                    .font(.system(size: 11, weight: .black))
-                    .foregroundStyle(.black)
-            } else if let day {
-                Circle().strokeBorder(tint, lineWidth: 2)
-                Text(day.isWalk ? String(localized: "Rest") : RPV2Format.number(day.miles))
-                    .font(.system(size: 11, weight: .black, design: .rounded))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.5)
-                    .foregroundStyle(tint)
-                    .padding(3)
-            } else {
-                Circle().strokeBorder(Color.white.opacity(0.15), lineWidth: 2)
-                Text(verbatim: "–")
-                    .font(.system(size: 11, weight: .black, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.4))
-            }
-        }
+        .contentShape(Rectangle())
     }
 
     private func accessibility(_ key: String, day: RunPlanV2Day?, moved: Bool) -> String {
@@ -433,59 +513,197 @@ struct RunPlanFlexNextDays: View {
     }
 }
 
-// MARK: - Today, locked
+// MARK: - Today's tile
 
-/// Today is the runner's pick: "YOUR PICK" with a lock, the title, "4.5 mi ·
+/// Today's big tile, in the run type's colour: what today is, the runner's
+/// whole Flamey beside it (the page's only one; a tap on him or on "Ask
+/// Flamey" opens the chat), and the one button.
+struct RunPlanFlexHero: View {
+    let eyebrow: String
+    var locked = false
+    let title: String
+    var meta: String? = nil
+    var warning: String? = nil
+    var tint: Color = RPV2Colors.green
+    var pose: FlameyPose = .wave
+    var onAsk: (() -> Void)? = nil
+    var onChange: (() -> Void)? = nil
+    var buttonTitle: String? = nil
+    var buttonIcon: String? = "play.fill"
+    var busy = false
+    /// Changes when the tile shows a different option: the words cross-fade
+    /// while the colour and Flamey stay put.
+    var contentID: String = ""
+    var action: (() -> Void)? = nil
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var figure: CGFloat {
+        if typeSize.isAccessibilitySize { return 72 }
+        return UIScreen.main.bounds.width < 350 ? 88 : 116
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .center, spacing: 6) {
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: 4) {
+                        if locked {
+                            Image(systemName: "lock.fill")
+                                .font(.system(size: 10, weight: .black))
+                                .accessibilityHidden(true)
+                        }
+                        Text(eyebrow)
+                            .madFont(size: 13, weight: .heavy, design: .rounded, maxScale: 1.3)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                    }
+                    .foregroundStyle(.white.opacity(0.72))
+                    Text(title)
+                        .madFont(size: 32, weight: .black, design: .rounded, maxScale: 1.3)
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.55)
+                        .padding(.top, 2)
+                    if let meta, !meta.isEmpty {
+                        Text(meta)
+                            .madFont(size: 14, weight: .heavy, design: .rounded)
+                            .foregroundStyle(.white.opacity(0.8))
+                            .madBodyLines(2)
+                            .padding(.top, 2)
+                    }
+                    if let warning, !warning.isEmpty {
+                        Text(warning)
+                            .madFont(size: 12, weight: .semibold, design: .rounded)
+                            .foregroundStyle(.white.opacity(0.85))
+                            .madBodyLines(3)
+                            .padding(.top, 4)
+                    }
+                    if onAsk != nil || onChange != nil {
+                        pills.padding(.top, 12)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                // Its own height, never squeezed to Flamey's.
+                .fixedSize(horizontal: false, vertical: true)
+                .layoutPriority(1)
+                .id(contentID)
+                .transition(.opacity)
+                flamey
+            }
+            if let buttonTitle, let action {
+                RPV2Button(title: buttonTitle, icon: buttonIcon, isBusy: busy, action: action)
+                    .padding(.top, 14)
+            }
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .fill(LinearGradient(colors: [tint.opacity(0.40), tint.opacity(0.16)],
+                                     startPoint: .topLeading, endPoint: .bottomTrailing))
+        )
+    }
+
+    @ViewBuilder
+    private var flamey: some View {
+        let size = figure
+        let view = FlameyPosedFigure(look: FlameyFacts.planLook(), pose: pose, size: size)
+            .frame(width: size * 0.9, height: size)
+            // Room for a hat.
+            .padding(.top, size * 0.28)
+        if let onAsk {
+            Button { MADHaptics.tap(); onAsk() } label: { view }
+                .buttonStyle(.plain)
+                .accessibilityLabel(String(localized: "Ask Flamey about your plan"))
+        } else {
+            view.accessibilityHidden(true)
+        }
+    }
+
+    private var pills: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) { askPill(icon: true); changePill }
+            HStack(spacing: 8) { askPill(icon: false); changePill }
+            VStack(alignment: .leading, spacing: 8) { askPill(icon: true); changePill }
+        }
+    }
+
+    @ViewBuilder
+    private func askPill(icon: Bool) -> some View {
+        if let onAsk {
+            Button { MADHaptics.tap(); onAsk() } label: {
+                HStack(spacing: 5) {
+                    if icon {
+                        Image(systemName: "bubble.left.fill")
+                            .font(.system(size: 11, weight: .black))
+                            .accessibilityHidden(true)
+                    }
+                    Text(String(localized: "Ask Flamey"))
+                }
+                .modifier(RunPlanFlexHeroPill())
+            }
+            .buttonStyle(.plain)
+            // Flamey himself carries the label.
+            .accessibilityHidden(true)
+        }
+    }
+
+    @ViewBuilder
+    private var changePill: some View {
+        if let onChange {
+            Button { MADHaptics.tap(); onChange() } label: {
+                Text(String(localized: "Change")).modifier(RunPlanFlexHeroPill())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint(String(localized: "Pick a different run for today"))
+        }
+    }
+}
+
+/// A small tile dips under the finger.
+private struct RunPlanFlexTilePress: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.95 : 1)
+            .opacity(configuration.isPressed ? 0.8 : 1)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
+private struct RunPlanFlexHeroPill: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .madFont(size: 13, weight: .black, design: .rounded, maxScale: 1.3)
+            .foregroundStyle(.white)
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 12)
+            .frame(minHeight: 38)
+            .background(Capsule().fill(Color.white.opacity(0.16)))
+            .contentShape(Capsule())
+    }
+}
+
+/// Today is the runner's pick: "Your pick" with a lock, the title, "4.5 mi ·
 /// about 62 min · zone 2", Start (the plan's start-run path) and Change
 /// (the day sheet for today).
 struct RunPlanFlexLockedTodayCard: View {
     let day: RunPlanV2Day
+    var onAsk: (() -> Void)? = nil
     let onStart: () -> Void
     let onChange: () -> Void
 
     var body: some View {
-        RPV2Card(stroke: RPV2Colors.green.opacity(0.53), radius: 20, padding: 14) {
-            HStack(alignment: .center, spacing: 8) {
-                HStack(spacing: 4) {
-                    Image(systemName: "lock.fill")
-                        .font(.system(size: 10, weight: .black))
-                        .accessibilityHidden(true)
-                    Text(String(localized: "Your pick").uppercased())
-                        .madFont(size: 11, weight: .black, design: .rounded, maxScale: 1.3)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                }
-                .foregroundStyle(RPV2Colors.green)
-                Spacer(minLength: 6)
-                Button(String(localized: "Change")) {
-                    MADHaptics.tap()
-                    onChange()
-                }
-                .madFont(size: 12, weight: .black, design: .rounded, maxScale: 1.4)
-                .foregroundStyle(.white.opacity(0.6))
-                .buttonStyle(.plain)
-                .frame(minHeight: 32)
-                .fixedSize()
-                .accessibilityHint(String(localized: "Pick a different run for today"))
-            }
-            Text(RPV2Format.title(day))
-                .madFont(size: 26, weight: .black, design: .rounded, maxScale: 1.4)
-                .foregroundStyle(.white)
-                .lineLimit(2)
-                .minimumScaleFactor(0.7)
-                .padding(.top, 2)
-            if let meta {
-                Text(meta)
-                    .madFont(size: 14, weight: .heavy, design: .rounded)
-                    .foregroundStyle(.white.opacity(0.8))
-                    .madBodyLines(2)
-                    .padding(.top, 2)
-            }
-            if !day.isWalk {
-                RPV2Button(title: String(localized: "Start"), icon: "play.fill", action: onStart)
-                    .padding(.top, 12)
-            }
-        }
+        RunPlanFlexHero(eyebrow: String(localized: "Your pick"),
+                        locked: true,
+                        title: RPV2Format.title(day),
+                        meta: meta,
+                        tint: RunPlanFlexCopy.tint(day),
+                        pose: day.isWalk ? .wave : .run,
+                        onAsk: onAsk,
+                        onChange: onChange,
+                        buttonTitle: day.isWalk ? nil : String(localized: "Start run"),
+                        action: day.isWalk ? nil : onStart)
     }
 
     /// "4.5 mi · about 62 min · zone 2".
@@ -499,6 +717,185 @@ struct RunPlanFlexLockedTodayCard: View {
         if day.dayKind == .easy || day.dayKind == .long { parts.append(String(localized: "zone 2")) }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
+}
+
+/// Today, not picked yet: one option in the big tile (the recommended one
+/// to start with) and the others as small tiles under it. A tap on a small
+/// tile swaps it into the big one; the big tile's button is the pick, and
+/// it locks today. Loading, a failed read or nothing to pick fall back to
+/// `RunPlanFlexPickList`.
+struct RunPlanFlexTodayPicker: View {
+    @ObservedObject private var store = RunPlanV2Store.shared
+    var date: String = RunPlanV2Date.todayKey()
+    var onAsk: (() -> Void)? = nil
+    var onStart: (() -> Void)? = nil
+    @State private var busyId: String?
+    @State private var error: String?
+
+    /// Today's options in row order; empty until they load.
+    @MainActor static func rows(date: String) -> [RunPlanV2FlexOption] {
+        let store = RunPlanV2Store.shared
+        guard store.flexOptionsDate == date, let options = store.flexOptions else { return [] }
+        return RunPlanFlexCopy.orderedRows(options)
+    }
+
+    var body: some View {
+        let rows = Self.rows(date: date)
+        if !rows.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                RunPlanFlexTodayOptions(rows: rows,
+                                        restLine: RunPlanFlexCopy.bankedLine(store.flexOptions?.rest_bank ?? store.plan?.rest_bank),
+                                        busyId: busyId,
+                                        onAsk: onAsk) { pick($0) }
+                if let error {
+                    RPV2Notice(icon: "exclamationmark.triangle.fill", text: error, tint: RPV2Colors.orange)
+                }
+            }
+            .task(id: date) { await store.loadFlexOptions(date: date) }
+        } else {
+            RunPlanFlexPickList(date: date, title: String(localized: "Pick today's run"), onStart: onStart)
+        }
+    }
+
+    private func pick(_ option: RunPlanV2FlexOption) {
+        guard busyId == nil else { return }
+        MADHaptics.tap()
+        busyId = option.id
+        error = nil
+        Task {
+            defer { busyId = nil }
+            do {
+                try await store.pickFlexOption(option, date: date)
+                MADHaptics.success()
+            } catch let e as RunPlanV2Error {
+                error = e.message
+            } catch {
+                self.error = RunPlanV2Error.offline.message
+            }
+        }
+    }
+}
+
+/// The big tile and the small ones (no store: `rows` in, the pick out).
+struct RunPlanFlexTodayOptions: View {
+    let rows: [RunPlanV2FlexOption]
+    var restLine: String? = nil
+    var busyId: String? = nil
+    var onAsk: (() -> Void)? = nil
+    let onPick: (RunPlanV2FlexOption) -> Void
+    /// The option in the big tile; nil = the recommended one.
+    @State private var shownId: String?
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(rows: [RunPlanV2FlexOption], restLine: String? = nil, busyId: String? = nil, shown: String? = nil,
+         onAsk: (() -> Void)? = nil, onPick: @escaping (RunPlanV2FlexOption) -> Void) {
+        self.rows = rows
+        self.restLine = restLine
+        self.busyId = busyId
+        self.onAsk = onAsk
+        self.onPick = onPick
+        _shownId = State(initialValue: shown)
+    }
+
+    var body: some View {
+        if let top = rows.first {
+            let shown = rows.first { $0.id == shownId } ?? top
+            let others = rows.filter { $0.id != shown.id }
+            VStack(alignment: .leading, spacing: 10) {
+                RunPlanFlexHero(eyebrow: shown.id == top.id ? String(localized: "Recommended today") : String(localized: "Today instead"),
+                                title: RunPlanFlexCopy.optionTitle(shown),
+                                meta: shown.isRest ? restLine : RunPlanFlexCopy.optionMeta(shown),
+                                warning: shown.warnings.first,
+                                tint: RunPlanFlexCopy.tint(shown),
+                                onAsk: onAsk,
+                                buttonTitle: shown.isRest ? String(localized: "Take a rest day") : String(localized: "Do this run"),
+                                buttonIcon: shown.isRest ? "moon.zzz.fill" : "checkmark",
+                                busy: busyId == shown.id,
+                                contentID: shown.id) { onPick(shown) }
+                    .disabled(busyId != nil)
+                if !others.isEmpty {
+                    if others.count <= 3 && !typeSize.isAccessibilitySize {
+                        HStack(alignment: .top, spacing: 8) {
+                            ForEach(others) { option in
+                                tile(option, recommended: option.id == top.id)
+                            }
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        ForEach(others) { option in
+                            RunPlanFlexOptionRow(option: option, recommended: option.id == top.id, restLine: restLine) { show(option) }
+                                .disabled(busyId != nil)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Swaps `option` into the big tile (nothing is picked yet).
+    private func show(_ option: RunPlanV2FlexOption) {
+        guard busyId == nil else { return }
+        MADHaptics.tap()
+        withAnimation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.86)) {
+            shownId = option.id
+        }
+    }
+
+    /// A small option: its colour dot, the name, "1.5 mi · 20 min", and the
+    /// swap arrows that say it can be tapped.
+    private func tile(_ option: RunPlanV2FlexOption, recommended: Bool) -> some View {
+        let meta = option.isRest ? (restLine ?? "") : RunPlanFlexCopy.optionMeta(option)
+        let tint = RunPlanFlexCopy.tint(option)
+        return Button { show(option) } label: {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 4) {
+                    Circle().fill(tint).frame(width: 8, height: 8)
+                    if recommended {
+                        Image(systemName: "star.fill")
+                            .font(.system(size: 9, weight: .black))
+                            .foregroundStyle(RPV2Colors.orange)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "arrow.up.arrow.down")
+                        .font(.system(size: 10, weight: .black))
+                        .foregroundStyle(.white.opacity(0.8))
+                        .frame(width: 24, height: 24)
+                        .background(Circle().fill(Color.white.opacity(0.1)))
+                }
+                .accessibilityHidden(true)
+                Text(RunPlanFlexCopy.optionTitle(option))
+                    .madFont(size: 15, weight: .black, design: .rounded, maxScale: 1.3)
+                    .foregroundStyle(.white)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.7)
+                    .multilineTextAlignment(.leading)
+                if !meta.isEmpty {
+                    Text(meta)
+                        .madFont(size: 12, weight: .heavy, design: .rounded, maxScale: 1.3)
+                        .foregroundStyle(.white.opacity(0.55))
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.75)
+                        .multilineTextAlignment(.leading)
+                }
+            }
+            .padding(.leading, 12)
+            .padding(.trailing, 8)
+            .padding(.top, 8)
+            .padding(.bottom, 12)
+            .frame(maxWidth: .infinity, minHeight: 92, maxHeight: .infinity, alignment: .topLeading)
+            .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(tint.opacity(0.13)))
+            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        }
+        .buttonStyle(RunPlanFlexTilePress())
+        .disabled(busyId != nil)
+        .transition(.scale(scale: 0.9).combined(with: .opacity))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel([recommended ? String(localized: "Recommended") : nil, RunPlanFlexCopy.optionTitle(option), meta]
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", "))
+        .accessibilityHint(String(localized: "Shows this option for today"))
+    }
+
 }
 
 // MARK: - Option rows
@@ -534,9 +931,8 @@ struct RunPlanFlexOptionRow: View {
             HStack(alignment: .center, spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
                     if recommended {
-                        Text(String(localized: "Recommended").uppercased())
+                        Text(String(localized: "Recommended"))
                             .madFont(size: 11, weight: .black, design: .rounded, maxScale: 1.3)
-                            .tracking(0.4)
                             .foregroundStyle(RPV2Colors.orange)
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
@@ -594,9 +990,9 @@ struct RunPlanFlexOptionRow: View {
     }
 
     private var stroke: Color {
-        if checked { return RPV2Colors.green.opacity(0.5) }
-        if recommended { return RPV2Colors.orange.opacity(0.67) }
-        return RPV2Colors.cardStroke
+        if checked { return RPV2Colors.green }
+        if recommended { return RPV2Colors.orange }
+        return option.isRest ? Color.white.opacity(0.18) : .clear
     }
 
     private var trailing: some View {
