@@ -484,7 +484,7 @@ struct PlanRunLiveRead {
         let call: (String, PlanRunTargetRow.Tone)
         if let ceiling, bpm > ceiling + 2 {
             call = (String(localized: "Ease off"), .off)
-        } else if let ceiling, bpm >= ceiling - 5 {
+        } else if let ceiling, bpm >= ceiling - PlanRunCoachEngine.nearTop(segment) {
             call = (String(localized: "Near the top"), .close)
         } else if let floor, bpm < floor {
             // Any bpm under the floor: the screen never calls it in zone.

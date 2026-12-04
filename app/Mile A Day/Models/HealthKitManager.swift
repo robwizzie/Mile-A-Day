@@ -4786,14 +4786,17 @@ struct PlanRunCoachEngine {
         climb = nil
     }
 
-    /// The climb a block would start with, or nil: easy running or a
-    /// warm-up with a zone-2 floor to reach (a recovery block, zone 1, is
-    /// meant to stay low; work, walks and cool-downs never climb).
+    /// The climb a block would start with, or nil: easy or recovery running
+    /// or a warm-up with a floor to reach (work, walks and cool-downs never
+    /// climb).
     static func climbStart(_ segment: PlanRunSegment, factor: Double?, zone2Floor: Double?,
                            clock: Double) -> PlanRunClimb? {
-        guard segment.kind == "steady" || segment.isWarmup, segment.zone != 1,
+        guard segment.kind == "steady" || segment.isWarmup,
               let plan = segment.quotedPace, plan > 0 else { return nil }
-        let floor = (segment.hrLow ?? 0) > 0 ? segment.hrLow : zone2Floor
+        // A recovery block (zone 1) climbs to its OWN floor (the bottom of
+        // zone 2 less 2), never the profile's zone 2.
+        let own = (segment.hrLow ?? 0) > 0 ? segment.hrLow : nil
+        let floor = segment.zone == 1 ? own : own ?? zone2Floor
         guard let floor, floor > 60 else { return nil }
         let f = min(max(factor ?? 1.10, climbRange.lowerBound), climbRange.upperBound)
         let planMph = 3600 / plan
@@ -4802,6 +4805,14 @@ struct PlanRunCoachEngine {
         guard boosted < plan - 1 else { return nil }
         return PlanRunClimb(factor: f, boosted: boosted, plan: plan, floor: floor,
                             ceiling: (segment.hrHigh ?? 0) > 0 ? segment.hrHigh : nil, startedAt: clock)
+    }
+
+    /// How close under the ceiling counts as the top of the zone: a quarter
+    /// of the zone's width, at least 2 bpm (2 in a 140-149 range, 3 in
+    /// 142-153). Screens use it too ("Near the top").
+    static func nearTop(_ segment: PlanRunSegment) -> Double {
+        guard let high = segment.hrHigh, let low = segment.hrLow, high > low else { return 3 }
+        return max(2, ((high - low) * 0.25).rounded())
     }
 
     /// The zone's middle: what the controller aims at.
@@ -4870,9 +4881,12 @@ struct PlanRunCoachEngine {
             }
             return .high(bpm: Int(bpm.rounded()), ceiling: Int(ceiling.rounded()))
         }
-        // Climbing toward it: within 5 bpm of the ceiling and still rising
-        // (2+ bpm a minute), and the last move has had time to work.
-        if let ceiling, !segment.isCooldown, bpm >= ceiling - 5, trend >= 2, sinceMove >= 120, gapOK,
+        // Climbing toward it: in the top of the zone (`nearTop`) and rising
+        // fast enough to cross it within a minute, and the last move has had
+        // time to work. (It used to fire 5 bpm under the ceiling at any 2 bpm
+        // a minute: "ease off" at 145 in a 140-149 range, Dec 3 2026.)
+        if let ceiling, !segment.isCooldown, bpm >= ceiling - Self.nearTop(segment), trend >= 2,
+           bpm + trend >= ceiling + 1, sinceMove >= 120, gapOK,
            risingCuesThisSegment < (fewerCues ? 1 : 2) {
             risingCuesThisSegment += 1
             return .rising(bpm: Int(bpm.rounded()), ceiling: Int(ceiling.rounded()))

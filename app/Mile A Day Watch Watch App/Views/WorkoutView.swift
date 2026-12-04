@@ -734,7 +734,7 @@ struct WatchPlanPage: View {
         let call: Color
         if bpm > ceiling + 2 {
             call = WatchTheme.madRedBright
-        } else if bpm >= ceiling - 5 || (floor.map { bpm < $0 } ?? false) {
+        } else if bpm >= ceiling - PlanRunCoachEngine.nearTop(segment) || (floor.map { bpm < $0 } ?? false) {
             call = WatchTheme.warning
         } else {
             call = WatchTheme.success
