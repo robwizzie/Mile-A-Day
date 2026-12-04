@@ -1,51 +1,57 @@
+import Image from "next/image";
 import { INSTAGRAM_POSTS, INSTAGRAM_URL, TIKTOK_URL } from "@/lib/story";
 
-/** A post or reel link → its embed URL (null if it isn't one). */
-function embedUrl(link: string): string | null {
-  const m = link.match(/instagram\.com\/(p|reel|reels|tv)\/([A-Za-z0-9_-]+)/);
-  if (!m) return null;
-  const kind = m[1] === "reels" ? "reel" : m[1];
-  return `https://www.instagram.com/${kind}/${m[2]}/embed/`;
-}
-
 /**
- * The Instagram posts in lib/story.ts, embedded with Instagram's own player
- * (an iframe, loaded only as it nears the screen, so nothing from Instagram
- * loads for someone who never scrolls here). With no posts listed it's a
- * plain invitation to follow along.
+ * The Instagram posts in lib/story.ts as cards: the post's first image (hosted
+ * here) and its caption, opening the post on Instagram. Not Instagram's iframe
+ * embed, which bounces logged-out visitors to a login page that can't be
+ * framed. With no posts listed it's a plain invitation to follow along.
  */
 export function InstagramPosts() {
-  const embeds = INSTAGRAM_POSTS.map(embedUrl).filter((u): u is string => !!u);
+  const posts = INSTAGRAM_POSTS;
 
   return (
     <div>
-      {embeds.length > 0 && (
+      {posts.length > 0 && (
         <div
           className={`grid gap-5 sm:grid-cols-2 ${
-            embeds.length >= 3 ? "lg:grid-cols-3" : "mx-auto max-w-4xl"
+            posts.length >= 3 ? "lg:grid-cols-3" : "mx-auto max-w-4xl"
           }`}
         >
-          {embeds.map((src, i) => (
-            <div
-              key={src}
+          {posts.map((post, i) => (
+            <a
+              key={post.url}
+              href={post.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-track="story_instagram_post"
               data-reveal=""
               style={{ "--d": `${i * 80}ms` } as React.CSSProperties}
-              className="overflow-hidden rounded-3xl bg-white"
+              className="lift group flex flex-col overflow-hidden rounded-3xl bg-white/[0.05]"
             >
-              <iframe
-                src={src}
-                title={`Mile A Day on Instagram, post ${i + 1}`}
-                loading="lazy"
-                className="block aspect-[4/5.9] w-full border-0"
-                scrolling="no"
+              <Image
+                src={post.image}
+                alt={post.alt}
+                width={864}
+                height={1080}
+                unoptimized
+                className="block aspect-[4/5] w-full object-cover"
               />
-            </div>
+              <div className="flex flex-1 flex-col gap-3 p-6">
+                <p className="text-[15px] leading-relaxed text-white/75">
+                  {post.caption}
+                </p>
+                <p className="mt-auto text-[14px] font-semibold text-white group-hover:underline">
+                  See the post on Instagram
+                </p>
+              </div>
+            </a>
           ))}
         </div>
       )}
       <div
         data-reveal=""
-        className={`flex flex-col items-start gap-4 rounded-3xl bg-white/[0.05] p-7 sm:flex-row sm:items-center sm:justify-between ${embeds.length ? "mt-8" : ""}`}
+        className={`flex flex-col items-start gap-4 rounded-3xl bg-white/[0.05] p-7 sm:flex-row sm:items-center sm:justify-between ${posts.length ? "mt-8" : ""}`}
       >
         <div>
           <p className="font-heading text-[26px] leading-tight">

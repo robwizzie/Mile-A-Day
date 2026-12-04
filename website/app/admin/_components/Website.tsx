@@ -82,6 +82,9 @@ const TARGET_LABELS: Record<string, string> = {
   whats_new_hero: "Header: New in …",
   whats_new_all: "What's new: every update",
   whats_new_previous: "What's new: previous release",
+  story_instagram: "Story: Instagram profile",
+  story_tiktok: "Story: TikTok",
+  story_instagram_post: "Story: an Instagram post",
 };
 const PLACE_LABELS: Record<string, string> = {
   hero: "header",

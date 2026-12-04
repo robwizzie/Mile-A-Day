@@ -1,0 +1,1 @@
+ALTER TABLE "run_plans" ADD COLUMN "schedule" jsonb DEFAULT '{}'::jsonb NOT NULL;

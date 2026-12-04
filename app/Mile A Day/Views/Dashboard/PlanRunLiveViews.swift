@@ -487,12 +487,25 @@ struct PlanRunLiveRead {
                                 you: you, youUnit: "bpm", call: call.0, tone: call.1)
     }
 
+    /// No Watch: what the Bluetooth sensor (`HeartRateSensorLink`) is doing.
+    private var sensorNote: String {
+        let sensor = HeartRateSensorLink.shared
+        guard let saved = sensor.saved else {
+            return String(localized: "No heart rate. Cues use pace and feel.")
+        }
+        switch sensor.phase {
+        case .connected: return String(localized: "Waiting for \(saved.name).")
+        case .unauthorized, .bluetoothOff: return String(localized: "Bluetooth is off. Cues use pace and feel.")
+        default: return String(localized: "Looking for \(saved.name). Is it sharing heart rate?")
+        }
+    }
+
     /// Why there's no bpm: the Watch link's state (`WatchWorkoutLink`).
     var noHeartRateNote: String {
         switch WatchWorkoutLink.shared.state {
         case .starting: return String(localized: "Connecting to your Watch.")
         case .connected: return String(localized: "Waiting for your Watch.")
-        case .off, .unavailable: return String(localized: "No Watch heart rate. Cues use pace and feel.")
+        case .off, .unavailable: return sensorNote
         }
     }
 }
@@ -511,15 +524,17 @@ struct PlanRunGlancePage: View {
     private let coach = PlanRunCoachV2.shared
     /// The runner's pick for distance blocks (`PlanRunLeftUnit`); "" = auto.
     @AppStorage(PlanRunLeftUnit.storageKey) private var leftUnitRaw = ""
+    @AppStorage(RunPlanCoachMode.key) private var coachMode = true
 
     var body: some View {
         if let status = coach.status {
             let read = PlanRunLiveRead(coach: coach, status: status)
             GeometryReader { geo in
                 let width = max(0, geo.size.width - 40)
-                // 48 pt at 320, ~54 at 375, ~64 at 440; capped by short pages.
-                let number = max(34, min(width * 0.16, geo.size.height * 0.11))
-                VStack(alignment: .leading, spacing: 8) {
+                let fit = rowFit(read, width: width, height: geo.size.height)
+                let number = fit.number
+                let tight = fit.tight
+                VStack(alignment: .leading, spacing: 10) {
                     header(read)
                     if let soon = read.upNext {
                         PlanRunUpNextPanel(read: read, next: soon.segment, seconds: soon.seconds)
@@ -530,7 +545,13 @@ struct PlanRunGlancePage: View {
                         hero(read)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .transition(.opacity)
-                        if !coach.lineWasSpoken, let line = coach.line { unspoken(line) }
+                        // One row at most: with the voice off it carries the
+                        // way back to sound AND the line nobody spoke.
+                        if !coachMode {
+                            voiceOffRow(line: coach.line, lines: tight ? 1 : 2)
+                        } else if !coach.lineWasSpoken, let line = coach.line {
+                            unspoken(line, lines: tight ? 1 : 2)
+                        }
                         ForEach(read.rows) { row in
                             PlanRunTargetRowView(row: row, width: width, number: number)
                         }
@@ -538,7 +559,8 @@ struct PlanRunGlancePage: View {
                             Label(read.noHeartRateNote, systemImage: "heart.slash")
                                 .madFont(size: 12, weight: .bold, design: .rounded, maxScale: 1.3)
                                 .foregroundColor(.white.opacity(0.65))
-                                .lineLimit(2)
+                                .lineLimit(tight ? 1 : 2)
+                                .minimumScaleFactor(0.8)
                                 .frame(maxWidth: .infinity)
                         }
                         nextStrip(read)
@@ -546,9 +568,29 @@ struct PlanRunGlancePage: View {
                 }
                 .animation(.easeInOut(duration: 0.25), value: read.upNext != nil)
                 .padding(.horizontal, 20)
-                .padding(.bottom, 2)
+                .padding(.bottom, 6)
+                .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
             }
         }
+    }
+
+    /// The page is a fixed height (no scrolling mid-run), so the measure rows
+    /// are sized from what's left once everything else on it and a readable
+    /// hero are paid for. Without this a short page (small phone, treadmill
+    /// row, two measures, a note) squeezed the hero to nothing and ran into
+    /// the page dots. Out of the body: plain arithmetic the builder is slow on.
+    private func rowFit(_ read: PlanRunLiveRead, width: CGFloat, height: CGFloat) -> (number: CGFloat, tight: Bool) {
+        let rowCount = CGFloat(read.rows.count)
+        guard rowCount > 0 else { return (34, false) }
+        var chrome: CGFloat = 46 + 58 + 10 * rowCount   // header, next strip, gaps
+        if !coachMode { chrome += 54 } else if !coach.lineWasSpoken, coach.line != nil { chrome += 34 }
+        if read.heartRateMissing { chrome += 28 }
+        let heroFloor: CGFloat = 104
+        let perRow = (height - chrome - heroFloor) / rowCount
+        // 48 pt at 320, ~54 at 375, ~64 at 440. A row is its number (line
+        // height ~1.2×) plus ~40 pt of title and padding.
+        let number = max(28, min(width * 0.16, (perRow - 40) / 1.2))
+        return (number, perRow < 96)
     }
 
     // MARK: Header
@@ -622,13 +664,17 @@ struct PlanRunGlancePage: View {
         let big = read.bigNumber(chosen)
         return GeometryReader { box in
             VStack(spacing: 2) {
+                // Never wider than ~80% of the page: "12:34" at full size
+                // used to shrink only when it hit both margins, so the big
+                // number ran edge to edge.
                 Text(big.value)
-                    .font(.system(size: max(40, min(box.size.width * 0.4, (box.size.height - 26) * 0.8)),
+                    .font(.system(size: max(34, min(box.size.width * 0.34, (box.size.height - 30) * 0.8)),
                                   weight: .black, design: .rounded))
                     .monospacedDigit()
                     .foregroundColor(.white)
                     .lineLimit(1)
                     .minimumScaleFactor(0.4)
+                    .frame(maxWidth: box.size.width * 0.8)
                 Text(big.caption)
                     .madFont(size: 17, weight: .heavy, design: .rounded, maxScale: 1.3)
                     .foregroundColor(.white.opacity(0.75))
@@ -656,7 +702,7 @@ struct PlanRunGlancePage: View {
     // MARK: Lines
 
     /// Voice muted or coach mode off: the plan's line, since nothing said it.
-    private func unspoken(_ line: String) -> some View {
+    private func unspoken(_ line: String, lines: Int = 2) -> some View {
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: "text.bubble.fill")
                 .madFont(size: 14, weight: .bold, maxScale: 1.3)
@@ -665,11 +711,51 @@ struct PlanRunGlancePage: View {
             Text(line)
                 .madFont(size: 15, weight: .bold, design: .rounded, maxScale: 1.3)
                 .foregroundColor(.white.opacity(0.92))
-                .lineLimit(2)
+                .lineLimit(lines)
                 .minimumScaleFactor(0.85)
                 .id(line)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Only while the voice is off: the way back to sound without leaving
+    /// the glance page (the full switch is on Details), with the coach's
+    /// line beside it since nothing said it. One row, so it costs the page
+    /// no more than the line alone did.
+    private func voiceOffRow(line: String?, lines: Int) -> some View {
+        Button {
+            MADHaptics.tap()
+            coachMode = true
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "speaker.slash.fill")
+                    .madFont(size: 15, weight: .bold, maxScale: 1.15)
+                    .foregroundColor(.black)
+                    .frame(width: 34, height: 34)
+                    .background(Circle().fill(Color.orange))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 1) {
+                    if let line {
+                        Text(line)
+                            .madFont(size: 15, weight: .bold, design: .rounded, maxScale: 1.3)
+                            .foregroundColor(.white.opacity(0.92))
+                            .lineLimit(lines)
+                            .minimumScaleFactor(0.85)
+                            .multilineTextAlignment(.leading)
+                    }
+                    Text("Voice off. Tap to turn on")
+                        .madFont(size: line == nil ? 14 : 11, weight: .bold, design: .rounded, maxScale: 1.3)
+                        .foregroundColor(.orange)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Turns the spoken coach on for this run.")
     }
 
     private func nextStrip(_ read: PlanRunLiveRead) -> some View {
@@ -871,6 +957,7 @@ struct PlanRunDetailsPage: View {
 
     private let coach = PlanRunCoachV2.shared
     @AppStorage(PlanRunCoachV2.fewerCuesKey) private var fewerCues = false
+    @AppStorage(RunPlanCoachMode.key) private var coachMode = true
 
     var body: some View {
         if let status = coach.status {
@@ -901,6 +988,23 @@ struct PlanRunDetailsPage: View {
                     if let line = coach.line {
                         card(title: String(localized: "COACH"), text: line)
                     }
+                    // The plan run's voice switch (the pre-run "Coach mode").
+                    // The everyday Voice coach mute doesn't apply to a plan
+                    // run, so this is the one control for its sound.
+                    Toggle(isOn: Binding(get: { coachMode }, set: { on in
+                        MADHaptics.tap()
+                        coachMode = on
+                        if !on { GhostCoach.shared.silenceCurrentLine() }
+                    })) {
+                        Label(coachMode ? String(localized: "Voice cues on") : String(localized: "Voice cues off"),
+                              systemImage: coachMode ? "speaker.wave.2.fill" : "speaker.slash.fill")
+                            .madFont(size: 15, weight: .bold, design: .rounded, maxScale: 1.4)
+                            .foregroundColor(.white)
+                    }
+                    .tint(PlanRunPalette.gold)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 48)
+                    .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(PlanRunPalette.panel))
                     Toggle(isOn: Binding(get: { fewerCues }, set: { on in
                         MADHaptics.tap()
                         fewerCues = on

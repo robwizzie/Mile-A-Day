@@ -132,6 +132,12 @@ final class GhostCoach: NSObject, ObservableObject, AVSpeechSynthesizerDelegate 
     /// session drops them so they can't land on top of a countdown.
     private var planModeActive = false
     private var planKeepsSplits = true
+    /// Whether lines are SPOKEN right now. On a plan run the voice follows
+    /// Coach mode (`RunPlanCoachMode`, the pre-run toggle and the live
+    /// page's switch), not the everyday mute: someone who keeps ordinary
+    /// walks quiet still asked for a coached run, and the plan page has no
+    /// `enabledKey` control to undo the mute with.
+    private var voiceOn: Bool { planModeActive ? RunPlanCoachMode.isOn : Self.isEnabled }
     /// The GHOST is live — lead changes, chase lines, the verdict.
     private var isRacing = false
     /// The WORKOUT is live — splits, intervals, pace state. Outlives the race.
@@ -649,14 +655,15 @@ final class GhostCoach: NSObject, ObservableObject, AVSpeechSynthesizerDelegate 
     /// echo as every other line. `force` is for segment changes and
     /// countdowns, which have to land on time; corrections respect the floor.
     /// `interrupt` cuts off whatever is mid-sentence ("3, 2, 1, go" can't
-    /// queue behind a split). Returns false when the floor or the mute switch
-    /// held it back.
+    /// queue behind a split). Returns false when the floor held it back.
     @discardableResult
     func sayPlanLine(_ line: String, force: Bool, interrupt: Bool = false) -> Bool {
-        if interrupt, Self.isEnabled, synthesizer.isSpeaking {
+        // The caller already checked Coach mode, the plan run's own voice
+        // switch, so the everyday mute doesn't apply here.
+        if interrupt, synthesizer.isSpeaking {
             synthesizer.stopSpeaking(at: .immediate)
         }
-        return say(line, urgency: .high, force: force)
+        return say(line, urgency: .high, force: force, ignoringMute: true)
     }
 
     func stop() {
@@ -764,7 +771,7 @@ final class GhostCoach: NSObject, ObservableObject, AVSpeechSynthesizerDelegate 
     }
 
     @discardableResult
-    private func say(_ line: String, urgency: Urgency = .normal, force: Bool = false) -> Bool {
+    private func say(_ line: String, urgency: Urgency = .normal, force: Bool = false, ignoringMute: Bool = false) -> Bool {
         if !force, Date().timeIntervalSince(lastSpokeAt) < urgency.floor {
             return false
         }
@@ -778,7 +785,7 @@ final class GhostCoach: NSObject, ObservableObject, AVSpeechSynthesizerDelegate 
         // muting silenced the text too, and with the text gone so did the
         // only mute button on the tracking screen. You could turn the coach
         // off mid-walk and have no way to turn it back on.
-        guard Self.isEnabled else { return true }
+        guard ignoringMute || voiceOn else { return true }
 
         // On a call, buzz instead of talking. Reported by a user and
         // obviously right: the coach's whole audio path is a `.playback`
