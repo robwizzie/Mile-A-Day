@@ -545,8 +545,13 @@ struct PlanRunGlancePage: View {
                         hero(read)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .transition(.opacity)
-                        if !coachMode { voiceOffButton }
-                        if !coach.lineWasSpoken, let line = coach.line { unspoken(line, lines: tight ? 1 : 2) }
+                        // One row at most: with the voice off it carries the
+                        // way back to sound AND the line nobody spoke.
+                        if !coachMode {
+                            voiceOffRow(line: coach.line, lines: tight ? 1 : 2)
+                        } else if !coach.lineWasSpoken, let line = coach.line {
+                            unspoken(line, lines: tight ? 1 : 2)
+                        }
                         ForEach(read.rows) { row in
                             PlanRunTargetRowView(row: row, width: width, number: number)
                         }
@@ -565,7 +570,6 @@ struct PlanRunGlancePage: View {
                 .padding(.horizontal, 20)
                 .padding(.bottom, 6)
                 .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
-                .clipped()
             }
         }
     }
@@ -579,8 +583,7 @@ struct PlanRunGlancePage: View {
         let rowCount = CGFloat(read.rows.count)
         guard rowCount > 0 else { return (34, false) }
         var chrome: CGFloat = 46 + 58 + 10 * rowCount   // header, next strip, gaps
-        if !coachMode { chrome += 54 }
-        if !coach.lineWasSpoken, coach.line != nil { chrome += 34 }
+        if !coachMode { chrome += 54 } else if !coach.lineWasSpoken, coach.line != nil { chrome += 34 }
         if read.heartRateMissing { chrome += 28 }
         let heroFloor: CGFloat = 104
         let perRow = (height - chrome - heroFloor) / rowCount
@@ -716,20 +719,40 @@ struct PlanRunGlancePage: View {
     }
 
     /// Only while the voice is off: the way back to sound without leaving
-    /// the glance page (the full switch is on Details).
-    private var voiceOffButton: some View {
+    /// the glance page (the full switch is on Details), with the coach's
+    /// line beside it since nothing said it. One row, so it costs the page
+    /// no more than the line alone did.
+    private func voiceOffRow(line: String?, lines: Int) -> some View {
         Button {
             MADHaptics.tap()
             coachMode = true
         } label: {
-            Label("Voice cues off. Tap to turn on", systemImage: "speaker.slash.fill")
-                .madFont(size: 14, weight: .bold, design: .rounded, maxScale: 1.3)
-                .foregroundColor(.orange)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .padding(.horizontal, 14)
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .background(Capsule().fill(Color.orange.opacity(0.16)))
+            HStack(spacing: 10) {
+                Image(systemName: "speaker.slash.fill")
+                    .madFont(size: 15, weight: .bold, maxScale: 1.15)
+                    .foregroundColor(.black)
+                    .frame(width: 34, height: 34)
+                    .background(Circle().fill(Color.orange))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 1) {
+                    if let line {
+                        Text(line)
+                            .madFont(size: 15, weight: .bold, design: .rounded, maxScale: 1.3)
+                            .foregroundColor(.white.opacity(0.92))
+                            .lineLimit(lines)
+                            .minimumScaleFactor(0.85)
+                            .multilineTextAlignment(.leading)
+                    }
+                    Text("Voice off. Tap to turn on")
+                        .madFont(size: line == nil ? 14 : 11, weight: .bold, design: .rounded, maxScale: 1.3)
+                        .foregroundColor(.orange)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityHint("Turns the spoken coach on for this run.")

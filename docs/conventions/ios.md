@@ -547,7 +547,7 @@ Mile A Day+ training plans (spec: plan server `mad-run-plans-build`, API contrac
 ### Plan run voice and the everyday mute (Dec 2026)
 A plan run was silent for a runner who keeps "Voice coach" off on ordinary walks. Plan lines went through `GhostCoach.say`, which skips the utterance when `GhostCoach.enabledKey` is off but returns true ("delivered"), so `PlanRunCoachV2.lineWasSpoken` was true: no voice, no on-screen line, no buzz at a block change. The pre-run "Coach mode" toggle was on the whole time, and the tracker's Voice on/off pill sits in `timeDisplay`, which `PlanRunLivePager` replaces, so nothing on the plan screen could undo the mute.
 - On a plan run the voice follows Coach mode alone: `GhostCoach.voiceOn` reads `RunPlanCoachMode.isOn` while `planModeActive` (so an easy day's mile splits follow it too), and `sayPlanLine` passes `ignoringMute` because `PlanRunCoachV2.say` already checked Coach mode.
-- The switch is reachable mid-run: "Voice cues" on the Details page, and a full-width "Voice cues off. Tap to turn on" button on the glance page while it's off.
+- The switch is reachable mid-run: "Voice cues" on the Details page, and one row on the glance page while it is off (speaker button + the unspoken line), so it costs the fixed-height page no extra room.
 - The session is `.playback`, so the ring/silent switch doesn't silence it; media volume at zero still does.
 
 ### Heart rate without a Watch (`HeartRateSensorLink`, Dec 2026)
