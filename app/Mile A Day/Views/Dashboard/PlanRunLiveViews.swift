@@ -487,12 +487,25 @@ struct PlanRunLiveRead {
                                 you: you, youUnit: "bpm", call: call.0, tone: call.1)
     }
 
+    /// No Watch: what the Bluetooth sensor (`HeartRateSensorLink`) is doing.
+    private var sensorNote: String {
+        let sensor = HeartRateSensorLink.shared
+        guard let saved = sensor.saved else {
+            return String(localized: "No heart rate. Cues use pace and feel.")
+        }
+        switch sensor.phase {
+        case .connected: return String(localized: "Waiting for \(saved.name).")
+        case .unauthorized, .bluetoothOff: return String(localized: "Bluetooth is off. Cues use pace and feel.")
+        default: return String(localized: "Looking for \(saved.name). Is it sharing heart rate?")
+        }
+    }
+
     /// Why there's no bpm: the Watch link's state (`WatchWorkoutLink`).
     var noHeartRateNote: String {
         switch WatchWorkoutLink.shared.state {
         case .starting: return String(localized: "Connecting to your Watch.")
         case .connected: return String(localized: "Waiting for your Watch.")
-        case .off, .unavailable: return String(localized: "No Watch heart rate. Cues use pace and feel.")
+        case .off, .unavailable: return sensorNote
         }
     }
 }
@@ -511,6 +524,7 @@ struct PlanRunGlancePage: View {
     private let coach = PlanRunCoachV2.shared
     /// The runner's pick for distance blocks (`PlanRunLeftUnit`); "" = auto.
     @AppStorage(PlanRunLeftUnit.storageKey) private var leftUnitRaw = ""
+    @AppStorage(RunPlanCoachMode.key) private var coachMode = true
 
     var body: some View {
         if let status = coach.status {
@@ -530,6 +544,7 @@ struct PlanRunGlancePage: View {
                         hero(read)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .transition(.opacity)
+                        if !coachMode { voiceOffButton }
                         if !coach.lineWasSpoken, let line = coach.line { unspoken(line) }
                         ForEach(read.rows) { row in
                             PlanRunTargetRowView(row: row, width: width, number: number)
@@ -670,6 +685,26 @@ struct PlanRunGlancePage: View {
                 .id(line)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Only while the voice is off: the way back to sound without leaving
+    /// the glance page (the full switch is on Details).
+    private var voiceOffButton: some View {
+        Button {
+            MADHaptics.tap()
+            coachMode = true
+        } label: {
+            Label("Voice cues off. Tap to turn on", systemImage: "speaker.slash.fill")
+                .madFont(size: 14, weight: .bold, design: .rounded, maxScale: 1.3)
+                .foregroundColor(.orange)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .padding(.horizontal, 14)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(Capsule().fill(Color.orange.opacity(0.16)))
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Turns the spoken coach on for this run.")
     }
 
     private func nextStrip(_ read: PlanRunLiveRead) -> some View {
@@ -871,6 +906,7 @@ struct PlanRunDetailsPage: View {
 
     private let coach = PlanRunCoachV2.shared
     @AppStorage(PlanRunCoachV2.fewerCuesKey) private var fewerCues = false
+    @AppStorage(RunPlanCoachMode.key) private var coachMode = true
 
     var body: some View {
         if let status = coach.status {
@@ -901,6 +937,23 @@ struct PlanRunDetailsPage: View {
                     if let line = coach.line {
                         card(title: String(localized: "COACH"), text: line)
                     }
+                    // The plan run's voice switch (the pre-run "Coach mode").
+                    // The everyday Voice coach mute doesn't apply to a plan
+                    // run, so this is the one control for its sound.
+                    Toggle(isOn: Binding(get: { coachMode }, set: { on in
+                        MADHaptics.tap()
+                        coachMode = on
+                        if !on { GhostCoach.shared.silenceCurrentLine() }
+                    })) {
+                        Label(coachMode ? String(localized: "Voice cues on") : String(localized: "Voice cues off"),
+                              systemImage: coachMode ? "speaker.wave.2.fill" : "speaker.slash.fill")
+                            .madFont(size: 15, weight: .bold, design: .rounded, maxScale: 1.4)
+                            .foregroundColor(.white)
+                    }
+                    .tint(PlanRunPalette.gold)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 48)
+                    .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(PlanRunPalette.panel))
                     Toggle(isOn: Binding(get: { fewerCues }, set: { on in
                         MADHaptics.tap()
                         fewerCues = on

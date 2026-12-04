@@ -150,6 +150,7 @@ struct RunPlanPreRunView: View {
             if !day.isWalk, day.miles > 0 { goFurtherRow(day) }
             if store.coachTier.isAI { textBox }
             coachToggle
+            HeartRateSensorRow()
         }
         .padding(16)
         .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(RPV2Colors.card))
@@ -272,7 +273,7 @@ struct RunPlanPreRunView: View {
                     .foregroundStyle(RPV2Colors.orange).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(String(localized: "Coach mode")).madFont(size: 14, weight: .bold, design: .rounded)
-                    Text(String(localized: "Spoken cues during the run"))
+                    Text(String(localized: "Spoken cues during the run, even with Voice coach off"))
                         .madFont(size: 11, design: .rounded).foregroundStyle(.white.opacity(0.5))
                 }
             }
