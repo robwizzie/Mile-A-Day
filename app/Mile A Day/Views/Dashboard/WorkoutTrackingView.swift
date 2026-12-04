@@ -2609,6 +2609,8 @@ struct WorkoutTrackingView: View {
             // And the plan coach (Run Plans v2), from its persisted snapshot
             // when it was coaching THIS workout: same segment, same stats.
             PlanRunCoachV2.shared.resume(workoutKey: saved.workoutUUID)
+            // A saved Bluetooth heart-rate sensor again, for a plan run.
+            if PlanRunCoachV2.shared.day != nil { HeartRateSensorLink.shared.runStarted() }
             // The Watch's heart rate again (it may already be reconnecting).
             if WatchWorkoutLink.wantsWatch(planRun: PlanRunCoachV2.shared.day != nil, locationType: selectedLocationType),
                effectiveBuddySessionId == nil {
@@ -3111,6 +3113,9 @@ struct WorkoutTrackingView: View {
             WatchWorkoutLink.shared.runStarted(
                 activityType: selectedActivityType ?? .running, locationType: selectedLocationType)
         }
+        // No Watch needed: a saved Bluetooth heart-rate sensor (a strap, or a
+        // band sharing its heart rate) feeds the plan coach the same way.
+        if PlanRunCoachV2.shared.isActive { HeartRateSensorLink.shared.runStarted() }
         // What Start My Mile pre-answers next time.
         TrackerLaunchPreference.record(selectedActivityType)
 
@@ -3220,7 +3225,7 @@ struct WorkoutTrackingView: View {
                 break
             }
             let planEvents = PlanRunCoachV2.shared.update(
-                distance: locationManager.liveDistance, clock: elapsedTime, heartRate: watch.heartRate)
+                distance: locationManager.liveDistance, clock: elapsedTime, heartRate: LiveHeartRate.bpm)
             watch.tick(miles: locationManager.liveDistance, elapsed: elapsedTime,
                        paused: locationManager.isPaused, events: planEvents)
             // Foreground heartbeat driver (self-throttled to ~45s). The
@@ -3407,6 +3412,7 @@ struct WorkoutTrackingView: View {
         // The Watch ends and DISCARDS its heart-rate session: this phone's
         // workout is the one saved.
         WatchWorkoutLink.shared.runEnded()
+        HeartRateSensorLink.shared.runEnded()
 
         // Stop timer and location tracking
         timer?.invalidate()
@@ -3736,7 +3742,7 @@ struct WorkoutTrackingView: View {
             bodyMassKilograms: inputs.bodyMassKilograms,
             ageYears: inputs.ageYears,
             sex: inputs.sex,
-            averageHeartRate: link.averageHeartRate,
+            averageHeartRate: link.averageHeartRate ?? HeartRateSensorLink.shared.averageHeartRate,
             vo2max: inputs.vo2max,
             watchKilocalories: link.watchKilocalories,
             watchCoverageSeconds: link.watchCoverageSeconds))
@@ -3753,6 +3759,7 @@ struct WorkoutTrackingView: View {
         InProgressWorkoutStore.clear()
         PlanRunCoachV2.shared.stop()
         WatchWorkoutLink.shared.runEnded()
+        HeartRateSensorLink.shared.runEnded()
         workoutSession = nil
         workoutBuilder = nil
         isStopping = false
@@ -3794,6 +3801,7 @@ struct WorkoutTrackingView: View {
         GhostCoach.shared.stop()
         PlanRunCoachV2.shared.stop()
         WatchWorkoutLink.shared.runEnded()
+        HeartRateSensorLink.shared.runEnded()
 
         endFinishBackgroundTask()
 

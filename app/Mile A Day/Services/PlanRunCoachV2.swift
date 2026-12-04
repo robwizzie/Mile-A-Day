@@ -390,7 +390,7 @@ final class PlanRunCoachV2 {
         let beltPace = belt.flatMap { $0 > 0.5 ? 3600 / $0 : nil }
         let location = WorkoutLocationManager.shared
         let extras = PlanRunTickExtras(
-            hrAgeSeconds: WatchWorkoutLink.shared.heartRateAge,
+            hrAgeSeconds: LiveHeartRate.ageSeconds,
             speedSource: link.isConnected ? "ftms" : (location.isUsingPedometer ? "pedometer" : "gps"),
             inclinePct: link.isConnected ? link.inclinePercent : nil,
             cadenceSpm: location.cadenceSpm)
