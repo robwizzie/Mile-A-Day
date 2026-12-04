@@ -237,10 +237,34 @@ export interface PatternSuggestion { weekday: number; kind: string; note: string
 export interface DayNoteSuggestion { local_date: string; kind: string; note: string }
 interface Suggestions { patterns: PatternSuggestion[]; day_notes: DayNoteSuggestion[] }
 
+/** A tool result is cut at this many characters; a result must fit whole (a cut one is broken JSON). */
+export const MAX_TOOL_RESULT_CHARS = 60_000;
+
+/**
+ * `day_options` for the model: each option's own day in full, the days it
+ * moves as a summary (date, what was there, what lands there). The full
+ * `Day` on every moved day ran past MAX_TOOL_RESULT_CHARS on a Monday (a
+ * whole week of slots), so the model got a cut-off list (Dec 4 2026).
+ */
+export async function dayOptionsForModel(userId: string, today: string, date: unknown) {
+  const r = await getFlexOptions(userId, today, date);
+  return {
+    ...r,
+    options: r.options.map((o) => ({
+      ...o,
+      changes: o.changes.map((c) => ({
+        local_date: c.local_date,
+        before_title: c.before_title,
+        after: { kind: c.after.kind, title: c.after.title, distance_mi: c.after.distance_mi, minutes: Math.round(c.after.est_duration_s / 60), is_hard: c.after.is_hard, is_key: c.after.is_key },
+      })),
+    })),
+  };
+}
+
 async function runTool(userId: string, today: string, name: string, input: any, proposals: ServedProposal[], notes: { n: number }, kind: AnthropicKind, sugg: Suggestions = { patterns: [], day_notes: [] }): Promise<unknown> {
   switch (name) {
     case "day_options":
-      return getFlexOptions(userId, today, input.date);
+      return dayOptionsForModel(userId, today, input.date);
     case "propose_option": {
       const r = await flexPropose(userId, today, input.date, input.option_id, "anthropic", typeof input.reason === "string" ? input.reason.slice(0, 600) : null);
       proposals.push(r.proposal);
@@ -378,7 +402,7 @@ export async function runAnthropicCoach(userId: string, input: AnthropicRunInput
         try {
           const out = await runTool(userId, input.today, block.name, block.input, proposals, notes, input.kind, sugg);
           toolLog.push({ name: block.name, ok: true });
-          results.push({ type: "tool_result", tool_use_id: block.id, content: JSON.stringify(out).slice(0, 60_000) });
+          results.push({ type: "tool_result", tool_use_id: block.id, content: JSON.stringify(out).slice(0, MAX_TOOL_RESULT_CHARS) });
         } catch (e: any) {
           toolLog.push({ name: block.name, ok: false });
           const detail = e instanceof RunPlanError ? { error: e.code, ...e.extra } : { error: "tool_failed" };
