@@ -339,8 +339,13 @@ struct FlameyNote: View {
     var tag: String? = nil
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            FlameyAvatar(size: 24)
+        HStack(alignment: .top, spacing: 8) {
+            // The whole Flamey, hat and all: a face cropped into a small
+            // circle cut the hat off and read as a smudge.
+            FlameyPosedFigure(look: FlameyFacts.planLook(detail: .compact), pose: FlameyPose(), size: 40, animated: false)
+                .frame(width: 34, height: 40)
+                .padding(.top, 8)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text(text)
                     .madFont(size: 13, weight: .medium, design: .rounded)

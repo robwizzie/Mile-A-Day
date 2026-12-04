@@ -353,7 +353,7 @@ struct RunPlanHomeView: View {
 
     /// "Week 3 · 22 mi this week" (the phase when there's no week target).
     private func eyebrow(_ plan: RunPlanV2Plan) -> String {
-        let week = String(localized: "Week \(plan.week_index ?? 1)")
+        let week = String(localized: "Week \(plan.weekNumber)")
         if let w = plan.weekly_target_mi, w > 0 {
             return String(localized: "\(week) · \(RPV2Format.distance(w)) this week")
         }

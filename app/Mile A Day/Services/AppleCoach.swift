@@ -532,7 +532,7 @@ enum AppleCoachPrompt {
             let served = c.goals.isEmpty ? p.goals : c.goals
             let goals = RPV2Format.orderedGoals(served).map { goalLine($0, wide: wide) }
             out.append("Goals:\n" + goals.joined(separator: "\n"))
-            var line = "Plan: week \(p.week_index ?? 1), phase \(p.phase ?? "?"), \(p.runs_per_week ?? 0) runs/week, "
+            var line = "Plan: week \(p.weekNumber), phase \(p.phase ?? "?"), \(p.runs_per_week ?? 0) runs/week, "
             line += "difficulty \(p.difficulty ?? 2)/4 (volume only), walk days \(p.walk_mode ?? "built_in"), "
             line += "week target \(String(format: "%.1f", p.weekly_target_mi ?? 0)) mi, "
             line += "hard sessions/week \(p.hard_sessions_per_week ?? 0)"

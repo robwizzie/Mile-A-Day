@@ -914,6 +914,9 @@ struct RunPlanV2Plan: Codable, Equatable, Hashable, Sendable, Identifiable {
     var id: String { plan_id }
     var scheduleMode: RunPlanV2ScheduleMode { RunPlanV2ScheduleMode(raw: schedule_mode) }
     var isFlexible: Bool { scheduleMode == .flexible }
+    /// The week to SHOW: the server's `week_index` counts from 0 (the plan's
+    /// first week is 0), people count from 1.
+    var weekNumber: Int { max(week_index ?? 0, 0) + 1 }
     var walkMode: RunPlanV2WalkMode { walk_mode.flatMap(RunPlanV2WalkMode.init(rawValue:)) ?? .builtIn }
     var difficultyLevel: RunPlanV2Difficulty {
         difficulty.flatMap(RunPlanV2Difficulty.init(rawValue:)) ?? .steady

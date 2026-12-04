@@ -38,7 +38,7 @@ struct RunPlanDashboardCard: View {
                     .madFont(size: 14, weight: .bold, maxScale: 1.3)
                     .foregroundStyle(RPV2Colors.orange)
                     .accessibilityHidden(true)
-                Text(String(localized: "Run plan · Week \(current.plan.week_index ?? 1)"))
+                Text(String(localized: "Run plan · Week \(current.plan.weekNumber)"))
                     .madFont(size: 13, weight: .bold, design: .rounded)
                     .foregroundStyle(.white.opacity(0.6))
                     .lineLimit(1)
