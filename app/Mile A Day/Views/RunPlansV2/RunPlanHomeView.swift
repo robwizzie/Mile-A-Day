@@ -26,6 +26,8 @@ struct RunPlanHomeView: View {
     @State private var pageForward = true
     /// Flexible plan: the day whose options sheet is open.
     @State private var flexDay: RunPlanFlexDayTarget?
+    /// The run whose "how it went" page is open (the done tile's button).
+    @State private var openWorkout: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -68,6 +70,7 @@ struct RunPlanHomeView: View {
         }
         .navigationDestination(item: $openProposal) { p in RunPlanProposalView(proposalId: p.id, initial: p) }
         .navigationDestination(isPresented: $showPreRun) { RunPlanPreRunView() }
+        .navigationDestination(item: $openWorkout) { id in RunPlanPostRunView(workoutId: id) }
         .fullScreenCover(isPresented: $showSetup) { RunPlanSetupView() }
         .sheet(isPresented: $showChat) { RunPlanChatView() }
         .sheet(item: $flexDay) { target in RunPlanFlexDaySheet(date: target.date) }
@@ -162,7 +165,7 @@ struct RunPlanHomeView: View {
     /// Today's big tile (`RunPlanFlexHero`) is on the page.
     private func flexHeroShown(_ current: RunPlanV2Current) -> Bool {
         guard current.plan.isFlexible else { return false }
-        if let today = current.today, today.dayStatus.isComplete { return false }
+        if let today = current.today, today.dayStatus.isComplete { return true }
         if current.today?.isFlexLocked == true { return true }
         return !RunPlanFlexTodayPicker.rows(date: todayKey).isEmpty
     }
@@ -171,10 +174,12 @@ struct RunPlanHomeView: View {
     private func flexToday(_ current: RunPlanV2Current, ai: Bool) -> some View {
         let ask: (() -> Void)? = ai ? { showChat = true } : nil
         if let today = current.today, today.dayStatus.isComplete {
-            RPV2TodayCard(day: today, treadmill: treadmill, today: todayKey)
-            if let id = today.completed?.workout_ids.first, !today.isWalk {
-                seeHowItWent(id)
-            }
+            let workout = today.isWalk ? nil : today.completed?.workout_ids.first
+            RunPlanFlexDoneTodayCard(day: today, treadmill: treadmill, onAsk: ask,
+                                     onSeeHow: workout.map { id in { openWorkout = id } })
+                .rpv2Rise(0)
+            let details = RPV2TodayCard(day: today, treadmill: treadmill, today: todayKey, detailsOnly: true)
+            if details.hasDetails { details }
         } else if let today = current.today, today.isFlexLocked {
             RunPlanFlexLockedTodayCard(day: today,
                                        onAsk: ask,

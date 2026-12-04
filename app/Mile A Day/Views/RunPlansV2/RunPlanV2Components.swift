@@ -783,6 +783,16 @@ struct RPV2TodayCard: View {
     /// Today's one action. With it the card is the page's hero: the run in
     /// big type and Start right under it, before the steps and the note.
     var onStart: (() -> Void)? = nil
+    /// Only what sits under the title (targets, steps, chips, the note): the
+    /// flexible page's done tile (`RunPlanFlexDoneTodayCard`) carries the rest.
+    var detailsOnly = false
+
+    /// The "Ran 1 mi · 9:56 · plan grade 56 of 100" line, when there is one.
+    var resultLine: String? { result?.text }
+    /// Whether `detailsOnly` has anything to draw.
+    var hasDetails: Bool {
+        !detailLines.isEmpty || !steps.isEmpty || (treadmill && !day.isWalk) || !(day.note ?? "").isEmpty
+    }
 
     private var isToday: Bool { day.dateKey == today }
     private var isPast: Bool { !day.dateKey.isEmpty && day.dateKey < today }
@@ -790,25 +800,27 @@ struct RPV2TodayCard: View {
 
     var body: some View {
         RPV2Card(radius: 24, padding: 16) {
-            HStack(alignment: .center, spacing: 8) {
-                RPV2Eyebrow(text: eyebrow)
-                Spacer(minLength: 4)
-                RPV2KindPill(kind: day.dayKind)
+            if !detailsOnly {
+                HStack(alignment: .center, spacing: 8) {
+                    RPV2Eyebrow(text: eyebrow)
+                    Spacer(minLength: 4)
+                    RPV2KindPill(kind: day.dayKind)
+                }
+                Text(RPV2Format.title(day))
+                    .madFont(size: compactTitle ? 28 : (onStart != nil ? 44 : 34), weight: .black, design: .rounded, maxScale: 1.3)
+                    .foregroundStyle(.white)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.5)
+                    .padding(.top, 4)
             }
-            Text(RPV2Format.title(day))
-                .madFont(size: compactTitle ? 28 : (onStart != nil ? 44 : 34), weight: .black, design: .rounded, maxScale: 1.3)
-                .foregroundStyle(.white)
-                .lineLimit(2)
-                .minimumScaleFactor(0.5)
-                .padding(.top, 4)
             ForEach(Array(detailLines.enumerated()), id: \.offset) { i, line in
                 Text(line)
                     .madFont(size: 13, weight: .heavy, design: .rounded)
                     .foregroundStyle(.white.opacity(i == 0 ? 0.6 : 0.45))
                     .madBodyLines(2)
-                    .padding(.top, i == 0 ? 6 : 0)
+                    .padding(.top, i == 0 && !detailsOnly ? 6 : 0)
             }
-            if let result {
+            if let result, !detailsOnly {
                 resultRow(result)
                     .padding(.top, 12)
             }
@@ -818,13 +830,13 @@ struct RPV2TodayCard: View {
             }
             if !steps.isEmpty {
                 RunPlanStepList(segments: steps, dayKind: day.dayKind.rawValue, treadmill: treadmill)
-                    .padding(.top, 14)
+                    .padding(.top, detailsOnly && detailLines.isEmpty ? 0 : 14)
             }
             chips
                 .padding(.top, 12)
             if let note = day.note, !note.isEmpty {
                 FlameyNote(text: note, tag: FlameyNote.tag(for: day.note_source))
-                    .padding(.top, 12)
+                    .padding(.top, detailsOnly && detailLines.isEmpty && steps.isEmpty && !(treadmill && !day.isWalk) ? 0 : 12)
             }
         }
     }

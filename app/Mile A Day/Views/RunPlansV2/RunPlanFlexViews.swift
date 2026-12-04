@@ -521,6 +521,8 @@ struct RunPlanFlexNextDays: View {
 struct RunPlanFlexHero: View {
     let eyebrow: String
     var locked = false
+    /// Today is done: a green tick beside the eyebrow.
+    var done = false
     let title: String
     var meta: String? = nil
     var warning: String? = nil
@@ -551,6 +553,11 @@ struct RunPlanFlexHero: View {
                             Image(systemName: "lock.fill")
                                 .font(.system(size: 10, weight: .black))
                                 .accessibilityHidden(true)
+                        } else if done {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 13, weight: .black))
+                                .foregroundStyle(RPV2Colors.green)
+                                .accessibilityHidden(true)
                         }
                         Text(eyebrow)
                             .madFont(size: 13, weight: .heavy, design: .rounded, maxScale: 1.3)
@@ -568,7 +575,7 @@ struct RunPlanFlexHero: View {
                         Text(meta)
                             .madFont(size: 14, weight: .heavy, design: .rounded)
                             .foregroundStyle(.white.opacity(0.8))
-                            .madBodyLines(2)
+                            .madBodyLines(3)
                             .padding(.top, 2)
                     }
                     if let warning, !warning.isEmpty {
@@ -716,6 +723,31 @@ struct RunPlanFlexLockedTodayCard: View {
         if let m = RunPlanFlexCopy.dayMinutes(day) { parts.append(String(localized: "about \(m) min")) }
         if day.dayKind == .easy || day.dayKind == .long { parts.append(String(localized: "zone 2")) }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+}
+
+/// Today is done: "Done today" with a tick, the title, what was run ("Ran
+/// 1 mi · 9:56 · plan grade 56 of 100"), Flamey celebrating, and See how it
+/// went. The targets, steps and Flamey's note go under it
+/// (`RPV2TodayCard(detailsOnly:)`).
+struct RunPlanFlexDoneTodayCard: View {
+    let day: RunPlanV2Day
+    var treadmill = false
+    var onAsk: (() -> Void)? = nil
+    /// nil when there is no workout to open (a walk day, a day marked done).
+    var onSeeHow: (() -> Void)? = nil
+
+    var body: some View {
+        RunPlanFlexHero(eyebrow: String(localized: "Done today"),
+                        done: true,
+                        title: RPV2Format.title(day),
+                        meta: RPV2TodayCard(day: day, treadmill: treadmill).resultLine,
+                        tint: RunPlanFlexCopy.tint(day),
+                        pose: .champ,
+                        onAsk: onAsk,
+                        buttonTitle: onSeeHow == nil ? nil : String(localized: "See how it went"),
+                        buttonIcon: nil,
+                        action: onSeeHow)
     }
 }
 
