@@ -28,8 +28,10 @@ import {
 } from "./leaderboardService.js";
 import {
   STREAK_QUALIFYING_MILES,
+  STREAK_QUALIFYING_STEPS,
   stepGoalMetSql,
   userTodaySql,
+  effectiveStreakSql,
 } from "./streakFeatureCore.js";
 import { countedWorkoutSql } from "./mileTime.js";
 import { OWNER_NOT_PRIVATE_SQL } from "./visibilityService.js";
@@ -38,6 +40,14 @@ import {
   getClubFeed,
   type FeedEntryRow,
 } from "./postService.js";
+import {
+  notifyApproved,
+  notifyClubPost,
+  notifyInvite,
+  notifyJoinRequest,
+} from "./clubNotifications.js";
+import { deviceMeasuredWorkoutSql } from "./workoutService.js";
+import { MIN_PLAUSIBLE_MILE_SECONDS } from "./mileTime.js";
 
 const db = PostgresService.getInstance();
 
@@ -143,6 +153,7 @@ interface ClubRow {
   viewer_status?: ClubMemberStatus | null;
   viewer_role?: ClubRole | null;
   viewer_muted?: boolean | null;
+  viewer_post_alerts?: boolean | null;
 }
 
 interface MemberRow {
@@ -157,7 +168,8 @@ const MEMBER_COUNT_SQL = `(SELECT COUNT(*)::int FROM club_members mc
 
 /** `$1` is the viewer. Adds the count and the viewer's own membership. */
 const CLUB_SELECT_SQL = `SELECT c.*, ${MEMBER_COUNT_SQL} AS member_count,
-		vm.status AS viewer_status, vm.role AS viewer_role, vm.muted AS viewer_muted
+		vm.status AS viewer_status, vm.role AS viewer_role, vm.muted AS viewer_muted,
+		vm.post_alerts AS viewer_post_alerts
 	FROM clubs c
 	LEFT JOIN club_members vm ON vm.club_id = c.club_id AND vm.user_id = $1`;
 
@@ -198,6 +210,7 @@ function serveClub(row: ClubRow) {
             status: row.viewer_status,
             role: row.viewer_status === "active" ? row.viewer_role : null,
             muted: row.viewer_muted === true,
+            post_alerts: row.viewer_post_alerts === true,
           }
         : null,
   };
@@ -796,6 +809,16 @@ export async function joinClub(
   userId: string,
   clubId: string,
 ): Promise<{ status: "active" | "pending" }> {
+  const out = await joinClubTx(userId, clubId);
+  if (out.asked) await notifyJoinRequest(clubId, userId);
+  return { status: out.status };
+}
+
+/** `asked`: this call is what put the request in (a repeat call isn't). */
+function joinClubTx(
+  userId: string,
+  clubId: string,
+): Promise<{ status: "active" | "pending"; asked?: boolean }> {
   return tx(async (c) => {
     await lockUser(c, userId);
     const club = await lockClub(c, clubId);
@@ -816,7 +839,7 @@ export async function joinClub(
 				   SET status = 'pending', role = 'member', updated_at = now()`,
         [clubId, userId],
       );
-      return { status: "pending" as const };
+      return { status: "pending" as const, asked: m?.status !== "pending" };
     }
     await assertNotFull(c, club);
     await activate(c, clubId, userId);
@@ -851,6 +874,18 @@ export async function inviteToClub(
   if (typeof targetId !== "string" || !targetId || targetId === actorId) {
     throw bad("user_id_invalid");
   }
+  const out = await inviteTx(actorId, clubId, targetId);
+  if (out.fresh && out.status === "invited") await notifyInvite(clubId, actorId, targetId);
+  if (out.status === "active") await notifyApproved(clubId, actorId, targetId);
+  return { status: out.status };
+}
+
+/** `fresh`: this call is what put the invite in (a repeat call isn't). */
+function inviteTx(
+  actorId: string,
+  clubId: string,
+  targetId: string,
+): Promise<{ status: "invited" | "active"; fresh?: boolean }> {
   return tx(async (c) => {
     await lockUser(c, targetId);
     const club = await lockClub(c, clubId);
@@ -887,17 +922,28 @@ export async function inviteToClub(
 			       updated_at = now()`,
       [clubId, targetId, actorId],
     );
-    return { status: "invited" as const };
+    return { status: "invited" as const, fresh: m?.status !== "invited" };
   });
 }
 
-export async function setClubMuted(userId: string, clubId: string, muted: boolean) {
+/** A member's own switches for one club. Absent keys are left as they are. */
+export async function setClubNotifications(
+  userId: string,
+  clubId: string,
+  prefs: { muted?: boolean; post_alerts?: boolean },
+) {
+  const given = [prefs?.muted, prefs?.post_alerts].filter((v) => v !== undefined);
+  if (!given.length || given.some((v) => typeof v !== "boolean")) throw bad("notifications_invalid");
   const rows = await db.query(
-    `UPDATE club_members SET muted = $3, updated_at = now()
-		 WHERE club_id = $1 AND user_id = $2 AND status = 'active' RETURNING 1`,
-    [clubId, userId, muted],
+    `UPDATE club_members
+		 SET muted = COALESCE($3::boolean, muted),
+		     post_alerts = COALESCE($4::boolean, post_alerts), updated_at = now()
+		 WHERE club_id = $1 AND user_id = $2 AND status = 'active'
+		 RETURNING muted, post_alerts`,
+    [clubId, userId, prefs.muted ?? null, prefs.post_alerts ?? null],
   );
   if (!rows.length) throw new ClubError("members_only", 403);
+  return rows[0];
 }
 
 /**
@@ -911,7 +957,17 @@ export async function updateClubMember(
   action: ClubMemberAction,
 ) {
   if (!CLUB_MEMBER_ACTIONS.includes(action)) throw bad("action_invalid");
-  await tx(async (c) => {
+  await updateClubMemberTx(actorId, clubId, targetId, action);
+  if (action === "approve") await notifyApproved(clubId, actorId, targetId);
+}
+
+function updateClubMemberTx(
+  actorId: string,
+  clubId: string,
+  targetId: string,
+  action: ClubMemberAction,
+): Promise<void> {
+  return tx(async (c) => {
     if (action === "approve" || action === "make_owner") await lockUser(c, targetId);
     const club = await lockClub(c, clubId);
     const actor = await assertRole(c, clubId, actorId, ["owner", "admin", "member"]);
@@ -1105,6 +1161,7 @@ const statsCache = new Map<string, { at: number; value: ClubAggregate }>();
 /** Test hook: the cache would otherwise outlive a check's seeded rows. */
 export function clearClubStatsCache() {
   statsCache.clear();
+  highlightsCache.clear();
 }
 
 /**
@@ -1154,20 +1211,231 @@ async function clubAggregate(clubId: string): Promise<ClubAggregate> {
   return value;
 }
 
+// ─── Streak, records, weekly awards ────────────────────────────────────
+
+/** One candidate for a record or an award: who, and their number. */
+interface Ranked {
+  user_id: string;
+  value: number;
+  /** The day it happened, where there is one. */
+  on?: string | null;
+}
+
+interface ClubHighlights {
+  streak_days: number;
+  /** The streak ran to the edge of the window we look at: "at least". */
+  streak_capped: boolean;
+  records: Record<"longest_workout" | "fastest_mile" | "longest_streak", Ranked[]>;
+  week: { starts_on: string; ends_on: string };
+  awards: Record<"most_miles" | "biggest_jump" | "early_bird" | "most_hype", Ranked[]>;
+}
+
+const HIGHLIGHTS_TTL_MS = 10 * 60_000;
+/** How far back the club streak looks. Past this it reads "at least". */
+const CLUB_STREAK_WINDOW_DAYS = 400;
+/**
+ * Candidates kept per record and award. More than one, so a viewer who has
+ * blocked the winner (or is blocked by them) is shown the next person instead
+ * of the cache having to be per viewer.
+ */
+const RANKED_KEPT = 5;
+/** A workout that starts before this local hour counts for Early Bird. */
+const EARLY_BIRD_HOUR = 7;
+/** Early Bird needs this many early starts in the week. */
+const EARLY_BIRD_MIN = 2;
+/** Biggest Jump needs a real week before, or every newcomer would win it. */
+const JUMP_MIN_PRIOR_MILES = 1;
+const highlightsCache = new Map<string, { at: number; value: ClubHighlights }>();
+
+const addDays = (isoDate: string, days: number) => {
+  const d = new Date(`${isoDate}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+};
+
+/**
+ * Consecutive days on which at least one counted member got their mile, ending
+ * today or yesterday. `days` is newest first, distinct. Members live in
+ * different time zones, so "today" is allowed to be a day either side of UTC's.
+ */
+export function clubStreakFrom(days: string[], utcToday: string): number {
+  if (!days.length || days[0] < addDays(utcToday, -1)) return 0;
+  let streak = 1;
+  for (let i = 1; i < days.length; i++) {
+    if (days[i] !== addDays(days[i - 1], -1)) break;
+    streak++;
+  }
+  return streak;
+}
+
+/**
+ * The club's streak, records and last week's awards. The same for every
+ * viewer and slow to change, so cached per club. Everything counts from the
+ * day each member joined, like the mile totals, and leaves out members who
+ * keep workouts private. Records and awards use device-measured workouts only:
+ * a typed-in distance must not hold a club record.
+ */
+async function clubHighlights(clubId: string): Promise<ClubHighlights> {
+  const hit = highlightsCache.get(clubId);
+  if (hit && Date.now() - hit.at < HIGHLIGHTS_TTL_MS) return hit.value;
+
+  const counted = `m.club_id = $1 AND m.status = 'active' AND ${OWNER_NOT_PRIVATE_SQL("m.user_id")}`;
+  const sinceJoining = (dateCol: string) =>
+    `${dateCol} >= (m.joined_at AT TIME ZONE 'UTC')::date`;
+  const measured = `${countedWorkoutSql("w")} AND ${deviceMeasuredWorkoutSql("w")}`;
+  // Last week: the Sunday-to-Saturday week before the current one.
+  const thisWeek = periodStartDate("week")!;
+  const week = { starts_on: addDays(thisWeek, -7), ends_on: addDays(thisWeek, -1) };
+  const prior = { starts_on: addDays(thisWeek, -14), ends_on: addDays(thisWeek, -8) };
+  const top = `LIMIT ${RANKED_KEPT}`;
+
+  const [dayRows, longest, fastest, streaks, miles, early, hype] = await Promise.all([
+    // A club day: any counted member done (the streak rule: miles or steps).
+    db.query<{ d: string }>(
+      `SELECT DISTINCT d::text AS d FROM (
+				SELECT w.local_date AS d
+				FROM club_members m JOIN workouts w ON w.user_id = m.user_id
+				WHERE ${counted} AND ${sinceJoining("w.local_date")}
+				  AND w.local_date > CURRENT_DATE - ${CLUB_STREAK_WINDOW_DAYS}
+				  AND ${countedWorkoutSql("w")}
+				GROUP BY m.user_id, w.local_date
+				HAVING SUM(w.distance) >= ${STREAK_QUALIFYING_MILES}
+				UNION
+				SELECT ds.local_date
+				FROM club_members m JOIN daily_steps ds ON ds.user_id = m.user_id
+				WHERE ${counted} AND ${sinceJoining("ds.local_date")}
+				  AND ds.local_date > CURRENT_DATE - ${CLUB_STREAK_WINDOW_DAYS}
+				  AND ds.steps >= ${STREAK_QUALIFYING_STEPS}
+			) x ORDER BY d DESC`,
+      [clubId],
+    ),
+    db.query<Ranked>(
+      `SELECT m.user_id, w.distance::float AS value, w.local_date::text AS on
+			 FROM club_members m JOIN workouts w ON w.user_id = m.user_id
+			 WHERE ${counted} AND ${sinceJoining("w.local_date")} AND ${measured}
+			 ORDER BY w.distance DESC, w.local_date ASC ${top}`,
+      [clubId],
+    ),
+    db.query<Ranked>(
+      `SELECT m.user_id, ws.split_pace::float AS value, w.local_date::text AS on
+			 FROM club_members m
+			 JOIN workouts w ON w.user_id = m.user_id
+			 JOIN workout_splits ws ON ws.workout_id = w.workout_id
+			 WHERE ${counted} AND ${sinceJoining("w.local_date")} AND ${measured}
+			   AND ws.split_distance >= 0.999
+			   AND ws.split_pace >= ${MIN_PLAUSIBLE_MILE_SECONDS}
+			 ORDER BY ws.split_pace ASC, w.local_date ASC ${top}`,
+      [clubId],
+    ),
+    db.query<Ranked>(
+      `SELECT m.user_id, (${effectiveStreakSql("u")})::int AS value
+			 FROM club_members m JOIN users u ON u.user_id = m.user_id
+			 WHERE ${counted} AND (${effectiveStreakSql("u")}) > 0
+			 ORDER BY value DESC, m.joined_at ASC ${top}`,
+      [clubId],
+    ),
+    // Each member's miles last week and the week before, in one pass.
+    db.query<{ user_id: string; last: number; before: number }>(
+      `SELECT m.user_id,
+					COALESCE(SUM(w.distance) FILTER (WHERE w.local_date >= $2::date), 0)::float AS last,
+					COALESCE(SUM(w.distance) FILTER (WHERE w.local_date < $2::date), 0)::float AS before
+			 FROM club_members m JOIN workouts w ON w.user_id = m.user_id
+			 WHERE ${counted} AND ${sinceJoining("w.local_date")} AND ${measured}
+			   AND w.local_date BETWEEN $3::date AND $4::date
+			 GROUP BY m.user_id`,
+      [clubId, week.starts_on, prior.starts_on, week.ends_on],
+    ),
+    // Early starts, on the clock of wherever the workout was recorded.
+    db.query<Ranked>(
+      `SELECT m.user_id, COUNT(*)::int AS value
+			 FROM club_members m JOIN workouts w ON w.user_id = m.user_id
+			 WHERE ${counted} AND ${sinceJoining("w.local_date")} AND ${measured}
+			   AND w.local_date BETWEEN $2::date AND $3::date
+			   AND EXTRACT(HOUR FROM (
+						(w.device_end_date - w.total_duration * interval '1 second')
+						AT TIME ZONE 'UTC' + w.timezone_offset * interval '1 minute'
+					)) < ${EARLY_BIRD_HOUR}
+			 GROUP BY m.user_id
+			 HAVING COUNT(*) >= ${EARLY_BIRD_MIN}
+			 ORDER BY value DESC, m.user_id ASC ${top}`,
+      [clubId, week.starts_on, week.ends_on],
+    ),
+    // Hypes given to fellow members during the week.
+    db.query<Ranked>(
+      `SELECT m.user_id, COUNT(*)::int AS value
+			 FROM club_members m
+			 JOIN hype_log h ON h.sender_id = m.user_id
+			 JOIN club_members tm ON tm.club_id = m.club_id AND tm.user_id = h.target_id
+				AND tm.status = 'active'
+			 WHERE ${counted} AND h.target_id <> h.sender_id
+			   AND h.created_at >= $2::date AND h.created_at < ($3::date + 1)
+			 GROUP BY m.user_id
+			 ORDER BY value DESC, m.user_id ASC ${top}`,
+      [clubId, week.starts_on, week.ends_on],
+    ),
+  ]);
+
+  const ranked = (rows: Ranked[]) => rows.slice(0, RANKED_KEPT);
+  const days = dayRows.map((r) => r.d);
+  const streak = clubStreakFrom(days, new Date().toISOString().slice(0, 10));
+  const value: ClubHighlights = {
+    streak_days: streak,
+    streak_capped: streak >= CLUB_STREAK_WINDOW_DAYS - 2,
+    records: {
+      longest_workout: longest,
+      fastest_mile: fastest,
+      longest_streak: streaks,
+    },
+    week,
+    awards: {
+      most_miles: ranked(
+        miles
+          .filter((r) => r.last > 0)
+          .sort((a, b) => b.last - a.last || a.user_id.localeCompare(b.user_id))
+          .map((r) => ({ user_id: r.user_id, value: r.last })),
+      ),
+      biggest_jump: ranked(
+        miles
+          .filter((r) => r.before >= JUMP_MIN_PRIOR_MILES && r.last > r.before)
+          .map((r) => ({ user_id: r.user_id, value: r.last - r.before }))
+          .sort((a, b) => b.value - a.value || a.user_id.localeCompare(b.user_id)),
+      ),
+      early_bird: early,
+      most_hype: hype,
+    },
+  };
+  highlightsCache.set(clubId, { at: Date.now(), value });
+  return value;
+}
+
 export async function getClubStats(viewerId: string, clubId: string) {
   const club = await clubForMember(viewerId, clubId);
-  const agg = await clubAggregate(clubId);
+  const [agg, high] = await Promise.all([clubAggregate(clubId), clubHighlights(clubId)]);
   const blocked = new Set(await getBlockedIds(viewerId));
+  // The first candidate the viewer isn't blocked with, per record and award.
+  const pick = (list: Ranked[]) => list.find((r) => !blocked.has(r.user_id)) ?? null;
+  const picks = {
+    ...Object.fromEntries(Object.entries(high.records).map(([k, v]) => [`r:${k}`, pick(v)])),
+    ...Object.fromEntries(Object.entries(high.awards).map(([k, v]) => [`a:${k}`, pick(v)])),
+  } as Record<string, Ranked | null>;
+  const pickedIds = [...new Set(Object.values(picks).flatMap((r) => (r ? [r.user_id] : [])))];
   const faceIds = agg.done_user_ids
     .filter((id) => !blocked.has(id))
     .slice(0, ROLL_CALL_FACES);
-  const faces = faceIds.length
+  const peopleIds = [...new Set([...faceIds, ...pickedIds])];
+  const people = peopleIds.length
     ? await db.query<{ user_id: string }>(
         `SELECT ${PERSON_COLUMNS} FROM users u WHERE u.user_id = ANY($1::text[])`,
-        [faceIds],
+        [peopleIds],
       )
     : [];
-  const byId = new Map(faces.map((f) => [f.user_id, f]));
+  const byId = new Map(people.map((f) => [f.user_id, f]));
+  /** `{ user, value, on }` for one record or award, or null when nobody earned it. */
+  const served = (key: string) => {
+    const r = picks[key];
+    const user = r ? byId.get(r.user_id) : null;
+    return r && user ? { user, value: r.value, on: r.on ?? null } : null;
+  };
   return {
     member_count: club.member_count ?? 0,
     roll_call: {
@@ -1181,6 +1449,23 @@ export async function getClubStats(viewerId: string, clubId: string) {
       week: agg.miles_week,
       month: agg.miles_month,
       since_joining: agg.miles_since_joining,
+    },
+    // Consecutive days at least one member got their mile.
+    club_streak: { days: high.streak_days, at_least: high.streak_capped },
+    // Since each member joined. Miles, seconds per mile, days.
+    records: {
+      longest_workout: served("r:longest_workout"),
+      fastest_mile: served("r:fastest_mile"),
+      longest_streak: served("r:longest_streak"),
+    },
+    // Last full Sunday-to-Saturday week. Null where nobody earned it.
+    awards: {
+      week_starts_on: high.week.starts_on,
+      week_ends_on: high.week.ends_on,
+      most_miles: served("a:most_miles"),
+      biggest_jump: served("a:biggest_jump"),
+      early_bird: served("a:early_bird"),
+      most_hype: served("a:most_hype"),
     },
   };
 }
@@ -1210,7 +1495,7 @@ export async function getClubFeedPage(
  */
 export async function sharePostToClub(userId: string, clubId: string, postId: string) {
   if (typeof postId !== "string" || !POST_UUID_RE.test(postId)) throw postNotFound();
-  await tx(async (c) => {
+  const fresh = await tx(async (c) => {
     await lockClub(c, clubId);
     await assertRole(c, clubId, userId, ["owner", "admin", "member"]);
     const post = await c.query<{ share_to_feed: boolean; author_public: boolean }>(
@@ -1230,7 +1515,7 @@ export async function sharePostToClub(userId: string, clubId: string, postId: st
       [clubId, postId],
     );
     if (existing.rows[0]?.removed_at) throw new ClubError("removed_by_club", 403);
-    if (existing.rows[0]) return;
+    if (existing.rows[0]) return false;
     await c.query(
       `INSERT INTO club_posts (club_id, post_id, shared_by) VALUES ($1, $2, $3)`,
       [clubId, postId, userId],
@@ -1244,7 +1529,9 @@ export async function sharePostToClub(userId: string, clubId: string, postId: st
       [clubId, postId],
     );
     if (!live.rows[0]?.live) throw new ClubError("crew_not_in_club", 409);
+    return true;
   });
+  if (fresh) await notifyClubPost(clubId, userId, postId);
 }
 
 /**

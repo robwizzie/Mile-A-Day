@@ -119,11 +119,11 @@ The post composer gains a "Share to" choice: your feed alone, or your feed and o
 ### Stats
 
 - **Roll call:** members who got their mile today, as a count and a row of avatars
-- **Club streak:** consecutive days at least one member got their mile. A second, harder number: days everyone did
+- **Club streak:** consecutive days at least one member got their mile. A second, harder number (days everyone did) is not built
 - **Totals:** club miles this week, month and all time, with milestone moments at round numbers
 - **Turnout:** biggest run, average attendance
 - **Club records:** longest run, fastest mile, longest member streak
-- **Weekly awards,** rotating: early bird, most loyal, biggest jump, most hype given
+- **Weekly awards,** for the last full Sunday to Saturday week: most miles, biggest jump (over the week before, which must have had at least a mile), early bird (two or more workouts started before 7am local) and most hype given to clubmates. Most loyal waits for run attendance (phase 2). Records and awards count device-measured workouts only, from the day each member joined, and leave out members who keep workouts private
 
 ### Competitions (phase 3)
 
@@ -208,7 +208,7 @@ All changes are additive, through Drizzle migrations. No existing endpoint chang
 - `club_id`, `user_id`, primary key on both
 - `role`: owner | admin | member
 - `status`: active | pending | invited | left | removed | banned
-- `muted` boolean, `joined_at`
+- `muted` boolean, `post_alerts` boolean (default off), `joined_at`
 
 `club_run_series`
 
@@ -255,7 +255,7 @@ A workout's start is `device_end_date` minus `total_duration`. Its start point i
 |---|---|
 | `GET /clubs/mine`, `GET /clubs/browse`, `GET /clubs/:id`, `GET /clubs/by-slug/:slug` | Read |
 | `POST /clubs`, `PATCH /clubs/:id`, `POST /clubs/:id/archive` | Create (Plus), edit, archive |
-| `POST /clubs/:id/join`, `POST /clubs/:id/leave`, `POST /clubs/:id/invite`, `PUT /clubs/:id/mute` | Membership. Invites go to friends only |
+| `POST /clubs/:id/join`, `POST /clubs/:id/leave`, `POST /clubs/:id/invite`, `PUT /clubs/:id/notifications` | Membership. Invites go to friends only. Notifications takes `{ muted?, post_alerts? }`: the member's own switches for that club |
 | `GET /clubs/:id/members`, `GET /clubs/:id/requests`, `PATCH /clubs/:id/members/:userId` | Roster, requests, and one `action`: approve, decline, remove, ban, unban, make_admin, remove_admin, make_owner, remove_owner, step_down |
 | `POST /clubs/:id/avatar`, `DELETE /clubs/:id/avatar` | Club photo |
 | `GET /clubs/:id/feed`, `GET /clubs/:id/leaderboard`, `GET /clubs/:id/stats` | Club page. The feed has the unified feed's shape (`items`, `next_before`) |
@@ -271,7 +271,7 @@ A workout's start is `device_end_date` minus `total_duration`. Its start point i
 - **Old app versions:** a club share never enters `getFeed` or `getUnifiedFeed`, so shipped clients see no change. Club members who aren't friends see the post only in the club feed.
 - **Photos:** post photos are served by signed url, so the club feed signs them like every other post response.
 - **Plus gate:** `requirePlus` lives inside `runPlansController.ts`. Move it to shared middleware and use it for `POST /clubs`.
-- **Push:** new types `club_run_reminder`, `club_run_suggestion`, `club_join_request`, `club_run_recap`, each with a preference column. New club posts do not push by default.
+- **Push:** built: `club_join_request` (to owners and admins), `club_invite`, `club_request_approved`, and `club_post`. All four sit behind one preference, `club_notifications_enabled`, respect a per-club mute and blocks, and go only to devices that declare `run_clubs_v1`. New club posts do not push by default: a member turns on post alerts per club. Phase 2 adds `club_run_reminder`, `club_run_suggestion`, `club_run_recap`.
 - **Leaderboards:** the leaderboard query is friends-scoped. Add a member-scoped variant instead of changing the existing one.
 
 ## iOS
@@ -315,14 +315,14 @@ Phase 1 backend, on `claude/run-clubs-backend` (migration 0117, `clubService.ts`
 | Plus gate, join and owned limits, member cap | Built |
 | Member-scoped leaderboard | Built |
 | Stats: roll call and club miles (week, month, since joining) | Built |
-| Stats: club streak, records, weekly awards | Not built |
+| Stats: club streak, records, weekly awards | Built. `GET /clubs/:id/stats` adds `club_streak`, `records`, `awards`. "Days everyone did" and "most loyal" are not built |
 | Reports, blocks, account deletion | Built |
 | MAD Run Club seed | Built. The photo is left empty: the app draws its own logo for the official club |
 | Club photo upload | Built |
 | Club feed: share, un-share, staff removal, open, hype and comment | Built (migration 0118). Posts are shared into a club, so no post read other than direct access changed |
 | Club-only posts (not on the author's own feed) | Not built, on purpose |
-| Push when someone posts in your club | Not built |
-| Pushes (join request, invite) | Not built |
+| Push when someone posts in your club | Built, opt-in per club (`post_alerts`, migration 0119) |
+| Pushes (join request, invite, approval) | Built. Sent only to builds that declare `run_clubs_v1`, so nothing goes out until the iOS app ships |
 | Public club page for the website | Not built (phase 4) |
 
 Three things differ from the plan above. A post is shared into a club in addition to the author's feed; it can't be club-only. `requirePlus` was left where it is: `createClub` checks Plus itself, so every door is gated without moving run-plans code. And club miles count from the day each member joined, not their whole history.

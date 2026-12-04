@@ -2,14 +2,16 @@
  * Run Clubs check (docs/specs/run-clubs.md, phase 1): the Plus gate, the join
  * and owned limits, every join policy, the role table, bans and blocks, the
  * member-scoped leaderboard, stats, reports, account deletion and the official
- * club seed, and the club feed (who a shared post reaches, and when it stops).
+ * club seed, the club feed (who a shared post reaches, and when it stops), the
+ * club streak, records and weekly awards, and the four club pushes.
  *
  * Usage (same env as ci-smoke):
  *   DATABASE_URL=... node scripts/clubs-check.mjs
  */
 import { PostgresService } from "../dist/services/DbService.js";
 import * as clubs from "../dist/services/clubService.js";
-import { getLeaderboard } from "../dist/services/leaderboardService.js";
+import { getLeaderboard, periodStartDate } from "../dist/services/leaderboardService.js";
+import { CLIENT_FEATURES } from "../dist/services/clientFeatures.js";
 import { getUnifiedFeed, getFeedEntryForPost, visiblePostAuthor } from "../dist/services/postService.js";
 
 const db = PostgresService.getInstance();
@@ -44,6 +46,10 @@ async function cleanup() {
     [IDS, OFFICIAL_SLUG],
   );
   await q(`DELETE FROM user_blocks WHERE blocker_id = ANY($1::text[]) OR blocked_id = ANY($1::text[])`, [IDS]);
+  await q(`DELETE FROM hype_log WHERE sender_id = ANY($1::text[]) OR target_id = ANY($1::text[])`, [IDS]);
+  for (const t of ["in_app_notifications", "pending_notifications", "notification_log", "device_tokens"]) {
+    await q(`DELETE FROM ${t} WHERE user_id = ANY($1::text[])`, [IDS]);
+  }
   await q(`DELETE FROM friendships WHERE user_id = ANY($1::text[]) OR friend_id = ANY($1::text[])`, [IDS]);
   await q(`DELETE FROM posts WHERE user_id = ANY($1::text[])`, [IDS]);
   await q(`DELETE FROM workouts WHERE user_id = ANY($1::text[])`, [IDS]);
@@ -83,6 +89,12 @@ const feedIds = async (viewer, clubId, limit = 20, before = null) =>
 const base = (name, extra = {}) => ({ name, style: "anytime", activity: "both", join_policy: "open", ...extra });
 const role = async (clubId, userId) =>
   (await q(`SELECT role, status FROM club_members WHERE club_id = $1 AND user_id = $2`, [clubId, userId]))[0] ?? null;
+/** The club pushes a user has been sent, oldest first (the inbox row every send writes). */
+const pushes = async (userId) =>
+  (await q(`SELECT type FROM in_app_notifications WHERE user_id = $1 AND type LIKE 'club\\_%' ORDER BY created_at, id`, [userId])).map((r) => r.type);
+const device = (userId, features) =>
+  q(`INSERT INTO device_tokens (user_id, device_token, environment, client_features) VALUES ($1, $2, 'sandbox', $3)`, [userId, `tok-${userId}`, features]);
+const daysAgoOf = async (isoDate) => (await q(`SELECT (CURRENT_DATE - $1::date)::int AS n`, [isoDate]))[0].n;
 const act = (actor, clubId, target, action) => code(() => clubs.updateClubMember(actor, clubId, target, action));
 
 async function main() {
@@ -110,7 +122,7 @@ async function main() {
   check("a style is required", await code(() => clubs.createClub(P1, { name: "No Style", activity: "run", join_policy: "open" })), "style_required");
 
   const open = (await clubs.createClub(P1, base("Riverside Runners & Co.", { tags: ["social"] }))).club;
-  check("the creator is the owner", open.viewer, { status: "active", role: "owner", muted: false });
+  check("the creator is the owner", open.viewer, { status: "active", role: "owner", muted: false, post_alerts: false });
   check("slug from the name", open.slug, "riverside-runners-and-co");
   check("share link", open.share_url, "https://mileaday.run/c/riverside-runners-and-co");
   check("community member cap", open.member_cap, clubs.CLUB_COMMUNITY_MEMBER_CAP);
@@ -252,6 +264,103 @@ async function main() {
   check("club miles count from the day each member joined", stats.miles, { week: 9.5, month: 9.5, since_joining: 9.5 });
   check("a blocked member's face is hidden", (await clubs.getClubStats(F1, open.club_id)).roll_call.faces.map((f) => f.user_id).sort(), [F1, P1].sort());
 
+  console.log("\n— streak, records, awards");
+  check("a club streak counts back from today", clubs.clubStreakFrom(["2026-03-04", "2026-03-03", "2026-03-02", "2026-02-27"], "2026-03-04"), 3);
+  check("...or from yesterday", clubs.clubStreakFrom(["2026-03-03", "2026-03-02"], "2026-03-04"), 2);
+  check("...and is over after a missed day", clubs.clubStreakFrom(["2026-03-02", "2026-03-01"], "2026-03-04"), 0);
+  check("the club has a one day streak", stats.club_streak, { days: 1, at_least: false });
+  check("the longest workout holds the record", [stats.records.longest_workout.user.user_id, stats.records.longest_workout.value], [F2, 5]);
+  check("...the next one, for someone blocked", (await clubs.getClubStats(F1, open.club_id)).records.longest_workout.user.user_id, P1);
+  check("no record without a mile split", stats.records.fastest_mile, null);
+  check("nobody has earned last week's awards yet", [stats.awards.most_miles, stats.awards.biggest_jump, stats.awards.early_bird, stats.awards.most_hype], [null, null, null, null]);
+  const split = (userId, pace) =>
+    q(`INSERT INTO workout_splits (workout_id, split_number, split_duration, split_distance, split_pace)
+       SELECT workout_id, 1, $2, 1, $2 FROM workouts WHERE user_id = $1 AND local_date = CURRENT_DATE`, [userId, pace]);
+  await split(F1, 420);
+  await split(P1, 480);
+  await split(F2, 60); // faster than anyone runs: not a record
+  // Last week and the one before, for members who were already in the club then.
+  const weekStart = (() => {
+    const d = new Date(`${periodStartDate("week")}T00:00:00Z`);
+    d.setUTCDate(d.getUTCDate() - 7);
+    return d.toISOString().slice(0, 10);
+  })();
+  const lw = await daysAgoOf(weekStart); // days ago of last week's Sunday
+  await q(`UPDATE club_members SET joined_at = now() - interval '30 days' WHERE club_id = $1 AND user_id = ANY($2::text[])`, [open.club_id, [P1, F1, F2, F3]]);
+  await workout(P1, lw - 1, 4);
+  await workout(P1, lw + 6, 2); // the week before: a jump of 2
+  await workout(F1, lw - 2, 6);
+  await workout(F1, lw + 5, 5.5); // a jump of 0.5
+  await workout(F2, lw - 1, 10);
+  await q(`UPDATE workouts SET source = 'manual' WHERE user_id = $1 AND distance = 10`, [F2]); // typed in: counts for nothing
+  await workout(F3, lw - 1, 1.5);
+  await workout(F3, lw - 3, 1.5); // no week before, so no jump
+  await q(`UPDATE workouts SET device_end_date = local_date + interval '6 hours' WHERE user_id = $1 AND distance = 1.5`, [F3]); // two 5:40am starts
+  const hype = (from, to, n) =>
+    q(`INSERT INTO hype_log (sender_id, target_id, created_at, context_type, context_id) VALUES ($1, $2, $3::date + interval '36 hours', 'mile', $4)`, [from, to, weekStart, `clubs-check-${n}`]);
+  await hype(P1, F1, 1);
+  await hype(P1, F3, 2);
+  await hype(F1, P1, 3);
+  await hype(F3, F6, 4); // F6 is banned: not a hype for a clubmate
+  clubs.clearClubStatsCache();
+  const high = await clubs.getClubStats(P1, open.club_id);
+  const who = (a) => (a ? [a.user.user_id, a.value] : null);
+  check("the fastest plausible mile holds the record", who(high.records.fastest_mile), [F1, 420]);
+  check("a typed-in distance holds no record", who(high.records.longest_workout), [F1, 6]);
+  check("the awards are for last week", [high.awards.week_starts_on, await daysAgoOf(high.awards.week_ends_on)], [weekStart, lw - 6]);
+  check("most miles", who(high.awards.most_miles), [F1, 6]);
+  check("biggest jump over the week before", who(high.awards.biggest_jump), [P1, 2]);
+  check("early bird", who(high.awards.early_bird), [F3, 2]);
+  check("most hype for clubmates", who(high.awards.most_hype), [P1, 2]);
+  check("an award names a person, without their email", [typeof high.awards.most_miles.user.username, high.awards.most_miles.user.email ?? ""], ["string", ""]);
+  check("a non-member gets no stats", await code(() => clubs.getClubStats(F6, open.club_id)), "members_only");
+
+  console.log("\n— pushes");
+  // `request`: P1 owner, F2 member. `closed`: P2 owner, F4 member, members may invite. F5 is in no club.
+  const NEW = [CLIENT_FEATURES.runClubsV1];
+  for (const id of [P1, F1, F4, F5]) await device(id, NEW);
+  await device(F3, ["some_older_feature"]); // a build from before Run Clubs
+  await clubs.setClubNotifications(P1, request.club_id, { muted: true });
+  await clubs.joinClub(F5, request.club_id);
+  check("a muted owner isn't told about a request", await pushes(P1), []);
+  await clubs.leaveClub(F5, request.club_id);
+  await clubs.setClubNotifications(P1, request.club_id, { muted: false });
+  await clubs.joinClub(F5, request.club_id);
+  check("a join request reaches the owner", await pushes(P1), ["club_join_request"]);
+  check("...and not a plain member", await pushes(F2), []);
+  await act(P1, request.club_id, F5, "approve");
+  check("approval reaches the new member", await pushes(F5), ["club_request_approved"]);
+  await clubs.leaveClub(F5, request.club_id);
+  await clubs.inviteToClub(F4, closed.club_id, F5);
+  check("an invite reaches the friend", await pushes(F5), ["club_request_approved", "club_invite"]);
+  await clubs.leaveClub(F5, closed.club_id);
+  await q(
+    `INSERT INTO notification_settings (user_id, club_notifications_enabled) VALUES ($1, FALSE)
+     ON CONFLICT (user_id) DO UPDATE SET club_notifications_enabled = FALSE`,
+    [F5],
+  );
+  await clubs.inviteToClub(F4, closed.club_id, F5);
+  check("...unless they turned club pushes off", (await pushes(F5)).length, 2);
+  await clubs.leaveClub(F5, closed.club_id);
+  await q(`DELETE FROM notification_settings WHERE user_id = $1`, [F5]);
+  check("post alerts start off", (await clubs.getClub(F1, { clubId: open.club_id })).club.viewer.post_alerts, false);
+  check("a bad notification setting is refused", await code(() => clubs.setClubNotifications(F1, open.club_id, { post_alerts: "yes" })), "notifications_invalid");
+  check("a non-member has no notification settings", await code(() => clubs.setClubNotifications(F6, open.club_id, { muted: true })), "members_only");
+  for (const id of [F1, F3, F4]) await clubs.setClubNotifications(id, open.club_id, { post_alerts: true });
+  await clubs.setClubNotifications(F4, open.club_id, { muted: true });
+  check("post alerts are saved", (await clubs.getClub(F1, { clubId: open.club_id })).club.viewer.post_alerts, true);
+  const alerted = await post(P1);
+  await clubs.sharePostToClub(P1, open.club_id, alerted);
+  await clubs.sharePostToClub(P1, open.club_id, alerted);
+  check("a new post reaches a member who asked, once", await pushes(F1), ["club_post"]);
+  check("...not a build from before Run Clubs", await pushes(F3), []);
+  check("...not a member who muted the club", await pushes(F4), []);
+  check("...and never the author", (await pushes(P1)).includes("club_post"), false);
+  check("a club push carries the club and the post", (await q(`SELECT data FROM in_app_notifications WHERE user_id = $1 AND type = 'club_post'`, [F1]))[0].data, { club_id: open.club_id, post_id: alerted, user_id: P1 });
+  await clubs.removePostFromClub(P1, open.club_id, alerted);
+  await q(`DELETE FROM posts WHERE post_id = $1`, [alerted]);
+  for (const id of [F1, F3, F4]) await clubs.setClubNotifications(id, open.club_id, { post_alerts: false, muted: false });
+
   console.log("\n— feed");
   // In `open`: P1 owner, F1 admin, P2 F2 F3 F4 F7 members. F2 has blocked F1. F7 is private.
   const club = open.club_id;
@@ -333,6 +442,11 @@ async function main() {
   const solo = (await clubs.createClub(P1, base("Just Me"))).club;
   await clubs.releaseClubsOwnedBy(P1);
   check("an empty club is archived", (await q(`SELECT archived_at IS NOT NULL AS a FROM clubs WHERE club_id = $1`, [solo.club_id]))[0].a, true);
+  // The real deletion (`deleteUser`) clears these itself; they have no cascade.
+  for (const t of ["in_app_notifications", "pending_notifications", "notification_log", "device_tokens"]) {
+    await q(`DELETE FROM ${t} WHERE user_id = $1`, [P1]);
+  }
+  await q(`DELETE FROM hype_log WHERE sender_id = $1 OR target_id = $1`, [P1]);
   await q(`DELETE FROM users WHERE user_id = $1`, [P1]);
   check("the user's memberships go with the account", (await q(`SELECT COUNT(*)::int AS n FROM club_members WHERE user_id = $1`, [P1]))[0].n, 0);
   check("...and the club survives", (await q(`SELECT created_by FROM clubs WHERE club_id = $1`, [open.club_id]))[0].created_by, null);

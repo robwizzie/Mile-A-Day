@@ -244,6 +244,11 @@ export const CLIENT_FEATURES = {
    * An older build has no screen for it, so the push is sent only here.
    */
   runPlansV2: "run_plans_v2",
+  /**
+   * The build has Run Clubs and routes the `club_*` pushes to the club. No
+   * older build has a screen for them, so they are sent only here.
+   */
+  runClubsV1: "run_clubs_v1",
 } as const;
 
 export type ClientFeature =

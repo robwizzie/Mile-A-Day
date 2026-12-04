@@ -709,6 +709,9 @@ export const notificationSettings = pgTable(
     // toggle is the ONLY thing standing between a user and an unmutable push.
     // Guideline 4.5.4 requires it, and it must ship WITH the feature, not after.
     buddyInvitesEnabled: boolean("buddy_invites_enabled").default(true),
+    // club_notifications_enabled: every Run Clubs push (invites, join
+    // requests, approvals, and the opt-in "someone posted" alert).
+    clubNotificationsEnabled: boolean("club_notifications_enabled").default(true),
     // tagged_posts_on_profile: do collabs I'm tagged in land on my profile's
     // Posts grid? Off = they live in the Tagged tab only (Instagram's model).
     // The default stays ON so nothing moves for existing users. Read through
@@ -5167,6 +5170,8 @@ export const clubMembers = pgTable(
     // left / removed / banned keep the row so a ban holds and history survives.
     status: text().notNull(),
     muted: boolean().default(false).notNull(),
+    // Opt-in "someone posted in this club" push. Off unless the member asks.
+    postAlerts: boolean("post_alerts").default(false).notNull(),
     invitedBy: text("invited_by"),
     // When they last became `active`. NULL until then.
     joinedAt: timestamp("joined_at", { withTimezone: true, mode: "string" }),

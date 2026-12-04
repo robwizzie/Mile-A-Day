@@ -67,12 +67,13 @@ export const leave = wrap((req) => clubs.leaveClub(req.userId!, req.params.clubI
 export const invite = wrap((req) =>
   clubs.inviteToClub(req.userId!, req.params.clubId, req.body?.user_id),
 );
-export const mute = wrap(async (req) => {
-  if (typeof req.body?.muted !== "boolean") {
-    throw new clubs.ClubError("muted_invalid", 400);
-  }
-  await clubs.setClubMuted(req.userId!, req.params.clubId, req.body.muted);
-});
+/** `{ muted?, post_alerts? }`: the member's own switches for this club. */
+export const notifications = wrap((req) =>
+  clubs.setClubNotifications(req.userId!, req.params.clubId, {
+    muted: req.body?.muted,
+    post_alerts: req.body?.post_alerts,
+  }),
+);
 
 export const members = wrap((req) =>
   clubs.listClubMembers(

@@ -30,7 +30,7 @@ router.delete("/:clubId/avatar", c.deleteAvatar);
 router.post("/:clubId/join", c.join);
 router.post("/:clubId/leave", c.leave);
 router.post("/:clubId/invite", c.invite);
-router.put("/:clubId/mute", c.mute);
+router.put("/:clubId/notifications", c.notifications);
 
 router.get("/:clubId/members", c.members);
 router.get("/:clubId/requests", c.requests);

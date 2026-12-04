@@ -834,6 +834,13 @@
       "when": 1796335664042,
       "tag": "0118_run_club_posts",
       "breakpoints": true
+    },
+    {
+      "idx": 119,
+      "version": "7",
+      "when": 1796343018772,
+      "tag": "0119_run_club_notifications",
+      "breakpoints": true
     }
   ]
 }
