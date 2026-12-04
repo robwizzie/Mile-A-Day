@@ -1,0 +1,281 @@
+/**
+ * Run Clubs check (docs/specs/run-clubs.md, phase 1): the Plus gate, the join
+ * and owned limits, every join policy, the role table, bans and blocks, the
+ * member-scoped leaderboard, stats, reports, account deletion and the official
+ * club seed.
+ *
+ * Usage (same env as ci-smoke):
+ *   DATABASE_URL=... node scripts/clubs-check.mjs
+ */
+import { PostgresService } from "../dist/services/DbService.js";
+import * as clubs from "../dist/services/clubService.js";
+import { getLeaderboard } from "../dist/services/leaderboardService.js";
+
+const db = PostgresService.getInstance();
+const q = (sql, params) => db.query(sql, params);
+
+// P* are Plus members, F* are free.
+const IDS = ["p1", "p2", "f1", "f2", "f3", "f4", "f5", "f6", "f7"].map((n) => `clubs-check-${n}`);
+const [P1, P2, F1, F2, F3, F4, F5, F6, F7] = IDS;
+const OFFICIAL_SLUG = "clubs-check-official";
+
+let failures = 0;
+function check(label, actual, expected) {
+  const ok = JSON.stringify(actual) === JSON.stringify(expected);
+  if (!ok) failures++;
+  console.log(`${ok ? "ok  " : "FAIL"}  ${label} → ${JSON.stringify(actual)} (expected ${JSON.stringify(expected)})`);
+}
+/** The refusal code of a call, or "ok" when it went through. */
+async function code(fn) {
+  try {
+    await fn();
+    return "ok";
+  } catch (e) {
+    if (e instanceof clubs.ClubError) return e.code;
+    throw e;
+  }
+}
+
+async function cleanup() {
+  await q(
+    `DELETE FROM clubs WHERE slug = $2 OR created_by = ANY($1::text[])
+       OR club_id IN (SELECT club_id FROM club_members WHERE user_id = ANY($1::text[]))`,
+    [IDS, OFFICIAL_SLUG],
+  );
+  await q(`DELETE FROM user_blocks WHERE blocker_id = ANY($1::text[]) OR blocked_id = ANY($1::text[])`, [IDS]);
+  await q(`DELETE FROM friendships WHERE user_id = ANY($1::text[]) OR friend_id = ANY($1::text[])`, [IDS]);
+  await q(`DELETE FROM workouts WHERE user_id = ANY($1::text[])`, [IDS]);
+  await q(`DELETE FROM notification_settings WHERE user_id = ANY($1::text[])`, [IDS]);
+  await q(`DELETE FROM plus_purchases WHERE user_id = ANY($1::text[])`, [IDS]);
+  await q(`DELETE FROM users WHERE user_id = ANY($1::text[])`, [IDS]);
+}
+
+let wseq = 0;
+async function workout(userId, daysAgo, miles) {
+  await q(
+    `INSERT INTO workouts (workout_id, user_id, distance, local_date, date, timezone_offset, workout_type,
+                           device_end_date, calories, total_duration, source)
+     VALUES ($1, $2, $3, CURRENT_DATE - $4::int, CURRENT_DATE - $4::int, 0, 'running',
+             (CURRENT_DATE - $4::int) + interval '1 minute', 100, 1200, 'healthkit')`,
+    [`clubs-check-w${++wseq}`, userId, miles, daysAgo],
+  );
+}
+async function befriend(a, b) {
+  for (const [x, y] of [[a, b], [b, a]]) {
+    await q(`INSERT INTO friendships (user_id, friend_id, status) VALUES ($1, $2, 'accepted')`, [x, y]);
+  }
+}
+const base = (name, extra = {}) => ({ name, style: "anytime", activity: "both", join_policy: "open", ...extra });
+const role = async (clubId, userId) =>
+  (await q(`SELECT role, status FROM club_members WHERE club_id = $1 AND user_id = $2`, [clubId, userId]))[0] ?? null;
+const act = (actor, clubId, target, action) => code(() => clubs.updateClubMember(actor, clubId, target, action));
+
+async function main() {
+  await cleanup();
+  for (const id of IDS) {
+    await q(
+      `INSERT INTO users (user_id, apple_sub, email, username, first_name) VALUES ($1, $2, $3, $4, 'Club')`,
+      [id, `sub-${id}`, `${id}@example.com`, id.replaceAll("-", "_")],
+    );
+  }
+  for (const id of [P1, P2]) {
+    await q(
+      `INSERT INTO plus_purchases (original_transaction_id, user_id, product_id, transaction_id, kind, ownership, environment, purchased_at)
+       VALUES ($1, $2, 'mad_plus_lifetime', $1, 'lifetime', 'PURCHASED', 'Sandbox', now())`,
+      [`clubs-tx-${id}`, id],
+    );
+  }
+
+  console.log("\n— create");
+  check("a free member can't create a club", await code(() => clubs.createClub(F1, base("Free Club"))), "plus_required");
+  check("our own name is reserved", await code(() => clubs.createClub(P1, base("MAD Run Club"))), "name_not_allowed");
+  check("...however it is spaced", await code(() => clubs.createClub(P1, base("Mile-A-Day Fans"))), "name_not_allowed");
+  check("a name needs 3 characters", await code(() => clubs.createClub(P1, base("ab"))), "name_too_short");
+  check("an unknown tag is refused", await code(() => clubs.createClub(P1, base("Tagged", { tags: ["nope"] }))), "tags_invalid");
+  check("a style is required", await code(() => clubs.createClub(P1, { name: "No Style", activity: "run", join_policy: "open" })), "style_required");
+
+  const open = (await clubs.createClub(P1, base("Riverside Runners & Co.", { tags: ["social"] }))).club;
+  check("the creator is the owner", open.viewer, { status: "active", role: "owner", muted: false });
+  check("slug from the name", open.slug, "riverside-runners-and-co");
+  check("share link", open.share_url, "https://mileaday.run/c/riverside-runners-and-co");
+  check("community member cap", open.member_cap, clubs.CLUB_COMMUNITY_MEMBER_CAP);
+  const twin = (await clubs.createClub(P2, base("Riverside Runners & Co."))).club;
+  check("a second club of the same name gets its own slug", twin.slug, "riverside-runners-and-co-2");
+  check("found by slug, any case", (await clubs.getClub(F1, { slug: "Riverside-Runners-And-Co" })).club.club_id, open.club_id);
+
+  const request = (await clubs.createClub(P1, base("Ask First", { join_policy: "request" }))).club;
+  check("a third owned club is refused", await code(() => clubs.createClub(P1, base("One Too Many"))), "owned_limit");
+  const closed = (await clubs.createClub(P2, base("Invite Only", { join_policy: "invite_only", visibility: "unlisted" }))).club;
+
+  console.log("\n— join limits");
+  check("a free member joins an open club", (await clubs.joinClub(F1, open.club_id)).status, "active");
+  check("joining again changes nothing", (await clubs.joinClub(F1, open.club_id)).status, "active");
+  let refusal;
+  try {
+    await clubs.joinClub(F1, twin.club_id);
+  } catch (e) {
+    refusal = { code: e.code, ...e.extra };
+  }
+  check("a second club needs Plus", refusal, { code: "join_limit", limit: 1, joined: 1, plus_required: true });
+  check("a request counts against the limit too", await code(() => clubs.joinClub(F1, request.club_id)), "join_limit");
+
+  await clubs.seedOfficialClub({ slug: OFFICIAL_SLUG, name: "Check Official", description: "x", owners: ["CLUBS_CHECK_P1", "clubs_check_f7"] });
+  const official = (await clubs.getClub(F1, { slug: OFFICIAL_SLUG })).club;
+  check("the official club is seeded", [official.is_official, official.member_cap, official.join_policy, official.member_count], [true, null, "open", 2]);
+  check("...with both owners", (await clubs.getClub(F1, { slug: OFFICIAL_SLUG })).owners.map((o) => o.user_id), [P1, F7]);
+  check("seeding again does nothing", await clubs.seedOfficialClub({ slug: OFFICIAL_SLUG, name: "Changed", description: "y", owners: ["clubs_check_p2"] }), false);
+  check("a seed with no known owner is skipped", await clubs.seedOfficialClub({ slug: "clubs-check-none", name: "None", description: "", owners: ["nobody-here"] }), false);
+  check("the official club doesn't count toward the limit", (await clubs.joinClub(F1, official.club_id)).status, "active");
+  check("owning it doesn't count toward owned clubs", (await clubs.getLimits(P1)).owned, 2);
+  check("it can't be archived", await code(() => clubs.archiveClub(P1, official.club_id)), "official_club");
+  const limits = await clubs.getLimits(F1);
+  check("limits for a free member", [limits.is_plus, limits.joined, limits.join_limit, limits.can_create], [false, 1, 1, false]);
+
+  console.log("\n— request to join");
+  check("a request waits", (await clubs.joinClub(F2, request.club_id)).status, "pending");
+  check("a pending member isn't a member", await code(() => clubs.listClubMembers(F2, request.club_id, 25, 0)), "members_only");
+  check("the owner sees the request", (await clubs.listClubRequests(P1, request.club_id)).requests.map((r) => r.user_id), [F2]);
+  check("a stranger can't approve", await act(F3, request.club_id, F2, "approve"), "members_only");
+  check("the owner approves", await act(P1, request.club_id, F2, "approve"), "ok");
+  check("...and they are in", await role(request.club_id, F2), { role: "member", status: "active" });
+  await clubs.joinClub(F3, request.club_id);
+  check("a declined request is closed", [await act(P1, request.club_id, F3, "decline"), (await role(request.club_id, F3)).status], ["ok", "removed"]);
+  check("...and they may ask again", (await clubs.joinClub(F3, request.club_id)).status, "pending");
+  // F3 joins another club while the request waits, so approval would break the limit.
+  await clubs.leaveClub(F3, request.club_id);
+  await clubs.joinClub(F3, request.club_id);
+  await q(`INSERT INTO club_members (club_id, user_id, role, status, joined_at) VALUES ($1, $2, 'member', 'active', now())`, [twin.club_id, F3]);
+  check("approval re-checks the member's limit", await act(P1, request.club_id, F3, "approve"), "member_at_limit");
+  await clubs.leaveClub(F3, request.club_id);
+
+  console.log("\n— invites");
+  check("an invite-only club refuses a walk-in", await code(() => clubs.joinClub(F4, closed.club_id)), "invite_only");
+  check("only a friend can be invited", await code(() => clubs.inviteToClub(P2, closed.club_id, F4)), "not_a_friend");
+  await befriend(P2, F4);
+  check("the owner invites a friend", (await clubs.inviteToClub(P2, closed.club_id, F4)).status, "invited");
+  check("the invite shows in their clubs", (await clubs.listMyClubs(F4)).clubs.map((c) => [c.club_id, c.viewer.status]), [[closed.club_id, "invited"]]);
+  check("an unlisted club still opens from its link for them", (await clubs.getClub(F4, { clubId: closed.club_id })).club.viewer.status, "invited");
+  check("the invited friend joins", (await clubs.joinClub(F4, closed.club_id)).status, "active");
+  await befriend(F4, F5);
+  check("a member can't invite unless the club allows it", await code(() => clubs.inviteToClub(F4, closed.club_id, F5)), "not_allowed");
+  await clubs.updateClub(P2, closed.club_id, { members_can_invite: true });
+  check("...and can once it does", (await clubs.inviteToClub(F4, closed.club_id, F5)).status, "invited");
+  await clubs.leaveClub(F5, closed.club_id);
+  check("turning an invite down clears it", (await role(closed.club_id, F5)).status, "left");
+  await q(`INSERT INTO user_blocks (blocker_id, blocked_id) VALUES ($1, $2)`, [F5, F4]);
+  check("a blocked friend can't be invited", await code(() => clubs.inviteToClub(F4, closed.club_id, F5)), "not_a_friend");
+  await q(`DELETE FROM user_blocks WHERE blocker_id = $1`, [F5]);
+
+  console.log("\n— roles");
+  for (const id of [F5, F6]) await clubs.joinClub(id, open.club_id);
+  check("a member can't make an admin", await act(F1, open.club_id, F5, "make_admin"), "not_allowed");
+  check("the owner makes two admins", [await act(P1, open.club_id, F1, "make_admin"), await act(P1, open.club_id, F5, "make_admin")], ["ok", "ok"]);
+  check("an admin can't remove another admin", await act(F1, open.club_id, F5, "remove"), "not_allowed");
+  check("an admin can't remove the owner", await act(F1, open.club_id, P1, "remove"), "not_allowed");
+  check("an admin can't ban the owner", await act(F1, open.club_id, P1, "ban"), "not_allowed");
+  check("an admin can't edit the club", await code(() => clubs.updateClub(F1, open.club_id, { name: "Hijacked" })), "not_allowed");
+  check("an admin can't add an owner", await act(F1, open.club_id, F5, "make_owner"), "not_allowed");
+  check("an admin removes a member", [await act(F1, open.club_id, F6, "remove"), (await role(open.club_id, F6)).status], ["ok", "removed"]);
+  check("a removed member may rejoin", (await clubs.joinClub(F6, open.club_id)).status, "active");
+  check("an admin bans a member", [await act(F1, open.club_id, F6, "ban"), (await role(open.club_id, F6)).status], ["ok", "banned"]);
+  check("a banned member can't rejoin", await code(() => clubs.joinClub(F6, open.club_id)), "banned");
+  check("...and no longer sees the club when browsing", (await clubs.browseClubs(F6, { limit: 50, offset: 0 })).clubs.some((c) => c.club_id === open.club_id), false);
+  check("the owner removes an admin", await act(P1, open.club_id, F5, "remove"), "ok");
+  check("nobody acts on themself", await act(P1, open.club_id, P1, "remove"), "action_invalid");
+  check("an unknown action is refused", await act(P1, open.club_id, F1, "promote"), "action_invalid");
+
+  console.log("\n— owners");
+  check("the last owner can't leave", await code(() => clubs.leaveClub(P1, open.club_id)), "last_owner");
+  check("...or step down", await act(P1, open.club_id, P1, "step_down"), "last_owner");
+  check("a co-owner needs no Plus", [await act(P1, open.club_id, F1, "make_owner"), await role(open.club_id, F1)], ["ok", { role: "owner", status: "active" }]);
+  check("a co-owner can't remove the creator", await act(F1, open.club_id, P1, "remove_owner"), "not_allowed");
+  check("the creator can remove a co-owner", [await act(P1, open.club_id, F1, "remove_owner"), (await role(open.club_id, F1)).role], ["ok", "admin"]);
+  await act(P1, open.club_id, F1, "make_owner");
+  check("an owner steps down to admin", [await act(F1, open.club_id, F1, "step_down"), (await role(open.club_id, F1)).role], ["ok", "admin"]);
+  // P2 owns two clubs already, so can't be handed a third.
+  await clubs.joinClub(P2, open.club_id);
+  check("a co-owner at their owned limit is refused", await act(P1, open.club_id, P2, "make_owner"), "member_owned_limit");
+  await q(
+    `INSERT INTO club_members (club_id, user_id, role, status, joined_at)
+     SELECT $1, u, 'owner', 'active', now() FROM unnest($2::text[]) AS u
+     ON CONFLICT (club_id, user_id) DO UPDATE SET role = 'owner', status = 'active'`,
+    [open.club_id, [F2, F3, F4, F7]],
+  );
+  check("a sixth owner is refused", await act(P1, open.club_id, F1, "make_owner"), "owner_limit");
+  await q(`UPDATE club_members SET role = 'member' WHERE club_id = $1 AND user_id = ANY($2::text[])`, [open.club_id, [F2, F3, F4, F7]]);
+
+  console.log("\n— people and blocks");
+  const list = await clubs.listClubMembers(F1, open.club_id, 50, 0);
+  check("owner first, then admins", list.members.slice(0, 2).map((m) => [m.user_id, m.role]), [[P1, "owner"], [F1, "admin"]]);
+  check("no email in a member row", [...new Set(list.members.map((m) => m.email))], [""]);
+  check("a non-member can't list members", await code(() => clubs.listClubMembers(F6, open.club_id, 25, 0)), "members_only");
+  await q(`INSERT INTO user_blocks (blocker_id, blocked_id) VALUES ($1, $2)`, [F2, F1]);
+  check("a block hides them from each other's list", [
+    (await clubs.listClubMembers(F1, open.club_id, 50, 0)).members.some((m) => m.user_id === F2),
+    (await clubs.listClubMembers(F2, open.club_id, 50, 0)).members.some((m) => m.user_id === F1),
+  ], [false, false]);
+
+  console.log("\n— leaderboard and stats");
+  await workout(P1, 0, 3);
+  await workout(F1, 0, 1);
+  await workout(F2, 0, 5);
+  await workout(F3, 0, 0.5);
+  await workout(F4, 12, 9); // before joining: counts for nothing in the club
+  await q(`INSERT INTO notification_settings (user_id, workout_visibility) VALUES ($1, 'private')`, [F7]);
+  await workout(F7, 0, 20);
+  clubs.clearClubStatsCache();
+  const board = await clubs.getClubLeaderboard(P1, open.club_id, "miles_total", "week", 25, 0);
+  check("members rank together, friends or not", board.entries.map((e) => [e.user_id, e.value]), [[F2, 5], [P1, 3], [F1, 1], [F3, 0.5]]);
+  check("a private member is left out", board.entries.some((e) => e.user_id === F7), false);
+  check("a blocked member is left out for the blocker", (await clubs.getClubLeaderboard(F1, open.club_id, "miles_total", "week", 25, 0)).entries.some((e) => e.user_id === F2), false);
+  check("the friends leaderboard is still friends only", (await getLeaderboard({ metric: "miles_total", period: "week", userId: P1, limit: 25, offset: 0 })).entries.map((e) => e.user_id), [P1]);
+  check("a non-member gets no leaderboard", await code(() => clubs.getClubLeaderboard(F6, open.club_id, "miles_total", "week", 25, 0)), "members_only");
+  const stats = await clubs.getClubStats(P1, open.club_id);
+  // Counted: P1, P2, F1, F2, F3, F4 (F7 is private). Done today: P1, F1, F2.
+  check("roll call counts who got their mile", [stats.roll_call.done, stats.roll_call.of, stats.roll_call.viewer_done], [3, 6, true]);
+  check("...with their faces", stats.roll_call.faces.map((f) => f.user_id).sort(), [F1, F2, P1].sort());
+  check("club miles count from the day each member joined", stats.miles, { week: 9.5, month: 9.5, since_joining: 9.5 });
+  check("a blocked member's face is hidden", (await clubs.getClubStats(F1, open.club_id)).roll_call.faces.map((f) => f.user_id).sort(), [F1, P1].sort());
+
+  console.log("\n— caps, reports, archive");
+  await q(`UPDATE clubs SET member_cap = (SELECT COUNT(*) FROM club_members WHERE club_id = $1 AND status = 'active') WHERE club_id = $1`, [twin.club_id]);
+  check("a full club refuses a join", await code(() => clubs.joinClub(F5, twin.club_id)), "club_full");
+  check("a bad report reason is refused", await code(() => clubs.reportClub(F5, open.club_id, "boring", null)), "reason_invalid");
+  await clubs.reportClub(F5, open.club_id, "spam", "  too many posts  ");
+  await clubs.reportClub(F5, open.club_id, "harassment", null);
+  check("one report per person per club", await q(`SELECT reason, details FROM club_reports WHERE club_id = $1`, [open.club_id]), [{ reason: "spam", details: "too many posts" }]);
+  check("a community club hides its coordinates from non-members", await (async () => {
+    await clubs.updateClub(P2, closed.club_id, { home_label: "Riverside Park", home_lat: 40.1, home_lng: -75.2 });
+    const out = (await clubs.getClub(F6, { clubId: closed.club_id })).club;
+    const inn = (await clubs.getClub(F4, { clubId: closed.club_id })).club;
+    return [out.home_lat, out.home_label, inn.home_lat];
+  })(), [null, "Riverside Park", 40.1]);
+  check("an unlisted club isn't in browse", (await clubs.browseClubs(F5, { limit: 50, offset: 0 })).clubs.some((c) => c.club_id === closed.club_id), false);
+  check("browse puts the official club first", (await clubs.browseClubs(F5, { q: "check official", limit: 50, offset: 0 })).clubs.map((c) => c.slug), [OFFICIAL_SLUG]);
+  await clubs.archiveClub(P1, request.club_id);
+  check("an archived club is gone for outsiders", await code(() => clubs.getClub(F5, { clubId: request.club_id })), "club_not_found");
+  check("...and frees an owned slot", (await clubs.getLimits(P1)).owned, 1);
+
+  console.log("\n— account deletion");
+  // `open`: P1 is the only owner, F1 an admin. `closed`: P2 is the only owner, F4 a member.
+  await clubs.releaseClubsOwnedBy(P1);
+  check("the longest-standing admin takes over", (await role(open.club_id, F1)).role, "owner");
+  await clubs.releaseClubsOwnedBy(P2);
+  check("with no admin, the longest-standing member does", (await role(closed.club_id, F4)).role, "owner");
+  const solo = (await clubs.createClub(P1, base("Just Me"))).club;
+  await clubs.releaseClubsOwnedBy(P1);
+  check("an empty club is archived", (await q(`SELECT archived_at IS NOT NULL AS a FROM clubs WHERE club_id = $1`, [solo.club_id]))[0].a, true);
+  await q(`DELETE FROM users WHERE user_id = $1`, [P1]);
+  check("the user's memberships go with the account", (await q(`SELECT COUNT(*)::int AS n FROM club_members WHERE user_id = $1`, [P1]))[0].n, 0);
+  check("...and the club survives", (await q(`SELECT created_by FROM clubs WHERE club_id = $1`, [open.club_id]))[0].created_by, null);
+
+  await cleanup();
+  console.log(failures === 0 ? "clubs-check: all assertions passed" : `clubs-check: ${failures} FAILED`);
+  process.exit(failures === 0 ? 0 : 1);
+}
+
+main().catch(async (err) => {
+  console.error(err);
+  await cleanup().catch(() => {});
+  process.exit(1);
+});

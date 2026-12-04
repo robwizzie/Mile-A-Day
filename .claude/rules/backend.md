@@ -225,3 +225,10 @@ Details: docs/conventions/backend.md § Run Plans v2
 - Time trials: `testNeededFor` (phone `calibration_needed`, or no hard 5K+ effort, freshest > 8 weeks, or efforts > 3 VDOT apart) puts ONE test on week 1's first hard day (week 2 if the plan starts after them), never an extra hard day.
 - Flexible plans: `run_plans.schedule` (0116, `normalizeSchedule`; `{}` = fixed); `restBank`/`zone2Balance`/`weekBudget` derived at read, never stored; today's options only from `flexOptions` (each passes `validateChanges`), a pick = `flex_pick` proposal applied by `flexPick`; options for today…today+6 over the week from today (`flexDate`), every pick locks its date (`Day.flex_locked`: never moved, a fixed neighbour like a race; `auto` unlocks); patterns/day notes written only by `addPattern`/`addDayNote` (coach just suggests). Check: `run-plans-flex-check`.
 - `run_plan_proposal` push: next-run proposals only, `notificationDueAt` (run hour < 9 → 8 PM eve, else 9 AM), `run_plans_v2` devices, claimed on `notified_at`.
+
+## Run Clubs
+Details: docs/conventions/backend.md § Run Clubs
+- Clubs (`clubService.ts`, spec `docs/specs/run-clubs.md`): ownership is the `owner` ROLE in `club_members` (1…`CLUB_MAX_OWNERS`), never a column; nothing is hard-deleted (`archived_at`, member `status`); every refusal is a `ClubError` code. Check: `clubs-check`.
+- Limits live in one place each: `assertJoinRoom` (free `CLUB_FREE_JOIN_LIMIT`, Plus `CLUB_PLUS_JOIN_LIMIT`, re-checked on approve) and `ownedCount`; official and partner clubs are `exempt`. Only `createClub` needs Plus.
+- People in a club are read with `FRIEND_SAFE_USER_COLUMNS` + `notBlockedSql`; leaderboard, roll call and totals go through `rankedMemberIds` / `clubAggregate`, which drop `workout_visibility = 'private'` members. The friends leaderboard is untouched: `scopeUserIds` is opt-in.
+- `seedOfficialClub` is insert-only (never syncs an existing row); `deleteUser` calls `releaseClubsOwnedBy` BEFORE its transaction; `clubs.avatar_url` is written only by `POST /clubs/:id/avatar`.

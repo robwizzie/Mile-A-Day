@@ -5089,3 +5089,159 @@ export const coachReviewNotes = pgTable(
     check("coach_review_notes_status_check", sql`status IN ('open', 'resolved')`),
   ],
 );
+
+// ---------------------------------------------------------------------------
+// Run Clubs (docs/specs/run-clubs.md). A club is a container: members, roles
+// and settings. Ownership is the `owner` ROLE in club_members, never a column
+// here, so any club can have co-owners. Nothing is hard-deleted: a club is
+// archived, a membership moves to `left`/`removed`/`banned`.
+// ---------------------------------------------------------------------------
+export const clubs = pgTable(
+  "clubs",
+  {
+    clubId: varchar("club_id", { length: 32 })
+      .default(sql`replace((gen_random_uuid())::text, '-'::text, ''::text)`)
+      .primaryKey()
+      .notNull(),
+    // The link (`mileaday.run/c/<slug>`) and QR code. Permanent once issued:
+    // a renamed club keeps its slug so printed posters keep working.
+    slug: text().notNull(),
+    name: text().notNull(),
+    description: text().default("").notNull(),
+    avatarUrl: text("avatar_url"),
+    bannerUrl: text("banner_url"),
+    tags: text()
+      .array()
+      .default(sql`'{}'::text[]`)
+      .notNull(),
+    style: text().notNull(),
+    activity: text().notNull(),
+    joinPolicy: text("join_policy").notNull(),
+    visibility: text().default("public").notNull(),
+    membersCanInvite: boolean("members_can_invite").default(false).notNull(),
+    homeLabel: text("home_label"),
+    homeLat: doublePrecision("home_lat"),
+    homeLng: doublePrecision("home_lng"),
+    timezone: text(),
+    createdBy: text("created_by"),
+    isPartner: boolean("is_partner").default(false).notNull(),
+    isOfficial: boolean("is_official").default(false).notNull(),
+    // NULL = no cap (the official club).
+    memberCap: integer("member_cap"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+    archivedAt: timestamp("archived_at", { withTimezone: true, mode: "string" }),
+  },
+  (table) => [
+    uniqueIndex("uq_clubs_slug").on(table.slug),
+    index("idx_clubs_browse").on(table.visibility, table.archivedAt),
+    foreignKey({
+      columns: [table.createdBy],
+      foreignColumns: [users.userId],
+      name: "clubs_created_by_fkey",
+    }).onDelete("set null"),
+    check(
+      "clubs_style_check",
+      sql`style IN ('in_person', 'virtual', 'anytime')`,
+    ),
+    check("clubs_activity_check", sql`activity IN ('run', 'walk', 'both')`),
+    check(
+      "clubs_join_policy_check",
+      sql`join_policy IN ('open', 'request', 'invite_only')`,
+    ),
+    check("clubs_visibility_check", sql`visibility IN ('public', 'unlisted')`),
+  ],
+);
+
+export const clubMembers = pgTable(
+  "club_members",
+  {
+    clubId: varchar("club_id", { length: 32 }).notNull(),
+    userId: text("user_id").notNull(),
+    role: text().default("member").notNull(),
+    // active: in the club. pending: asked to join. invited: asked by the club.
+    // left / removed / banned keep the row so a ban holds and history survives.
+    status: text().notNull(),
+    muted: boolean().default(false).notNull(),
+    invitedBy: text("invited_by"),
+    // When they last became `active`. NULL until then.
+    joinedAt: timestamp("joined_at", { withTimezone: true, mode: "string" }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.clubId, table.userId],
+      name: "club_members_pkey",
+    }),
+    index("idx_club_members_user").on(table.userId, table.status),
+    index("idx_club_members_club_status").on(
+      table.clubId,
+      table.status,
+      table.joinedAt,
+    ),
+    foreignKey({
+      columns: [table.clubId],
+      foreignColumns: [clubs.clubId],
+      name: "club_members_club_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.userId],
+      name: "club_members_user_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.invitedBy],
+      foreignColumns: [users.userId],
+      name: "club_members_invited_by_fkey",
+    }).onDelete("set null"),
+    check("club_members_role_check", sql`role IN ('owner', 'admin', 'member')`),
+    check(
+      "club_members_status_check",
+      sql`status IN ('active', 'pending', 'invited', 'left', 'removed', 'banned')`,
+    ),
+  ],
+);
+
+// Abuse reports on a club (App Store Guideline 1.2). Same shape and reasons as
+// post_reports; one per (club, reporter).
+export const clubReports = pgTable(
+  "club_reports",
+  {
+    id: uuid().defaultRandom().primaryKey().notNull(),
+    clubId: varchar("club_id", { length: 32 }).notNull(),
+    reporterId: text("reporter_id").notNull(),
+    reason: text().notNull(),
+    details: text(),
+    status: text().default("open").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("club_reports_dedupe_idx").on(table.clubId, table.reporterId),
+    index("idx_club_reports_status").on(table.status, table.createdAt),
+    foreignKey({
+      columns: [table.clubId],
+      foreignColumns: [clubs.clubId],
+      name: "club_reports_club_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.reporterId],
+      foreignColumns: [users.userId],
+      name: "club_reports_reporter_id_fkey",
+    }).onDelete("cascade"),
+    check(
+      "club_reports_reason_check",
+      sql`reason IN ('spam', 'nudity', 'harassment', 'violence', 'other')`,
+    ),
+  ],
+);

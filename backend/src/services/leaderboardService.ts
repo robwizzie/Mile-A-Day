@@ -44,6 +44,11 @@ interface LeaderboardArgs {
   userId: string;
   limit: number;
   offset: number;
+  /**
+   * Rank exactly these users instead of the viewer's friends (a club's
+   * members). The caller decides who is in it; absent = friends plus self.
+   */
+  scopeUserIds?: string[];
 }
 
 const MAX_LIMIT = 50;
@@ -73,7 +78,7 @@ const ET_DATE_FORMATTER = new Intl.DateTimeFormat("en-CA", {
  * Sunday), 'month' = trailing 30 days, 'year' = trailing 365. Boundaries are
  * anchored to the current US Eastern calendar date.
  */
-function periodStartDate(period: LeaderboardPeriod): string | null {
+export function periodStartDate(period: LeaderboardPeriod): string | null {
   if (period === "all") return null;
   // Anchor on today's ET calendar date, then do pure calendar arithmetic:
   // a Date built from `YYYY-MM-DDT00:00:00Z` sits at UTC midnight, so the
@@ -93,7 +98,11 @@ function periodStartDate(period: LeaderboardPeriod): string | null {
  * The user IDs eligible for ranking — viewer's accepted friends plus the
  * viewer themselves so they always see their own rank in the list.
  */
-async function rankingUserIds(userId: string): Promise<string[]> {
+async function rankingUserIds(
+  userId: string,
+  scopeUserIds?: string[],
+): Promise<string[]> {
+  if (scopeUserIds) return scopeUserIds;
   const rows = await db.query(
     `SELECT friend_id FROM friendships
 		 WHERE user_id = $1 AND status = 'accepted'`,
@@ -128,7 +137,7 @@ async function getStreakLeaderboard(
   args: LeaderboardArgs,
 ): Promise<LeaderboardPage> {
   const { userId, limit, offset } = args;
-  const ids = await rankingUserIds(userId);
+  const ids = await rankingUserIds(userId, args.scopeUserIds);
 
   const countQuery = `
 		SELECT COUNT(*)::int AS total
@@ -279,7 +288,7 @@ async function getMilesLeaderboard(
 ): Promise<LeaderboardPage> {
   const { metric, period, userId, limit, offset } = args;
   const startDate = periodStartDate(period);
-  const ids = await rankingUserIds(userId);
+  const ids = await rankingUserIds(userId, args.scopeUserIds);
   // miles_ran counts running workouts only; miles_total counts runs + walks
   // (explicit IN list — guards against any future workout_type values being
   // folded in by accident). The sub-line best-pace stays unfiltered so it
@@ -500,7 +509,7 @@ async function getPaceLeaderboard(
 ): Promise<LeaderboardPage> {
   const { period, userId, limit, offset } = args;
   const startDate = periodStartDate(period);
-  const ids = await rankingUserIds(userId);
+  const ids = await rankingUserIds(userId, args.scopeUserIds);
 
   const params: any[] = [ids];
   const wheres: string[] = [

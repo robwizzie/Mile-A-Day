@@ -301,3 +301,24 @@ David's fixture now plans 14.8 / 16.3 / 18.3 / 14.1 mi with 4.5 mi long runs and
 `goalPace` used to divide the total by whole goal days, counting today as a full day. On day 3 at 3am that's 3 days for what was really ~2.1, so the rate looked about a third lower and `walkers_needed` asked for ~33 more people when ~3 would do. It now takes the reader's wall clock (`localNowMs`: the user's offset via `USER_OFFSET_MINUTES_P1_SQL` for the app endpoint, `Date.now()` / UTC for the public one) and uses fractional days gone and left for the rate and the people count. Whole days still gate the projection (`PROJECTION_MIN_DAYS`) and drive `status` / `miles_per_day_needed`. The app and site also compute the people count client-side from the same live rate, falling back to the server's.
 
 The seed sync (`seedCommunityGoals`) always updates `description` (copy, e.g. "walk" → "walk or run" on a goal already running) but still freezes `reward_tiers` once a goal starts. Prod's MCP role can't write `community_goals` (RLS), so copy fixes to a live goal ship through this seed at boot.
+
+## Run Clubs
+
+Phase 1 of `docs/specs/run-clubs.md`: clubs, membership, roles, the member-scoped leaderboard, stats, reports and the official club. Tables `clubs`, `club_members`, `club_reports` (migration 0117). Runs, attendance, the club feed and pushes are not built yet.
+
+**Ownership is a role.** There is no owner column on `clubs`, because any club can have co-owners (up to `CLUB_MAX_OWNERS`). `created_by` only records who started it, and is the one person who may remove another owner (`remove_owner`): without that, a co-owner added last week could take the club from its founder. A club must always have an owner, so the last one cannot leave or step down (`last_owner`), and `deleteUser` calls `releaseClubsOwnedBy` first, which promotes the longest-standing admin (else member) or archives an empty club. It has to run before the deletion transaction because `club_members` cascades from `users`: afterwards the rows that say who was next in line are gone.
+
+**Limits.** A free member may be in `CLUB_FREE_JOIN_LIMIT` clubs, a Plus member in `CLUB_PLUS_JOIN_LIMIT`, and anyone may own `CLUB_MAX_OWNED`. Official and partner clubs count toward none of these (`exempt`): otherwise someone already in a friend's club could not join the shop whose run they attended. Only creating a club needs Plus; a co-owner or admin does not. The join limit is checked when a request is MADE and again when it is APPROVED (`member_at_limit`), since the member may have joined elsewhere in between. A lapsed Plus member keeps every club; they just cannot join another until back under the free limit. Joins take a per-user advisory lock (`lockUser`) so two at once cannot both pass.
+
+**Who sees whom.** A club puts people in front of non-friends, which nothing else in the app does. Member rows use `FRIEND_SAFE_USER_COLUMNS` and every list of people filters blocks both ways (`notBlockedSql`). The member list, leaderboard and stats are members-only. A member whose `workout_visibility` is `private` is still listed as a member but is left out of the leaderboard, the roll call and the mile totals (`rankedMemberIds`, `clubAggregate`): in a two-person club a total would otherwise reveal their miles. A community club's coordinates are served to members only; a partner or official club's are public.
+
+**Stats.** `clubAggregate` is the same for every viewer, so it is cached per club for 60 seconds; the official club has no member cap and would otherwise scan every member on every read. Only the roll-call faces are per viewer (block filter). Miles count from each member's `joined_at`, so a total is what the members did as members. "Done today" is the streak rule (0.95 mi or the step goal) on each member's own local day.
+
+**Leaderboard.** `getLeaderboard` takes an optional `scopeUserIds`. Absent, it ranks friends plus self exactly as before; the club passes its ranked member ids. Do not make the scope implicit.
+
+**Invites are friends-only.** `inviteToClub` requires an accepted friendship and no block, for staff too, so a club cannot be used to reach strangers. Everyone else joins by link or QR.
+
+**The official club.** `seedOfficialClub` runs at boot and only ever inserts. Its owners run it from the app afterwards, and a boot must not put back an owner who stepped down or overwrite an edited description. It skips (and logs) when none of the owner usernames exist, which is every environment except production.
+
+**Names.** Club names allow more punctuation than person names (`NAME_CHAR`), go through `containsBlockedTerm`, and may not contain our own names (`RESERVED_NAME_PARTS`) unless the club is official. Tags come from the fixed `CLUB_TAGS` list so they never need moderating. A slug is permanent once issued, so printed QR posters keep working after a rename.
+
