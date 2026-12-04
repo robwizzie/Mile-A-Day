@@ -531,9 +531,10 @@ struct PlanRunGlancePage: View {
             let read = PlanRunLiveRead(coach: coach, status: status)
             GeometryReader { geo in
                 let width = max(0, geo.size.width - 40)
-                // 48 pt at 320, ~54 at 375, ~64 at 440; capped by short pages.
-                let number = max(34, min(width * 0.16, geo.size.height * 0.11))
-                VStack(alignment: .leading, spacing: 8) {
+                let fit = rowFit(read, width: width, height: geo.size.height)
+                let number = fit.number
+                let tight = fit.tight
+                VStack(alignment: .leading, spacing: 10) {
                     header(read)
                     if let soon = read.upNext {
                         PlanRunUpNextPanel(read: read, next: soon.segment, seconds: soon.seconds)
@@ -545,7 +546,7 @@ struct PlanRunGlancePage: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .transition(.opacity)
                         if !coachMode { voiceOffButton }
-                        if !coach.lineWasSpoken, let line = coach.line { unspoken(line) }
+                        if !coach.lineWasSpoken, let line = coach.line { unspoken(line, lines: tight ? 1 : 2) }
                         ForEach(read.rows) { row in
                             PlanRunTargetRowView(row: row, width: width, number: number)
                         }
@@ -553,7 +554,8 @@ struct PlanRunGlancePage: View {
                             Label(read.noHeartRateNote, systemImage: "heart.slash")
                                 .madFont(size: 12, weight: .bold, design: .rounded, maxScale: 1.3)
                                 .foregroundColor(.white.opacity(0.65))
-                                .lineLimit(2)
+                                .lineLimit(tight ? 1 : 2)
+                                .minimumScaleFactor(0.8)
                                 .frame(maxWidth: .infinity)
                         }
                         nextStrip(read)
@@ -561,9 +563,31 @@ struct PlanRunGlancePage: View {
                 }
                 .animation(.easeInOut(duration: 0.25), value: read.upNext != nil)
                 .padding(.horizontal, 20)
-                .padding(.bottom, 2)
+                .padding(.bottom, 6)
+                .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
+                .clipped()
             }
         }
+    }
+
+    /// The page is a fixed height (no scrolling mid-run), so the measure rows
+    /// are sized from what's left once everything else on it and a readable
+    /// hero are paid for. Without this a short page (small phone, treadmill
+    /// row, two measures, a note) squeezed the hero to nothing and ran into
+    /// the page dots. Out of the body: plain arithmetic the builder is slow on.
+    private func rowFit(_ read: PlanRunLiveRead, width: CGFloat, height: CGFloat) -> (number: CGFloat, tight: Bool) {
+        let rowCount = CGFloat(read.rows.count)
+        guard rowCount > 0 else { return (34, false) }
+        var chrome: CGFloat = 46 + 58 + 10 * rowCount   // header, next strip, gaps
+        if !coachMode { chrome += 54 }
+        if !coach.lineWasSpoken, coach.line != nil { chrome += 34 }
+        if read.heartRateMissing { chrome += 28 }
+        let heroFloor: CGFloat = 104
+        let perRow = (height - chrome - heroFloor) / rowCount
+        // 48 pt at 320, ~54 at 375, ~64 at 440. A row is its number (line
+        // height ~1.2×) plus ~40 pt of title and padding.
+        let number = max(28, min(width * 0.16, (perRow - 40) / 1.2))
+        return (number, perRow < 96)
     }
 
     // MARK: Header
@@ -637,13 +661,17 @@ struct PlanRunGlancePage: View {
         let big = read.bigNumber(chosen)
         return GeometryReader { box in
             VStack(spacing: 2) {
+                // Never wider than ~80% of the page: "12:34" at full size
+                // used to shrink only when it hit both margins, so the big
+                // number ran edge to edge.
                 Text(big.value)
-                    .font(.system(size: max(40, min(box.size.width * 0.4, (box.size.height - 26) * 0.8)),
+                    .font(.system(size: max(34, min(box.size.width * 0.34, (box.size.height - 30) * 0.8)),
                                   weight: .black, design: .rounded))
                     .monospacedDigit()
                     .foregroundColor(.white)
                     .lineLimit(1)
                     .minimumScaleFactor(0.4)
+                    .frame(maxWidth: box.size.width * 0.8)
                 Text(big.caption)
                     .madFont(size: 17, weight: .heavy, design: .rounded, maxScale: 1.3)
                     .foregroundColor(.white.opacity(0.75))
@@ -671,7 +699,7 @@ struct PlanRunGlancePage: View {
     // MARK: Lines
 
     /// Voice muted or coach mode off: the plan's line, since nothing said it.
-    private func unspoken(_ line: String) -> some View {
+    private func unspoken(_ line: String, lines: Int = 2) -> some View {
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: "text.bubble.fill")
                 .madFont(size: 14, weight: .bold, maxScale: 1.3)
@@ -680,7 +708,7 @@ struct PlanRunGlancePage: View {
             Text(line)
                 .madFont(size: 15, weight: .bold, design: .rounded, maxScale: 1.3)
                 .foregroundColor(.white.opacity(0.92))
-                .lineLimit(2)
+                .lineLimit(lines)
                 .minimumScaleFactor(0.85)
                 .id(line)
         }
