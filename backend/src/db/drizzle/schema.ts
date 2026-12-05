@@ -3511,6 +3511,54 @@ export const maintenanceRuns = pgTable("maintenance_runs", {
 // and re-validated at READ (a revoked medal drops its item, row untouched).
 // The list is REPLACED wholesale by PUT /users/:id/flamey-outfits, keeping an
 // entry's id + created_at when the client sends its id back.
+/**
+ * One row per real change to a user's Flamey outfit (`kind = 'look'`) or name
+ * (`'name'`), written by `saveFlameyLook` / `saveFlameyName`. Read only as a
+ * count per year (Year in Miles). Cascades with the account.
+ */
+export const flameyChangeLog = pgTable(
+  "flamey_change_log",
+  {
+    id: bigserial({ mode: "bigint" }).primaryKey().notNull(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.userId, { onDelete: "cascade" }),
+    kind: text().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_flamey_change_log_user_created").using(
+      "btree",
+      table.userId.asc().nullsLast(),
+      table.createdAt.desc().nullsFirst(),
+    ),
+  ],
+).enableRLS();
+
+// One row per (user, year) the "Your Year in Miles is here" push was sent
+// for: the cron runs hourly through the first week of January to catch every
+// timezone, and this is what makes it ring exactly once.
+export const yearInMilesPushLog = pgTable(
+  "year_in_miles_push_log",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.userId, { onDelete: "cascade" }),
+    year: integer().notNull(),
+    sentAt: timestamp("sent_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.userId, table.year],
+      name: "year_in_miles_push_log_pkey",
+    }),
+  ],
+).enableRLS();
+
 export const flameyOutfits = pgTable(
   "flamey_outfits",
   {
@@ -4632,6 +4680,8 @@ export const runPlans = pgTable(
       .defaultNow()
       .notNull(),
     archivedAt: timestamp("archived_at", { withTimezone: true, mode: "string" }),
+    // Flexible plans (Dec 2 2026): { mode, busy_days, patterns, day_notes }; '{}' = fixed, no busy days.
+    schedule: jsonb().default({}).notNull(),
   },
   (table) => [
     uniqueIndex("run_plans_one_active_per_user")
@@ -4837,8 +4887,9 @@ export const runPlanGrades = pgTable(
     workoutId: varchar("workout_id", { length: 255 }),
     score: smallint().notNull(),
     completion: smallint().notNull(),
-    onTarget: smallint("on_target").notNull(),
-    consistency: smallint().notNull(),
+    // Nullable (Nov 29 2026): no evidence for a part = null, never a free 100.
+    onTarget: smallint("on_target"),
+    consistency: smallint(),
     source: text().notNull(),
     summary: text(),
     summarySource: text("summary_source").default("template").notNull(),
@@ -4915,6 +4966,42 @@ export const runEffortRatings = pgTable(
     check("run_effort_ratings_raw_guess_check", sql`raw_guess BETWEEN 1 AND 10`),
     check("run_effort_ratings_guess_check", sql`guess BETWEEN 1 AND 10`),
     check("run_effort_ratings_user_rating_check", sql`user_rating IS NULL OR user_rating BETWEEN 1 AND 10`),
+  ],
+).enableRLS();
+
+/**
+ * A plan run's 15 s series (HR, speed, incline, cadence, targets, coach cues) and what the phone
+ * derived from it (contract v3 §2), one row per plan day. Kept server-side so the coach can be
+ * re-analysed; the derived block also rides the grade's inputs. Health-derived; cascades with the
+ * plan and the user.
+ */
+export const runPlanRunSeries = pgTable(
+  "run_plan_run_series",
+  {
+    planId: uuid("plan_id").notNull(),
+    userId: text("user_id").notNull(),
+    localDate: date("local_date", { mode: "string" }).notNull(),
+    workoutId: varchar("workout_id", { length: 255 }),
+    prescriptionVersion: integer("prescription_version"),
+    series: jsonb(),
+    derived: jsonb(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.planId, table.localDate], name: "run_plan_run_series_pkey" }),
+    index("idx_run_plan_run_series_user_date").on(table.userId, table.localDate),
+    foreignKey({
+      columns: [table.planId],
+      foreignColumns: [runPlans.planId],
+      name: "run_plan_run_series_plan_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.userId],
+      name: "run_plan_run_series_user_id_fkey",
+    }).onDelete("cascade"),
   ],
 ).enableRLS();
 

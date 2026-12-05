@@ -806,6 +806,34 @@
       "when": 1795668849006,
       "tag": "0114_run_effort_ratings",
       "breakpoints": true
+    },
+    {
+      "idx": 115,
+      "version": "7",
+      "when": 1795964140264,
+      "tag": "0115_run_plan_run_series",
+      "breakpoints": true
+    },
+    {
+      "idx": 116,
+      "version": "7",
+      "when": 1796246314730,
+      "tag": "0116_run_plan_schedule",
+      "breakpoints": true
+    },
+    {
+      "idx": 117,
+      "version": "7",
+      "when": 1796494004288,
+      "tag": "0117_dashing_talos",
+      "breakpoints": true
+    },
+    {
+      "idx": 118,
+      "version": "7",
+      "when": 1796496051192,
+      "tag": "0118_last_lionheart",
+      "breakpoints": true
     }
   ]
 }

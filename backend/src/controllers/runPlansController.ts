@@ -113,11 +113,34 @@ export const submitProposal = wrap(async (req) => {
       changes: b.changes.map((c: any) => ({ local_date: c?.local_date, spec: c?.after })),
       deviation_reason: b.deviation_reason ?? null,
       ai_call_id: typeof b.ai_call_id === "string" && /^[0-9a-f-]{36}$/i.test(b.ai_call_id) ? b.ai_call_id : null,
+      // Additive (Nov 29 2026): cited rules + evidence, and plan-level levers
+      // (clients can never patch VDOT or goals through this door).
+      rule_ids: b.rule_ids ?? undefined,
+      evidence: b.evidence ?? undefined,
+      plan_patch: b.plan_patch && typeof b.plan_patch === "object" && (b.plan_patch.levers != null || b.plan_patch.zone_refresh === true)
+        ? { levers: b.plan_patch.levers ?? null, zone_refresh: b.plan_patch.zone_refresh === true }
+        : null,
     },
     todayOf(req),
   );
   return { proposal: p };
 }, 201);
+
+// Draft tools for the AI plan build (contract v3 §3): no active plan needed.
+export const draftBuildDay = wrap(async (req) => {
+  const b = req.body ?? {};
+  if (!isIsoDate(b.local_date) || !b.spec || !b.request) throw new BadRequest("invalid_day_spec");
+  return svc.draftBuildDay(req.userId!, b.request, b.local_date, b.spec, todayOf(req));
+});
+export const draftValidate = wrap(async (req) => {
+  const b = req.body ?? {};
+  if (!b.request || !Array.isArray(b.changes)) throw new BadRequest("invalid_day_spec");
+  return svc.draftValidate(req.userId!, b.request, b.changes, todayOf(req));
+});
+export const weeklyReport = wrap(async (req) => {
+  const week = req.query.week;
+  return svc.weeklyReport(req.userId!, isIsoDate(week) ? String(week) : null, todayOf(req));
+});
 
 export const apply = wrap(async (req) => svc.applyProposal(req.userId!, String(req.params.id), todayOf(req)));
 export const applyAfterRun = wrap(async (req) => svc.applyAfterRun(req.userId!, String(req.params.id), todayOf(req)));
@@ -125,6 +148,22 @@ export const decline = wrap(async (req) => svc.declineProposal(req.userId!, Stri
 export const undo = wrap(async (req) => svc.undoProposal(req.userId!, String(req.params.id), todayOf(req)));
 
 export const open = wrap(async (req) => svc.openPlan(req.userId!, todayOf(req)));
+
+// ─── Flexible plans (contract /p/mad-run-plans-flex-contract) ────────────
+export const flexOptions = wrap(async (req) => svc.getFlexOptions(req.userId!, todayOf(req), req.query.date));
+export const flexPick = wrap(async (req) => svc.flexPick(req.userId!, todayOf(req), req.body?.date, req.body?.option_id));
+/** The coach's pick, left pending. Source must match the runner's AI mode (the phone sends "apple"). */
+export const flexPropose = wrap(async (req) => {
+  const source = req.body?.source;
+  if (source !== "apple" && source !== "anthropic") throw new RunPlanError("invalid_source", 400);
+  const ai = await getAiStatus(req.userId!, true);
+  if (ai.effective !== source) throw new RunPlanError("ai_mode_mismatch", 403, { effective: ai.effective });
+  return svc.flexPropose(req.userId!, todayOf(req), req.body?.date, req.body?.option_id, source, typeof req.body?.reason === "string" ? req.body.reason.slice(0, 600) : null);
+}, 201);
+export const addPattern = wrap(async (req) => svc.addPattern(req.userId!, todayOf(req), req.body ?? {}), 201);
+export const deletePattern = wrap(async (req) => svc.deletePattern(req.userId!, todayOf(req), String(req.params.id)));
+export const addDayNote = wrap(async (req) => svc.addDayNote(req.userId!, todayOf(req), req.body ?? {}), 201);
+export const deleteDayNote = wrap(async (req) => svc.deleteDayNote(req.userId!, todayOf(req), String(req.params.local_date)));
 
 export const checkin = wrap(async (req) => svc.recordCheckin(req.userId!, req.body ?? {}, todayOf(req)), 201);
 export const listCheckins = wrap(async (req) => {

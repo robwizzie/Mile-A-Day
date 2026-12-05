@@ -23,7 +23,7 @@ import UIKit
 // and Streak whenever there is one — never gate a share on a route.
 
 enum ShareTemplateFamily: String, CaseIterable, Identifiable {
-    case picture, route, streak, flamey, stats, week, month, medal, record
+    case picture, route, streak, flamey, stats, week, month, medal, record, year
 
     var id: String { rawValue }
 
@@ -38,6 +38,7 @@ enum ShareTemplateFamily: String, CaseIterable, Identifiable {
         case .month: return "Month"
         case .medal: return "Medal"
         case .record: return "Record"
+        case .year: return "Year"
         }
     }
 
@@ -52,6 +53,7 @@ enum ShareTemplateFamily: String, CaseIterable, Identifiable {
         case .month: return "calendar.badge.checkmark"
         case .medal: return "medal.fill"
         case .record: return "trophy.fill"
+        case .year: return "sparkles"
         }
     }
 
@@ -70,6 +72,7 @@ enum ShareTemplateFamily: String, CaseIterable, Identifiable {
         case .month: return ShareTelemetry.familyMonth
         case .medal: return ShareTelemetry.familyMedal
         case .record: return ShareTelemetry.familyRecord
+        case .year: return ShareTelemetry.familyYear
         }
     }
 }
@@ -91,6 +94,9 @@ enum ShareTemplate: String, CaseIterable, Identifiable {
     case monthStory, monthRing, monthFlamey
     // Achievements
     case medalStory, recordStory
+    // Year in Miles: one card per slide of the story
+    case yearSummary, yearMiles, yearSplit, yearStreak, yearCalendar, yearFastest, yearPersona
+    case yearMedals, yearCrew, yearNudges, yearBuddy, yearMap, yearFlamey, yearPhotos
 
     var id: String { rawValue }
 
@@ -105,7 +111,16 @@ enum ShareTemplate: String, CaseIterable, Identifiable {
         case .monthStory, .monthRing, .monthFlamey: return .month
         case .medalStory: return .medal
         case .recordStory: return .record
+        case .yearSummary, .yearMiles, .yearSplit, .yearStreak, .yearCalendar, .yearFastest, .yearPersona,
+             .yearMedals, .yearCrew, .yearNudges, .yearBuddy, .yearMap, .yearFlamey, .yearPhotos:
+            return .year
         }
+    }
+
+    /// The Year in Miles slide this card bakes; nil for every other family.
+    var yearSlide: YearSlide? {
+        guard family == .year else { return nil }
+        return YearSlide.allCases.first { $0.shareTemplate == self }
     }
 
     /// The name under the carousel. Plain words — what the card IS.
@@ -130,6 +145,20 @@ enum ShareTemplate: String, CaseIterable, Identifiable {
         case .monthFlamey: return "Flamey · Your month"
         case .medalStory: return "Medal"
         case .recordStory: return "Personal record"
+        case .yearSummary: return "Your year"
+        case .yearMiles: return "Total distance"
+        case .yearSplit: return "Run vs walk"
+        case .yearStreak: return "Longest streak"
+        case .yearCalendar: return "Every day"
+        case .yearFastest: return "Fastest mile"
+        case .yearPersona: return "Your type"
+        case .yearMedals: return "Medals"
+        case .yearCrew: return "Your crew"
+        case .yearNudges: return "Nudges"
+        case .yearBuddy: return "Buddy sessions"
+        case .yearMap: return "Your turf"
+        case .yearFlamey: return "Flamey"
+        case .yearPhotos: return "Photos"
         }
     }
 
@@ -147,7 +176,9 @@ enum ShareTemplate: String, CaseIterable, Identifiable {
         switch self {
         case .streakMilestone, .flameyStreak, .weekStory, .weekFlamey, .streakBold, .photoPolaroid,
              .monthStory, .monthRing, .monthFlamey,
-             .medalStory, .recordStory:
+             .medalStory, .recordStory,
+             .yearSummary, .yearMiles, .yearSplit, .yearStreak, .yearCalendar, .yearFastest, .yearPersona,
+             .yearMedals, .yearCrew, .yearNudges, .yearBuddy, .yearMap, .yearFlamey, .yearPhotos:
             return false
         default:
             return true
@@ -172,6 +203,12 @@ enum ShareTemplate: String, CaseIterable, Identifiable {
         let flamey = DashboardStylePreference.current == .fun
         // An achievement is its own studio: a medal or a PR has no walk under
         // it, so none of the walk families could draw anything true.
+        // A year is its own studio too: one card per slide the story played,
+        // the summary first (it is the one made to be posted).
+        if let year = content.year {
+            let cards = YearSlide.slides(for: year).compactMap(\.shareTemplate)
+            return [.yearSummary] + cards.filter { $0 != .yearSummary }
+        }
         if content.medal != nil { return [.medalStory] }
         if content.record != nil { return [.recordStory] }
         if content.month != nil {
@@ -349,6 +386,11 @@ struct ShareCardView: View {
                 MedalShareCard(content: content, format: format)
             case .recordStory:
                 RecordShareCard(content: content, format: format)
+            case .yearSummary, .yearMiles, .yearSplit, .yearStreak, .yearCalendar, .yearFastest, .yearPersona,
+                 .yearMedals, .yearCrew, .yearNudges, .yearBuddy, .yearMap, .yearFlamey, .yearPhotos:
+                if let year = content.year, let slide = template.yearSlide {
+                    YearCard(slide: slide, content: year)
+                }
             }
         }
         // A baked image must not change with the phone's text size — the

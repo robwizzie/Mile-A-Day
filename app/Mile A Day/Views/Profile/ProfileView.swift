@@ -540,6 +540,8 @@ struct ProfileView: View {
                 ProfileStat.bestDay(userManager.currentUser.mostMilesInOneDay, action: { activeSheet = .mostMiles }),
                 ProfileStat.sevenDayAverage(ownDayTotals)
             ])
+            // Every finished year's review, for good (nothing until there is one).
+            YearInMilesArchiveCard()
             HallOfStreaksSection(
                 userId: userManager.currentUser.backendUserId,
                 isSelf: true

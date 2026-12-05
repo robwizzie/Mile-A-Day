@@ -1,0 +1,478 @@
+import Foundation
+
+/// `GET /users/:userId/year-in-review?year=YYYY` — Year in Miles: one calendar
+/// year of the user's own days.
+///
+/// Every block is optional: the server sends `null` for a block it does not
+/// have enough evidence for, and the story simply has no slide for it. Decoded
+/// DEFENSIVELY like `WeeklyRecap` (one mis-typed field in a shipped build must
+/// not blank the whole year): numbers accept a number or a numeric string, and
+/// an unreadable block reads as absent. No timestamps in the contract — dates
+/// are `YYYY-MM-DD` strings.
+struct YearInReview: Decodable, Equatable {
+    var year: Int
+    var isComplete: Bool
+    var available: Bool
+    var firstName: String?
+    var memberSince: String?
+    var miles: Miles?
+    var streak: Streak?
+    var calendar: DayCalendar?
+    var fastestMile: FastestMile?
+    var clock: Clock?
+    var medals: Medals?
+    var crew: Crew?
+    var nudges: Nudges?
+    var flamey: Flamey?
+    var photos: Photos?
+    var buddy: Buddy?
+    var map: HeatMap?
+    var ghostWins: Int
+    var competitionWins: Int
+
+    enum CodingKeys: String, CodingKey {
+        case year, is_complete, available, first_name, member_since, miles, streak, calendar,
+             fastest_mile, clock, medals, crew, nudges, flamey, photos, buddy, map, wins
+    }
+    private enum WinKeys: String, CodingKey { case ghost_wins, competition_wins }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        year = c.lossyInt(.year) ?? 0
+        isComplete = c.lossyBool(.is_complete) ?? false
+        available = c.lossyBool(.available) ?? false
+        firstName = try? c.decodeIfPresent(String.self, forKey: .first_name)
+        memberSince = try? c.decodeIfPresent(String.self, forKey: .member_since)
+        miles = try? c.decodeIfPresent(Miles.self, forKey: .miles)
+        streak = try? c.decodeIfPresent(Streak.self, forKey: .streak)
+        calendar = try? c.decodeIfPresent(DayCalendar.self, forKey: .calendar)
+        fastestMile = try? c.decodeIfPresent(FastestMile.self, forKey: .fastest_mile)
+        clock = try? c.decodeIfPresent(Clock.self, forKey: .clock)
+        medals = try? c.decodeIfPresent(Medals.self, forKey: .medals)
+        crew = try? c.decodeIfPresent(Crew.self, forKey: .crew)
+        nudges = try? c.decodeIfPresent(Nudges.self, forKey: .nudges)
+        flamey = try? c.decodeIfPresent(Flamey.self, forKey: .flamey)
+        photos = try? c.decodeIfPresent(Photos.self, forKey: .photos)
+        buddy = try? c.decodeIfPresent(Buddy.self, forKey: .buddy)
+        map = try? c.decodeIfPresent(HeatMap.self, forKey: .map)
+        let w = try? c.nestedContainer(keyedBy: WinKeys.self, forKey: .wins)
+        ghostWins = w?.lossyInt(.ghost_wins) ?? 0
+        competitionWins = w?.lossyInt(.competition_wins) ?? 0
+    }
+
+    // MARK: Blocks
+
+    struct DayMiles: Decodable, Equatable {
+        var date: String
+        var miles: Double
+        enum CodingKeys: String, CodingKey { case date, miles }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            date = (try? c.decode(String.self, forKey: .date)) ?? ""
+            miles = c.lossyDouble(.miles) ?? 0
+        }
+    }
+
+    struct MonthMiles: Decodable, Equatable {
+        var month: Int
+        var miles: Double
+        enum CodingKeys: String, CodingKey { case month, miles }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            month = c.lossyInt(.month) ?? 1
+            miles = c.lossyDouble(.miles) ?? 0
+        }
+    }
+
+    struct Miles: Decodable, Equatable {
+        var total: Double
+        var ran: Double
+        var walked: Double
+        var workouts: Int
+        var runs: Int
+        var walks: Int
+        var totalDurationSeconds: Double
+        var longestWorkoutMiles: Double
+        var biggestDay: DayMiles?
+        var bestMonth: MonthMiles?
+        var byMonth: [Double]
+
+        enum CodingKeys: String, CodingKey {
+            case total, ran, walked, workouts, runs, walks, total_duration_seconds,
+                 longest_workout_miles, biggest_day, best_month, by_month
+        }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            total = c.lossyDouble(.total) ?? 0
+            ran = c.lossyDouble(.ran) ?? 0
+            walked = c.lossyDouble(.walked) ?? 0
+            workouts = c.lossyInt(.workouts) ?? 0
+            runs = c.lossyInt(.runs) ?? 0
+            walks = c.lossyInt(.walks) ?? 0
+            totalDurationSeconds = c.lossyDouble(.total_duration_seconds) ?? 0
+            longestWorkoutMiles = c.lossyDouble(.longest_workout_miles) ?? 0
+            biggestDay = try? c.decodeIfPresent(DayMiles.self, forKey: .biggest_day)
+            bestMonth = try? c.decodeIfPresent(MonthMiles.self, forKey: .best_month)
+            byMonth = (try? c.decodeIfPresent([Double].self, forKey: .by_month)) ?? []
+        }
+    }
+
+    struct Streak: Decodable, Equatable {
+        var days: Int
+        var startDate: String
+        var endDate: String
+        var beganBeforeYear: Bool
+        var fullLength: Int
+        var isCurrent: Bool
+        enum CodingKeys: String, CodingKey {
+            case days, start_date, end_date, began_before_year, full_length, is_current
+        }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            days = c.lossyInt(.days) ?? 0
+            startDate = (try? c.decode(String.self, forKey: .start_date)) ?? ""
+            endDate = (try? c.decode(String.self, forKey: .end_date)) ?? ""
+            beganBeforeYear = c.lossyBool(.began_before_year) ?? false
+            fullLength = c.lossyInt(.full_length) ?? 0
+            isCurrent = c.lossyBool(.is_current) ?? false
+        }
+    }
+
+    struct DayCalendar: Decodable, Equatable {
+        /// One character per day of the year: `1` done, `2` covered by a
+        /// token, `0` missed, `.` not yet.
+        var days: String
+        var daysInYear: Int
+        var daysElapsed: Int
+        var activeDays: Int
+        var coveredDays: Int
+        var streaksSaved: Int
+        var tokensUsed: Int
+        var assistsGiven: Int
+        enum CodingKeys: String, CodingKey {
+            case days, days_in_year, days_elapsed, active_days, covered_days, streaks_saved,
+                 tokens_used, assists_given
+        }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            days = (try? c.decode(String.self, forKey: .days)) ?? ""
+            daysInYear = c.lossyInt(.days_in_year) ?? 365
+            daysElapsed = c.lossyInt(.days_elapsed) ?? daysInYear
+            activeDays = c.lossyInt(.active_days) ?? 0
+            coveredDays = c.lossyInt(.covered_days) ?? 0
+            streaksSaved = c.lossyInt(.streaks_saved) ?? 0
+            tokensUsed = c.lossyInt(.tokens_used) ?? 0
+            assistsGiven = c.lossyInt(.assists_given) ?? 0
+        }
+    }
+
+    struct MonthPace: Decodable, Equatable {
+        var month: Int
+        var paceSeconds: Double
+        enum CodingKeys: String, CodingKey { case month, pace_seconds }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            month = c.lossyInt(.month) ?? 1
+            paceSeconds = c.lossyDouble(.pace_seconds) ?? 0
+        }
+    }
+
+    struct FastestMile: Decodable, Equatable {
+        var paceSeconds: Double
+        var date: String
+        var workoutType: String
+        var byMonth: [Double?]
+        var firstMonth: MonthPace?
+        enum CodingKeys: String, CodingKey { case pace_seconds, date, workout_type, by_month, first_month }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            paceSeconds = c.lossyDouble(.pace_seconds) ?? 0
+            date = (try? c.decode(String.self, forKey: .date)) ?? ""
+            workoutType = (try? c.decode(String.self, forKey: .workout_type)) ?? ""
+            byMonth = (try? c.decodeIfPresent([Double?].self, forKey: .by_month)) ?? []
+            firstMonth = try? c.decodeIfPresent(MonthPace.self, forKey: .first_month)
+        }
+    }
+
+    struct Clock: Decodable, Equatable {
+        /// A plain string, read through `YearPersona(server:)`: a type a newer
+        /// server adds must not fail the decode.
+        var persona: String
+        var hours: [Int]
+        var peakHour: Int
+        var weekendShare: Double
+        var workouts: Int
+        enum CodingKeys: String, CodingKey { case persona, hours, peak_hour, weekend_share, workouts }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            persona = (try? c.decode(String.self, forKey: .persona)) ?? ""
+            hours = (try? c.decodeIfPresent([Int].self, forKey: .hours)) ?? []
+            peakHour = c.lossyInt(.peak_hour) ?? 0
+            weekendShare = c.lossyDouble(.weekend_share) ?? 0
+            workouts = c.lossyInt(.workouts) ?? 0
+        }
+    }
+
+    struct Medal: Decodable, Equatable, Identifiable {
+        var badgeId: String
+        var name: String
+        var description: String
+        var rarity: String
+        var earnedOn: String
+        var ownerShare: Double
+        var id: String { badgeId }
+        enum CodingKeys: String, CodingKey { case badge_id, name, description, rarity, earned_on, owner_share }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            badgeId = (try? c.decode(String.self, forKey: .badge_id)) ?? ""
+            name = (try? c.decode(String.self, forKey: .name)) ?? ""
+            description = (try? c.decode(String.self, forKey: .description)) ?? ""
+            rarity = (try? c.decode(String.self, forKey: .rarity)) ?? "common"
+            earnedOn = (try? c.decode(String.self, forKey: .earned_on)) ?? ""
+            ownerShare = c.lossyDouble(.owner_share) ?? 1
+        }
+    }
+
+    struct Medals: Decodable, Equatable {
+        var earned: Int
+        var rarest: [Medal]
+        enum CodingKeys: String, CodingKey { case earned, rarest }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            earned = c.lossyInt(.earned) ?? 0
+            rarest = ((try? c.decodeIfPresent([Medal].self, forKey: .rarest)) ?? []).filter { !$0.badgeId.isEmpty }
+        }
+    }
+
+    /// Someone the year names: a friend hyped most, a walking buddy.
+    struct Person: Decodable, Equatable, Identifiable {
+        var userId: String
+        var username: String?
+        var firstName: String?
+        var profileImageUrl: String?
+        var count: Int
+        var miles: Double
+        var id: String { userId }
+        /// What to call them: first name, else @username.
+        var displayName: String {
+            if let firstName, !firstName.isEmpty { return firstName }
+            if let username, !username.isEmpty { return "@\(username)" }
+            return String(localized: "A friend")
+        }
+        enum CodingKeys: String, CodingKey { case user_id, username, first_name, profile_image_url, count, miles }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            userId = (try? c.decode(String.self, forKey: .user_id)) ?? ""
+            username = try? c.decodeIfPresent(String.self, forKey: .username)
+            firstName = try? c.decodeIfPresent(String.self, forKey: .first_name)
+            profileImageUrl = try? c.decodeIfPresent(String.self, forKey: .profile_image_url)
+            count = c.lossyInt(.count) ?? 0
+            miles = c.lossyDouble(.miles) ?? 0
+        }
+    }
+
+    struct Crew: Decodable, Equatable {
+        var hypesSent: Int
+        var hypesReceived: Int
+        var topHyped: Person?
+        var topFan: Person?
+        var friendsMade: Int
+        var broughtIn: Int
+        var broughtInAllTime: Int
+        enum CodingKeys: String, CodingKey {
+            case hypes_sent, hypes_received, top_hyped, top_fan, friends_made, brought_in, brought_in_all_time
+        }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            hypesSent = c.lossyInt(.hypes_sent) ?? 0
+            hypesReceived = c.lossyInt(.hypes_received) ?? 0
+            topHyped = try? c.decodeIfPresent(Person.self, forKey: .top_hyped)
+            topFan = try? c.decodeIfPresent(Person.self, forKey: .top_fan)
+            friendsMade = c.lossyInt(.friends_made) ?? 0
+            broughtIn = c.lossyInt(.brought_in) ?? 0
+            broughtInAllTime = c.lossyInt(.brought_in_all_time) ?? 0
+        }
+    }
+
+    struct Nudges: Decodable, Equatable {
+        var sent: Int
+        var received: Int
+        var landed: Int
+        var topNudged: Person?
+        enum CodingKeys: String, CodingKey { case sent, received, landed, top_nudged }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            sent = c.lossyInt(.sent) ?? 0
+            received = c.lossyInt(.received) ?? 0
+            landed = c.lossyInt(.landed) ?? 0
+            topNudged = try? c.decodeIfPresent(Person.self, forKey: .top_nudged)
+        }
+    }
+
+    /// Flamey's year. His look is NOT read from here: the app draws the look
+    /// it already holds (`FlameyFacts.look`), the same one the dashboard wears.
+    struct Flamey: Decodable, Equatable {
+        var name: String?
+        var closetItems: Int
+        var unlockedThisYear: Int
+        var savedOutfits: Int
+        var outfitChanges: Int
+        var nameChanges: Int
+        enum CodingKeys: String, CodingKey {
+            case name, closet_items, unlocked_this_year, saved_outfits, outfit_changes, name_changes
+        }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            name = try? c.decodeIfPresent(String.self, forKey: .name)
+            closetItems = c.lossyInt(.closet_items) ?? 0
+            unlockedThisYear = c.lossyInt(.unlocked_this_year) ?? 0
+            savedOutfits = c.lossyInt(.saved_outfits) ?? 0
+            outfitChanges = c.lossyInt(.outfit_changes) ?? 0
+            nameChanges = c.lossyInt(.name_changes) ?? 0
+        }
+    }
+
+    struct Photo: Decodable, Equatable, Identifiable {
+        var postId: String
+        var mediaUrl: String
+        var date: String
+        var hypes: Int
+        var id: String { postId }
+        enum CodingKeys: String, CodingKey { case post_id, media_url, date, hypes }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            postId = (try? c.decode(String.self, forKey: .post_id)) ?? ""
+            mediaUrl = (try? c.decode(String.self, forKey: .media_url)) ?? ""
+            date = (try? c.decode(String.self, forKey: .date)) ?? ""
+            hypes = c.lossyInt(.hypes) ?? 0
+        }
+    }
+
+    struct Photos: Decodable, Equatable {
+        var count: Int
+        var top: [Photo]
+        enum CodingKeys: String, CodingKey { case count, top }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            count = c.lossyInt(.count) ?? 0
+            top = ((try? c.decodeIfPresent([Photo].self, forKey: .top)) ?? []).filter { !$0.mediaUrl.isEmpty }
+        }
+    }
+
+    struct Buddy: Decodable, Equatable {
+        var total: Int
+        var walks: Int
+        var runs: Int
+        var milesTogether: Double
+        var top: [Person]
+        enum CodingKeys: String, CodingKey { case total, walks, runs, miles_together, top }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            total = c.lossyInt(.total) ?? 0
+            walks = c.lossyInt(.walks) ?? 0
+            runs = c.lossyInt(.runs) ?? 0
+            milesTogether = c.lossyDouble(.miles_together) ?? 0
+            top = (try? c.decodeIfPresent([Person].self, forKey: .top)) ?? []
+        }
+    }
+
+    struct HeatMap: Decodable, Equatable {
+        /// `[lat, lng, heat 0–1]`, hottest first.
+        var cells: [[Double]]
+        var minLat: Double
+        var maxLat: Double
+        var minLng: Double
+        var maxLng: Double
+        var routes: Int
+        var places: Int
+        enum CodingKeys: String, CodingKey { case cells, bounds, routes, places }
+        private enum BoundKeys: String, CodingKey { case min_lat, max_lat, min_lng, max_lng }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            cells = ((try? c.decodeIfPresent([[Double]].self, forKey: .cells)) ?? []).filter { $0.count >= 3 }
+            let b = try? c.nestedContainer(keyedBy: BoundKeys.self, forKey: .bounds)
+            minLat = b?.lossyDouble(.min_lat) ?? 0
+            maxLat = b?.lossyDouble(.max_lat) ?? 0
+            minLng = b?.lossyDouble(.min_lng) ?? 0
+            maxLng = b?.lossyDouble(.max_lng) ?? 0
+            routes = c.lossyInt(.routes) ?? 0
+            places = c.lossyInt(.places) ?? 1
+        }
+    }
+}
+
+/// `GET /users/:userId/year-in-review/years` — the years with a review.
+struct YearInReviewYears: Decodable, Equatable {
+    struct Entry: Decodable, Equatable, Identifiable {
+        var year: Int
+        var miles: Double
+        var activeDays: Int
+        var isComplete: Bool
+        var id: Int { year }
+        enum CodingKeys: String, CodingKey { case year, miles, active_days, is_complete }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            year = c.lossyInt(.year) ?? 0
+            miles = c.lossyDouble(.miles) ?? 0
+            activeDays = c.lossyInt(.active_days) ?? 0
+            isComplete = c.lossyBool(.is_complete) ?? false
+        }
+    }
+
+    var years: [Entry]
+    /// The year whose review is new right now (January only).
+    var featuredYear: Int?
+
+    enum CodingKeys: String, CodingKey { case years, featured_year }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        years = ((try? c.decodeIfPresent([Entry].self, forKey: .years)) ?? []).filter { $0.year > 0 }
+        featuredYear = c.lossyInt(.featured_year)
+    }
+}
+
+/// The type a year of start times makes. Every one is a compliment; an
+/// unknown value from a newer server reads as the Wildcard.
+enum YearPersona: String, CaseIterable {
+    case earlyBird = "early_bird"
+    case lunchBreaker = "lunch_breaker"
+    case goldenHour = "golden_hour"
+    case nightOwl = "night_owl"
+    case weekendWarrior = "weekend_warrior"
+    case wildcard
+
+    init(server: String) { self = YearPersona(rawValue: server) ?? .wildcard }
+
+    var title: String {
+        switch self {
+        case .earlyBird: return String(localized: "Early Bird")
+        case .lunchBreaker: return String(localized: "Lunch Breaker")
+        case .goldenHour: return String(localized: "Golden Hour")
+        case .nightOwl: return String(localized: "Night Owl")
+        case .weekendWarrior: return String(localized: "Weekend Warrior")
+        case .wildcard: return String(localized: "Wildcard")
+        }
+    }
+
+    var line: String {
+        switch self {
+        case .earlyBird: return String(localized: "Done before most people find their shoes.")
+        case .lunchBreaker: return String(localized: "The middle of the day is yours.")
+        case .goldenHour: return String(localized: "You like your miles with a sunset.")
+        case .nightOwl: return String(localized: "The streetlights know your route.")
+        case .weekendWarrior: return String(localized: "Saturdays and Sundays never stood a chance.")
+        case .wildcard: return String(localized: "Any hour. No pattern. Still showed up.")
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .earlyBird: return "sunrise.fill"
+        case .lunchBreaker: return "sun.max.fill"
+        case .goldenHour: return "sunset.fill"
+        case .nightOwl: return "moon.stars.fill"
+        case .weekendWarrior: return "calendar"
+        case .wildcard: return "dice.fill"
+        }
+    }
+}

@@ -71,4 +71,12 @@ def _draw_mascot(self, b, f, x, y, now, skip=BLACK):
 
 App.draw_mascot = _draw_mascot
 
+# Hot fix (built into firmware from 2026-12-05 on): the laundry screen sliced a
+# tuple with a step (RING3[::2]), which this Python can't do - lists can.
+try:
+    import mad.laundry
+    mad.laundry.RING3 = list(mad.laundry.RING3)
+except Exception as _e:
+    print("laundry hot fix skipped:", _e)
+
 import mad.main                    # starts the counter

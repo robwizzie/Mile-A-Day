@@ -722,6 +722,9 @@ struct NotificationInboxView: View {
             // is gone (two presentations in one transaction drop one).
             dismiss()
             WeeklyRecapLink.shared.openAfterDismiss(weekStart: notification.data?["week_start"])
+        case "year_in_miles":
+            dismiss()
+            YearInMilesCenter.shared.openAfterDismiss(year: notification.data?["year"].flatMap { Int($0) })
         case "friend_request", "friend_request_reminder":
             // Ask the Friends tab to open the requests sheet. Switching tabs
             // alone dropped the user on the friends list with the sheet closed
@@ -1135,6 +1138,7 @@ struct NotificationInboxView: View {
         case "buddy_finished": return "WALK DONE"
         case "activity_digest": return "CATCH UP"
         case "weekly_recap": return "YOUR WEEK"
+        case "year_in_miles": return "YOUR YEAR"
         default: return "UPDATE"
         }
     }
@@ -1197,6 +1201,7 @@ struct NotificationInboxView: View {
         // it's a summary of — the rows below it are the thing.
         case "activity_digest": return ("tray.full.fill", .white.opacity(0.6))
         case "weekly_recap": return ("calendar", MADTheme.Colors.madRed)
+        case "year_in_miles": return ("sparkles", MADTheme.Colors.madRed)
         default: return ("bell.fill", .white.opacity(0.5))
         }
     }

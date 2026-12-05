@@ -125,6 +125,12 @@ enum ClientFeatures {
     /// nothing.
     static let weeklyRecapV1 = "weekly_recap_v1"
 
+    /// This build has Year in Miles (`GET /users/:id/year-in-review`) and
+    /// routes the `year_in_miles` push to it (banner, cold launch, inbox row),
+    /// opening the year it names (`data.year`). Older builds have no route for
+    /// the type, so the server sends it only to devices that declare this.
+    static let yearInMilesV1 = "year_in_miles_v1"
+
     /// This build draws AUTO cards live — route art or the indoor card, from
     /// the workout, its route and the stats snapshot — and posts them with NO
     /// image (`RunPostService.autoPostMile`). It ignores the baked picture on
@@ -168,6 +174,7 @@ enum ClientFeatures {
         weeklyChallengeV1, communityGoalV1, referralsV1, buddyGroupPostV1, buddyJoinRequestV1, activityDigestV1,
         widgetRefreshPushV1,
         weeklyRecapV1,
+        yearInMilesV1,
         liveAutoCardV1,
         storyFinishCardV1,
         photoAskV1,
