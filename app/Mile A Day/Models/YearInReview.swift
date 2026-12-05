@@ -34,11 +34,13 @@ struct YearInReview: Decodable, Equatable {
     var compete: Compete?
     var friendsRank: FriendsRank?
     var previous: Previous?
+    /// Injury mode this year; nil for anyone who never paused.
+    var comeback: Comeback?
 
     enum CodingKeys: String, CodingKey {
         case year, is_complete, available, first_name, member_since, miles, streak, calendar,
              fastest_mile, clock, medals, crew, nudges, flamey, photos, buddy, map, wins, ghost,
-             weekdays, compete, friends_rank, previous
+             weekdays, compete, friends_rank, previous, comeback
     }
     private enum WinKeys: String, CodingKey { case ghost_wins, competition_wins }
 
@@ -69,6 +71,7 @@ struct YearInReview: Decodable, Equatable {
         compete = try? c.decodeIfPresent(Compete.self, forKey: .compete)
         friendsRank = try? c.decodeIfPresent(FriendsRank.self, forKey: .friends_rank)
         previous = try? c.decodeIfPresent(Previous.self, forKey: .previous)
+        comeback = try? c.decodeIfPresent(Comeback.self, forKey: .comeback)
     }
 
     // MARK: Blocks
@@ -233,6 +236,32 @@ struct YearInReview: Decodable, Equatable {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             rank = c.lossyInt(.rank) ?? 0
             of = c.lossyInt(.of) ?? 0
+        }
+    }
+
+    /// Injury mode: the days the streak was paused to heal.
+    struct Comeback: Decodable, Equatable {
+        var pauses: Int
+        var days: Int
+        var frozenStreak: Int
+        var firstDay: String
+        var backOn: String?
+        var stillPaused: Bool
+        var miles: Double
+        var daysMoved: Int
+        enum CodingKeys: String, CodingKey {
+            case pauses, days, frozen_streak, first_day, back_on, still_paused, miles, days_moved
+        }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            pauses = c.lossyInt(.pauses) ?? 0
+            days = c.lossyInt(.days) ?? 0
+            frozenStreak = c.lossyInt(.frozen_streak) ?? 0
+            firstDay = (try? c.decode(String.self, forKey: .first_day)) ?? ""
+            backOn = try? c.decodeIfPresent(String.self, forKey: .back_on)
+            stillPaused = c.lossyBool(.still_paused) ?? false
+            miles = c.lossyDouble(.miles) ?? 0
+            daysMoved = c.lossyInt(.days_moved) ?? 0
         }
     }
 

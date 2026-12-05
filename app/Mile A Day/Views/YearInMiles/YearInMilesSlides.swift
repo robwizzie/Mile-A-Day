@@ -5,10 +5,12 @@ import UIKit
 /// SILENTLY when the year has nothing true to say about it (`slides(for:)`),
 /// so nobody is ever shown a zero.
 enum YearSlide: String, CaseIterable, Identifiable {
-    case intro, guess, miles, versus, split, longest, best, weekday, streak, calendar, fastest
+    case intro, guess, miles, versus, split, longest, best, weekday, streak, comeback, calendar, fastest
     case persona, medals, crew, nudges, buddy, compete, rank, ghost, map, flamey, photos, summary
     /// The collectible card: the last thing the story hands over, made to be posted.
     case card
+    /// The back of that card: only ever a share card.
+    case cardBack
 
     var id: String { rawValue }
 
@@ -39,6 +41,8 @@ enum YearSlide: String, CaseIterable, Identifiable {
         case .photos: return .yearPhotos
         case .summary: return .yearSummary
         case .card: return .yearCard
+        case .cardBack: return .yearCardBack
+        case .comeback: return .yearComeback
         }
     }
 
@@ -50,6 +54,8 @@ enum YearSlide: String, CaseIterable, Identifiable {
         return allCases.filter { slide in
             switch slide {
             case .intro, .summary, .card: return true
+            case .cardBack: return false
+            case .comeback: return (r.comeback?.days ?? 0) >= 1
             case .longest:
                 return (r.miles?.longestWorkout?.miles ?? 0) >= 1 || (r.miles?.biggestDay?.miles ?? 0) >= 1
             case .guess: return (r.miles?.total ?? 0) >= 10
@@ -151,6 +157,8 @@ struct YearCard: View {
             case .photos: YearPhotosSlide(content: content, layout: layout)
             case .summary: YearSummarySlide(content: content, layout: layout)
             case .card: YearCollectibleSlide(content: content, layout: layout)
+            case .cardBack: YearCollectibleSlide(content: content, layout: layout, startsOnBack: true)
+            case .comeback: YearComebackSlide(content: content, layout: layout)
             }
         }
         .frame(width: 360, height: layout.height)
@@ -646,23 +654,29 @@ private struct YearBuddySlide: View {
         } content: {
             YearKicker(text: String(localized: "Better together"), color: YearInk.cream.opacity(0.85))
                 .yearRise(shown)
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                YearCount(value: shown ? Double(buddy?.total ?? 0) : 0)
-                    .yearFont(112)
-                    .foregroundColor(YearInk.cream)
-                    .animation(reduceMotion || !layout.live ? nil : .easeOut(duration: 1.2), value: shown)
-                Text("buddy\nsessions")
-                    .yearFont(20)
-                    .foregroundColor(YearInk.cream.opacity(0.75))
-                    .lineSpacing(-3)
-            }
-            .lineLimit(2)
-            .minimumScaleFactor(0.5)
+            // The number, then its words on one line under it: nothing hangs
+            // off the side of a three-digit count.
+            YearCount(value: shown ? Double(buddy?.total ?? 0) : 0)
+                .yearFont(112)
+                .foregroundColor(YearInk.cream)
+                .lineLimit(1)
+                .minimumScaleFactor(0.5)
+                .animation(reduceMotion || !layout.live ? nil : .easeOut(duration: 1.2), value: shown)
+            Text((buddy?.total ?? 0) == 1 ? "buddy session" : "buddy sessions")
+                .yearFont(26)
+                .foregroundColor(YearInk.cream.opacity(0.8))
+                .lineLimit(1)
+                .padding(.top, -12)
+                .yearRise(shown, delay: 0.3)
             HStack(spacing: 10) {
-                pill(symbol: "figure.walk", text: String(localized: "\(buddy?.walks ?? 0) walks"))
-                pill(symbol: "figure.run", text: String(localized: "\(buddy?.runs ?? 0) runs"))
+                if (buddy?.walks ?? 0) > 0 {
+                    pill(symbol: "figure.walk", text: String(localized: "\(buddy?.walks ?? 0) walks"))
+                }
+                if (buddy?.runs ?? 0) > 0 {
+                    pill(symbol: "figure.run", text: String(localized: "\(buddy?.runs ?? 0) runs"))
+                }
             }
-            .padding(.top, 4)
+            .padding(.top, 12)
             .yearRise(shown, delay: 0.6)
             Spacer(minLength: 14)
             if !top.isEmpty {

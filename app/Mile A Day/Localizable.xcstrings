@@ -1380,6 +1380,16 @@
         }
       }
     },
+    "%@ hours" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@ Stunden"
+          }
+        }
+      }
+    },
     "%@ in progress" : {
       "localizations" : {
         "de" : {
@@ -2663,6 +2673,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "%1$@ usando %2$@"
+          }
+        }
+      }
+    },
+    "%@ while healing" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@ in der Pause"
           }
         }
       }
@@ -9793,6 +9813,16 @@
         }
       }
     },
+    "Among friends" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Unter Freunden"
+          }
+        }
+      }
+    },
     "Among your friends" : {
       "localizations" : {
         "de" : {
@@ -10542,6 +10572,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "Voltar ao início"
+          }
+        }
+      }
+    },
+    "Back on" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Zurück am"
           }
         }
       }
@@ -12774,6 +12814,26 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "Alterar foto de capa"
+          }
+        }
+      }
+    },
+    "buddy session" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Buddy-Session"
+          }
+        }
+      }
+    },
+    "buddy sessions" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Buddy-Sessions"
           }
         }
       }
@@ -17280,6 +17340,16 @@
         }
       }
     },
+    "day on the mend" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Tag Erholung"
+          }
+        }
+      }
+    },
     "day streak" : {
       "extractionState" : "manual",
       "generatesSymbol" : false,
@@ -17480,6 +17550,16 @@
         }
       }
     },
+    "Day streak" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Tage-Serie"
+          }
+        }
+      }
+    },
     "Days" : {
       "localizations" : {
         "de" : {
@@ -17594,6 +17674,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "Aktive Tage %@"
+          }
+        }
+      }
+    },
+    "Days you still moved" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Tage trotzdem bewegt"
           }
         }
       }
@@ -19471,6 +19561,16 @@
         }
       }
     },
+    "Duels won" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Duelle gewonnen"
+          }
+        }
+      }
+    },
     "Duplicate workouts found" : {
       "localizations" : {
         "de" : {
@@ -20162,6 +20262,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "Editado"
+          }
+        }
+      }
+    },
+    "days on the mend" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Tage Erholung"
           }
         }
       }
@@ -21606,6 +21716,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "Schnellste Meile"
+          }
+        }
+      }
+    },
+    "Favourite day" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Lieblingstag"
           }
         }
       }
@@ -24119,6 +24239,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "Geisterrennen"
+          }
+        }
+      }
+    },
+    "Ghosts outrun" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Geister abgehängt"
           }
         }
       }
@@ -26925,6 +27055,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "Hypes am %@"
+          }
+        }
+      }
+    },
+    "Hypes received" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Hypes erhalten"
           }
         }
       }
@@ -31118,6 +31258,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "A mais longa — e continua"
+          }
+        }
+      }
+    },
+    "Longest outing" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Längste Einheit"
           }
         }
       }
@@ -38064,6 +38214,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "OK"
+          }
+        }
+      }
+    },
+    "Official results" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Offizielles Ergebnis"
           }
         }
       }
@@ -52778,6 +52938,16 @@
         }
       }
     },
+    "Tap the bib to flip it" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Tippe auf die Startnummer"
+          }
+        }
+      }
+    },
     "Tap the stack to flip through." : {
       "localizations" : {
         "de" : {
@@ -53027,6 +53197,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "TOQUE PARA VER"
+          }
+        }
+      }
+    },
+    "Tap to turn it back" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Tippen zum Zurückdrehen"
           }
         }
       }
@@ -53762,6 +53942,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "O replay cinematográfico em 3D de uma rota. Só para amigos, ou só para você."
+          }
+        }
+      }
+    },
+    "The comeback" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Das Comeback"
           }
         }
       }
@@ -55528,6 +55718,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "LINHA DO TEMPO"
+          }
+        }
+      }
+    },
+    "Time on your feet" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Zeit auf den Beinen"
           }
         }
       }
@@ -62507,6 +62707,26 @@
         }
       }
     },
+    "You hit pause to heal." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Du hast pausiert, um zu heilen."
+          }
+        }
+      }
+    },
+    "You hit pause to heal. Then you came back." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Du hast pausiert, um zu heilen. Dann warst du zurück."
+          }
+        }
+      }
+    },
     "You hyped most" : {
       "localizations" : {
         "de" : {
@@ -63812,6 +64032,26 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "SEUS PRESENTES"
+          }
+        }
+      }
+    },
+    "Your %@-day streak is waiting for you." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Deine %@-Tage-Serie wartet auf dich."
+          }
+        }
+      }
+    },
+    "Your %@-day streak waited for you." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Deine %@-Tage-Serie hat auf dich gewartet."
           }
         }
       }
