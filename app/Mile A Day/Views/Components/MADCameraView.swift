@@ -215,6 +215,14 @@ struct MADCameraView: View {
         // Camera chrome is a dark surface regardless of system setting —
         // keeps the material pills consistent over the live preview.
         .environment(\.colorScheme, .dark)
+        // A keyboard raised anywhere before this cover opened (the Friends
+        // search, a caption field) leaves its ~300pt bottom inset on the
+        // cover. The preview and scrims ignore it, but the chrome VStack
+        // honours it, so the shutter, Flip and the zoom pills floated into
+        // the middle of the preview over dead space. Nothing here takes text
+        // input, so there's no keyboard avoidance to keep (same fix as
+        // WorkoutTrackingView's body).
+        .ignoresSafeArea(.keyboard, edges: .bottom)
         .statusBarHidden()
         .onAppear {
             camera.start()

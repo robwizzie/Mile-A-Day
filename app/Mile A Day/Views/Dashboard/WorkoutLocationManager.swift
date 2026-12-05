@@ -966,6 +966,12 @@ class WorkoutLocationManager: NSObject, ObservableObject, CLLocationManagerDeleg
         if let rejoin = pedometerRejoin {
             span = max(span, rejoin.base + max(0, countablePedometerMiles - rejoin.pedometerAt))
         }
+        // While a proven treadmill is connected its BELT is the distance;
+        // steps don't count at all. It used to be max(steps, belt): on a
+        // 4.1 mph run (Dec 1 2026) the phone + Watch step estimate ran 24%
+        // long, so MAD said 1 mile at the console's 0.8. Steps carry the run
+        // only without a belt, and from where the belt left off once it
+        // drops (`pedometerRejoin`).
         if hasTreadmillSegment {
             let base = max(treadmillJoinMiles, treadmillConsoleBaseMiles ?? 0)
             span = base + countableTreadmillMiles

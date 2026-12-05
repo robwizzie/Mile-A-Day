@@ -1,4 +1,5 @@
 import type { PoolClient } from "pg";
+import { randomBytes } from "node:crypto";
 import { PostgresService } from "../DbService.js";
 import { countedWorkoutSql } from "../mileTime.js";
 import { userOffsetMinutesSql } from "../dailyResetTime.js";
@@ -17,6 +18,19 @@ import {
   Goal,
   GradeInputs,
   GradeRecord,
+  DISTANCE_SOURCES,
+  easyPaceProposal,
+  withEasyFloor,
+  normalizeDerived,
+  seriesDecoupling,
+  longRunHoldProposal,
+  strideProposal,
+  targetRpe,
+  TARGET_RPE,
+  zone2Paces,
+  distanceConfidence,
+  type DistanceConfidence,
+  type DistanceSource,
   OptionIntent,
   PROPOSAL_KINDS,
   PlanSettings,
@@ -87,7 +101,40 @@ import {
   servedGuess,
   DAY_KINDS,
 } from "./engine.js";
+// Plan-build audit fixes (Nov 29 2026): kept in their own import so the
+// learning-loop work can touch the list above without conflicts.
+import { experienceFor, nextExperience, speedVdots, chronicLoad, startWeekly, qualityMiles, dayDiff, PLAN_RULE_IDS, type Experience } from "./engine.js";
 import { AiStatus, getAiStatus } from "./coachSettings.js";
+// Flexible plans (Dec 2 2026, /p/mad-run-plans-flex-contract).
+import {
+  normalizeSchedule,
+  restBank,
+  zone2Balance,
+  weekBudget,
+  dayLimits,
+  planHistory,
+  flexOptions,
+  checkSegmentsOverride,
+  SCHEDULE_MODES,
+  PATTERN_KINDS,
+  AUDIBLE_KINDS,
+  MAX_PATTERNS,
+  MAX_DAY_NOTES,
+  MAX_NOTE_CHARS,
+  MAX_BUSY_DAYS,
+  type Schedule,
+  type ScheduleMode,
+  type SchedulePattern,
+  type DayNote,
+  type PatternKind,
+  type RestBank,
+  type Zone2Balance,
+  type WeekBudget,
+  type DayLimits,
+  type FlexOption,
+  type FlexReadiness,
+  type Segment,
+} from "./engine.js";
 
 /**
  * Run Plans v2 service — the DB side of `engine.ts`.
@@ -139,6 +186,8 @@ export interface PlanRow {
   last_nightly_date: string | null;
   created_at: string;
   updated_at: string;
+  /** Flexible plans (migration 0116): `{}` on old rows = fixed. Read through `normalizeSchedule`. */
+  schedule?: unknown;
 }
 interface Baseline {
   vdot: number;
@@ -148,10 +197,29 @@ interface Baseline {
   profile_at: string | null;
   /** Phases restart here after a goal promotion (null/absent = start_date). */
   phase_start?: string | null;
+  /** Speed VDOTs from short all-out efforts (interval / rep pace, audit #25). */
+  vdot_i?: number | null;
+  vdot_r?: number | null;
+  /** Week-1 volume and the chronic load it came from, fixed at creation (audit #19). */
+  start_weekly_mi?: number | null;
+  chronic_weekly_mi?: number | null;
+  experience_reason?: string | null;
+  /** Hysteresis for the weekly level re-check (audit #2). */
+  experience_pending?: { level: Experience; count: number } | null;
+  experience_checked_week?: string | null;
+  /** Plan-level levers set by an applied proposal (audit W-24). */
+  levers?: PlanLevers | null;
+}
+/** Plan-level levers a proposal can set (`plan_patch.levers`). */
+export interface PlanLevers {
+  start_weekly_mi?: number | null;
+  growth_mi?: number | null;
+  hard_sessions?: number | null;
+  long_target_mi?: number | null;
 }
 const PLAN_COLS = `plan_id, user_id, status, goals, target_date::text AS target_date, runs_per_week, difficulty, walk_mode,
   fixed_walk_days, coach_notes, shoe_assignments, start_date::text AS start_date, baseline, source,
-  last_open_date::text AS last_open_date, last_nightly_date::text AS last_nightly_date, created_at, updated_at`;
+  last_open_date::text AS last_open_date, last_nightly_date::text AS last_nightly_date, created_at, updated_at, schedule`;
 
 export async function activePlan(userId: string, client?: PoolClient): Promise<PlanRow | null> {
   const q = `SELECT ${PLAN_COLS} FROM run_plans WHERE user_id = $1 AND status = 'active'`;
@@ -185,7 +253,40 @@ export async function getProfile(userId: string): Promise<{ profile: FitnessProf
     `SELECT profile, updated_at FROM run_fitness_profiles WHERE user_id = $1`,
     [userId],
   );
-  return rows[0] ? { profile: rows[0].profile, updated_at: rows[0].updated_at } : { profile: null, updated_at: null };
+  if (!rows[0]) return { profile: null, updated_at: null };
+  const asOf = new Date().toISOString().slice(0, 10);
+  const evidence = await thresholdEvidencePace(userId, asOf).catch((e) => (console.error("[runPlans] threshold evidence:", e), null));
+  return { profile: { ...rows[0].profile, as_of: asOf, threshold_evidence_pace_s: evidence }, updated_at: rows[0].updated_at };
+}
+
+/**
+ * The fastest pace the runner actually held, in the last 42 days on ANY of
+ * their plans, on a zone-4 block (tempo/threshold work, `hr_low` ≥ 160) with
+ * an average heart rate within 3 bpm of that block's floor or above it: what
+ * a threshold pace really costs them now. Null without such a block.
+ */
+async function thresholdEvidencePace(userId: string, asOf: string): Promise<number | null> {
+  const rows = await db.query<{ inputs: any; day: any }>(
+    `SELECT g.inputs, d.day
+       FROM run_plan_grades g
+       JOIN run_plan_days d ON d.plan_id = g.plan_id AND d.local_date = g.local_date
+      WHERE g.user_id = $1 AND g.local_date >= ($2::date - 42) AND g.local_date <= $2::date
+        AND d.day->>'kind' IN ('tempo', 'intervals', 'race')`,
+    [userId, asOf],
+  );
+  let best: number | null = null;
+  for (const r of rows) {
+    const segs = Array.isArray(r.day?.segments) ? r.day.segments : [];
+    for (const st of Array.isArray(r.inputs?.segments) ? r.inputs.segments : []) {
+      const seg = segs[st?.index];
+      const pace = Number(st?.avg_pace_s), hr = Number(st?.avg_hr), floor = Number(seg?.hr_low);
+      if (!seg || seg.kind !== "work" || !(floor >= 160) || !(pace > 240 && pace < 1500) || !(hr >= floor - 3)) continue;
+      // Long enough to mean something: 5+ minutes of the block.
+      if (!(Number(st?.scored_s ?? 0) >= 300 || Number(seg?.distance_mi ?? 0) * pace >= 300)) continue;
+      if (best == null || pace < best) best = pace;
+    }
+  }
+  return best;
 }
 
 export async function putProfile(userId: string, raw: unknown, today: string): Promise<{ profile: FitnessProfile; updated_at: string; proposals: ServedProposal[] }> {
@@ -209,6 +310,7 @@ export async function putProfile(userId: string, raw: unknown, today: string): P
   // A new fitness estimate (race/test) may move paces: that's a proposal (rule 20).
   let proposals: ServedProposal[] = [];
   const plan = await activePlan(userId);
+  if (plan) await recheckExperience(plan, profile, today).catch((e) => console.error("[runPlans] experience recheck:", e));
   if (plan) proposals = await profilePaceProposal(userId, today).catch((e) => (console.error("[runPlans] profile pace proposal:", e), []));
   return { profile, updated_at: rows[0].updated_at, proposals };
 }
@@ -263,6 +365,11 @@ export function settingsOf(p: PlanRow): PlanSettings {
     fixed_walk_days: p.fixed_walk_days ?? [],
     start_date: p.baseline.phase_start && p.baseline.phase_start > p.start_date ? p.baseline.phase_start : p.start_date,
     pace_factor: p.baseline.pace_factor ?? 1,
+    start_weekly_mi: p.baseline.levers?.start_weekly_mi ?? p.baseline.start_weekly_mi ?? null,
+    growth_mi: p.baseline.levers?.growth_mi ?? null,
+    hard_sessions: p.baseline.levers?.hard_sessions ?? null,
+    long_target_mi: p.baseline.levers?.long_target_mi ?? null,
+    schedule: normalizeSchedule(p.schedule),
   };
 }
 
@@ -275,9 +382,12 @@ interface PlanContext {
 }
 function contextFor(plan: PlanRow, profile: FitnessProfile | null): PlanContext {
   // Paces are fixed at the plan's VDOT; pace updates move `pace_factor` (applied per day via DaySpec).
-  const paces = pacesFor(plan.baseline.vdot, plan.baseline.vdot_source as any);
+  // Easy/long centred on the runner's measured zone 2 pace when it's slower
+  // than VDOT's (`zone2Paces`); VDOT and hard paces unchanged.
   const hr = hrBandsFor(profile);
+  const paces = zone2Paces(pacesFor(plan.baseline.vdot, plan.baseline.vdot_source as any, 1, { i: plan.baseline.vdot_i, r: plan.baseline.vdot_r }), profile, hr);
   const settings = settingsOf(plan);
+  // The plan's level (server-derived, re-checked weekly) wins over the phone's label.
   const gen = { settings, profile: profile ? { ...profile, experience: plan.baseline.experience ?? profile.experience } : profile, paces, hr };
   return { plan, settings, profile, bctx: buildContextFor(gen), gen };
 }
@@ -326,11 +436,18 @@ interface PlanState extends PlanContext {
   grades: Map<string, GradeRow>;
   pending: ProposalRow[];
   profileRun: RunHistoryItem[];
+  /** Post-run RPE by local date (latest rating that day), for the learning rules. */
+  efforts: Map<string, { rating: number; run_type: string }>;
+  /** Flexible plans only: run miles per local date since the plan's start (the rest bank). */
+  runMiles?: Map<string, number>;
 }
 
 async function loadState(userId: string, today: string, opts: { plan?: PlanRow; back?: number; ahead?: number } = {}): Promise<PlanState> {
-  const plan = opts.plan ?? (await requirePlan(userId));
+  let plan = opts.plan ?? (await requirePlan(userId));
   const { profile, updated_at: profileAt } = await getProfile(userId);
+  // Plans made before Nov 29 2026 re-anchored every future week to the live
+  // 4-week mean (audit #19): fix their week-1 volume once, from today's data.
+  if (plan.baseline.start_weekly_mi == null) plan = await fillBaseline(plan, profile, today);
   const ctx = contextFor(plan, profile);
   const back = opts.back ?? 35;
   const ahead = opts.ahead ?? DAYS_AHEAD;
@@ -338,15 +455,67 @@ async function loadState(userId: string, today: string, opts: { plan?: PlanRow; 
   const runs = await loadRuns(userId, addDays(today, -Math.max(60, back)), addDays(today, ahead));
   const profileRun = profileHistory(profile, profileAt, today);
   await materialize(ctx, today, addDays(today, ahead), [...runs, ...profileRun]);
-  const [dayRows, onFoot, stepRows, grades, pending] = await Promise.all([
+  const [dayRows, onFoot, stepRows, grades, pending, effortRows] = await Promise.all([
     loadDays(plan.plan_id, addDays(today, -back), addDays(today, ahead + 7)),
     loadRuns(userId, addDays(today, -back), today, true),
     db.query<{ local_date: string; steps: number }>(`SELECT local_date::text AS local_date, steps FROM daily_steps WHERE user_id = $1 AND local_date BETWEEN $2::date AND $3::date`, [userId, addDays(today, -back), today]),
     loadGrades(plan.plan_id, addDays(today, -back), today),
     listProposalRows(plan.plan_id, ["pending", "scheduled"]),
+    db.query<{ local_date: string; user_rating: number; run_type: string }>(
+      `SELECT local_date::text AS local_date, user_rating, run_type FROM run_effort_ratings
+        WHERE user_id = $1 AND user_rating IS NOT NULL AND local_date BETWEEN $2::date AND $3::date ORDER BY rated_at ASC`,
+      [userId, addDays(today, -back), today],
+    ),
   ]);
   const days = new Map([...dayRows].map(([k, v]) => [k, v.day]));
-  return { ...ctx, today, dayRows, days, runs, onFoot, steps: new Map(stepRows.map((r) => [r.local_date, r.steps])), grades, pending, profileRun };
+  const efforts = new Map(effortRows.map((r) => [r.local_date, { rating: r.user_rating, run_type: r.run_type }]));
+  const runMiles = ctx.settings.schedule?.mode === "flexible" ? await runMilesSince(userId, plan.start_date, today) : undefined;
+  return { ...ctx, today, dayRows, days, runs, onFoot, steps: new Map(stepRows.map((r) => [r.local_date, r.steps])), grades, pending, profileRun, efforts, runMiles };
+}
+
+/** Counted running miles per local date in [from, to] (the rest bank walks every day since the plan's start). */
+async function runMilesSince(userId: string, from: string, to: string): Promise<Map<string, number>> {
+  if (from > to) return new Map();
+  const rows = await db.query<{ local_date: string; mi: number }>(
+    `SELECT w.local_date::text AS local_date, SUM(w.distance)::float AS mi FROM workouts w
+      WHERE w.user_id = $1 AND w.local_date BETWEEN $2::date AND $3::date AND ${countedWorkoutSql("w")} AND w.workout_type IN ${RUN_TYPES_SQL}
+      GROUP BY w.local_date`,
+    [userId, from, to],
+  );
+  return new Map(rows.map((r) => [r.local_date, Number(r.mi)]));
+}
+
+async function fillBaseline(plan: PlanRow, profile: FitnessProfile | null, today: string): Promise<PlanRow> {
+  const exp = experienceFor(profile, today);
+  const level = plan.baseline.experience && plan.baseline.experience !== "novice" ? plan.baseline.experience : exp.level;
+  const s = { ...settingsOf(plan), start_weekly_mi: null };
+  const patch: Partial<Baseline> = {
+    start_weekly_mi: startWeekly(s, profile),
+    chronic_weekly_mi: chronicLoad(profile),
+    experience: level,
+    experience_reason: level === exp.level ? exp.reason : `${level}: set when the plan was made`,
+    experience_checked_week: weekStart(today),
+  };
+  await db.query(`UPDATE run_plans SET baseline = baseline || $2::jsonb WHERE plan_id = $1`, [plan.plan_id, JSON.stringify(patch)]);
+  return { ...plan, baseline: { ...plan.baseline, ...patch } };
+}
+
+/**
+ * Weekly level re-check (audit #2): after a profile upload, once per plan
+ * week. An upgrade needs 2 qualifying checks in a row (hysteresis); it never
+ * downgrades here. Changes are logged in the plan history.
+ */
+async function recheckExperience(plan: PlanRow, profile: FitnessProfile, today: string): Promise<void> {
+  const week = weekStart(today);
+  if (plan.baseline.experience_checked_week === week) return;
+  const derived = experienceFor(profile, today);
+  const next = nextExperience(plan.baseline.experience ?? null, derived.level, plan.baseline.experience_pending ?? null);
+  const patch: Partial<Baseline> = { experience_checked_week: week, experience_pending: next.pending, ...(next.changed ? { experience: next.level, experience_reason: derived.reason } : {}) };
+  await inTransaction(async (client) => {
+    await client.query(`UPDATE run_plans SET baseline = baseline || $2::jsonb WHERE plan_id = $1`, [plan.plan_id, JSON.stringify(patch)]);
+    if (next.changed && plan.baseline.experience !== next.level)
+      await history(client, plan.plan_id, plan.user_id, "experience_changed", "formula", null, `Training level: ${plan.baseline.experience ?? "unset"} → ${next.level} (${derived.reason})`, [], { from: plan.baseline.experience ?? null, to: next.level, reason: derived.reason });
+  });
 }
 
 /**
@@ -364,18 +533,28 @@ function profileHistory(profile: FitnessProfile | null, updatedAt: string | Date
 function adaptContext(st: PlanState): AdaptContext {
   const pendingDates = new Set<string>();
   for (const p of st.pending) for (const c of p.changes) pendingDates.add(c.local_date);
+  // Dates only PACE proposals hold: a safety draft may take them and supersede the pace proposal (#22).
+  const hardHeld = new Set<string>();
+  for (const p of st.pending) if (!PACE_KINDS.has(p.kind)) for (const c of p.changes) hardHeld.add(c.local_date);
+  const pacePendingDates = new Set([...pendingDates].filter((d) => !hardHeld.has(d)));
   return {
     today: st.today,
     days: st.days,
     actual: [...st.runs.filter((r) => r.local_date < st.today).map((r) => ({ local_date: r.local_date, distance_mi: r.distance_mi })), ...st.profileRun],
     settings: st.settings,
     bctx: st.bctx,
-    profile: st.profile,
+    // The profile with the PLAN's level (validator hard-count check).
+    profile: st.gen.profile,
     runs: st.runs,
-    grades: [...st.grades.values()].map(gradeRecord),
+    grades: [...st.grades.values()].map((g) => gradeRecord(g, st)),
     pendingDates,
+    pacePendingDates,
   };
 }
+
+/** Proposals a safety draft (fatigue, overdoing it) supersedes on the days it needs. */
+const PACE_KINDS = new Set(["pace_update", "effort_progression"]);
+const SAFETY_KINDS = new Set(["walk_day_needed", "effort_fatigue", "return_from_break"]);
 
 // ─── Served shapes ────────────────────────────────────────────────────────
 
@@ -392,6 +571,9 @@ export interface ServedPlan {
   coach_notes: string;
   shoe_assignments: Record<ShoeRunType | "walk", string | null>;
   hard_sessions_per_week: number;
+  /** Additive (Nov 29 2026): the plan's training level and why. */
+  experience: string | null;
+  experience_reason: string | null;
   volume: VolumeInfo;
   start_date: string;
   week_index: number;
@@ -400,6 +582,17 @@ export interface ServedPlan {
   checkpoints: ReturnType<typeof checkpointsFor>;
   created_at: string;
   updated_at: string;
+  /** Additive (Dec 2 2026, flexible plans). Old plans: "fixed", no busy days, no patterns. */
+  schedule_mode: ScheduleMode;
+  busy_days: number[];
+  patterns: SchedulePattern[];
+  /** One-off notes, today onward. */
+  day_notes: DayNote[];
+  /** Flexible plans only (null on fixed). */
+  rest_bank: RestBank | null;
+  zone2: Zone2Balance;
+  /** Flexible plans only (null on fixed). */
+  week_budget: WeekBudget | null;
 }
 /** Goals with roles, dates and estimates (achievement checked against `runs` since the phase start). */
 function serveGoals(ctx: PlanContext, today: string, runs: ActualRun[] | null): ServedGoal[] {
@@ -412,12 +605,39 @@ function serveGoals(ctx: PlanContext, today: string, runs: ActualRun[] | null): 
       role: g.role ?? null,
       target_date: g.target_date ?? null,
       current_s: g.type === "distance_time" ? estimateFor(vdot, goalDistanceMi(g) ?? 3.10686) : null,
-      estimate: goalEstimate(g, i, { vdot, profile: ctx.profile, today, easy_pace_s: easy, achieved }),
+      estimate: goalEstimate(g, i, { vdot, profile: ctx.profile, today, easy_pace_s: easy, achieved, gen: ctx.gen }),
     };
   });
 }
 
-function servePlan(ctx: PlanContext & { runs?: ActualRun[] }, today: string): ServedPlan {
+/** Zone 2 seconds per date from the grades' derived `time_in_zone_s[1]` (null when not measured). */
+function zone2Seconds(grades: Map<string, GradeRow>): Map<string, number | null> {
+  const out = new Map<string, number | null>();
+  for (const [d, g] of grades) {
+    const z = g.inputs?.derived?.time_in_zone_s;
+    out.set(d, Array.isArray(z) && Number.isFinite(Number(z[1])) ? Number(z[1]) : null);
+  }
+  return out;
+}
+const easyPaceOf = (ctx: PlanContext) => Math.round((ctx.gen.paces.easy_s[0] + ctx.gen.paces.easy_s[1]) / 2);
+/** The flexible-plan read fields: rest bank, zone 2 balance and week budget, all derived at read. */
+function scheduleFields(ctx: PlanContext & { runs?: ActualRun[]; days?: Map<string, Day>; grades?: Map<string, GradeRow>; runMiles?: Map<string, number> }, today: string) {
+  const sch = ctx.settings.schedule ?? normalizeSchedule(null);
+  const flexible = sch.mode === "flexible";
+  const days = ctx.days ?? new Map<string, Day>();
+  const runs = ctx.runs ?? [];
+  return {
+    schedule_mode: sch.mode,
+    busy_days: sch.busy_days,
+    patterns: sch.patterns,
+    day_notes: sch.day_notes.filter((n) => n.local_date >= today),
+    rest_bank: flexible ? restBank(ctx.settings.runs_per_week, ctx.plan.start_date, today, ctx.runMiles ?? new Map()) : null,
+    zone2: zone2Balance(today, days, runs, zone2Seconds(ctx.grades ?? new Map()), easyPaceOf(ctx)),
+    week_budget: flexible ? weekBudget(today, days, runs) : null,
+  };
+}
+
+function servePlan(ctx: PlanContext & { runs?: ActualRun[]; days?: Map<string, Day>; grades?: Map<string, GradeRow>; runMiles?: Map<string, number> }, today: string): ServedPlan {
   const p = ctx.plan;
   const w = Math.max(0, Math.floor((Date.parse(weekStart(today)) - Date.parse(weekStart(ctx.settings.start_date))) / (7 * 86_400_000)));
   const weeks = planWeeks(ctx.settings, ctx.gen.profile, ctx.gen.paces, w + 1);
@@ -435,7 +655,9 @@ function servePlan(ctx: PlanContext & { runs?: ActualRun[] }, today: string): Se
     coach_notes: p.coach_notes,
     // Walk days never get a shoe: `walk` is always served null (old decoders keep the key).
     shoe_assignments: { ...(Object.fromEntries(SHOE_RUN_TYPES.map((t) => [t, p.shoe_assignments?.[t] ?? null])) as Record<ShoeRunType, string | null>), walk: null },
-    hard_sessions_per_week: hardSessionsFor(p.runs_per_week, ctx.gen.profile?.experience ?? null, ctx.settings.goals),
+    hard_sessions_per_week: wk?.hard ?? hardSessionsFor(p.runs_per_week, ctx.gen.profile?.experience ?? null, ctx.settings.goals),
+    experience: p.baseline.experience ?? ctx.gen.profile?.experience ?? null,
+    experience_reason: p.baseline.experience_reason ?? null,
     volume: volumeInfo(ctx.gen, w),
     start_date: p.start_date,
     week_index: w,
@@ -444,6 +666,7 @@ function servePlan(ctx: PlanContext & { runs?: ActualRun[] }, today: string): Se
     checkpoints: checkpointsFor(goals.map((g) => g.estimate)),
     created_at: p.created_at,
     updated_at: p.updated_at,
+    ...scheduleFields(ctx, today),
   };
 }
 
@@ -457,8 +680,24 @@ async function shoesFor(userId: string, ids: string[]): Promise<Map<string, Shoe
 }
 
 export interface ServedGrade {
-  score: number; completion: number; on_target: number; consistency: number; source: string;
+  /** `on_target` / `consistency` are null when there was nothing to judge them by (Nov 29 2026). */
+  score: number; completion: number; on_target: number | null; consistency: number | null; source: string;
   summary: string | null; summary_source: string; workout_id: string | null; graded_at: string;
+  /** Additive (Nov 28 2026): how sure the run's distance is ("low" = phone-only indoors; its pace isn't learned from). */
+  distance_confidence: DistanceConfidence;
+  /** Additive (Nov 29 2026): stride pace vs target − 1, and speed/HR decoupling %, when measured. */
+  stride_delta: number | null;
+  decoupling_pct: number | null;
+}
+
+function serveGrade(r: GradeRow): ServedGrade {
+  return {
+    score: r.score, completion: r.completion, on_target: r.on_target, consistency: r.consistency, source: r.source,
+    summary: r.summary, summary_source: r.summary_source, workout_id: r.workout_id, graded_at: r.graded_at,
+    distance_confidence: distanceConfidence(r.inputs?.distance_source),
+    stride_delta: r.inputs?.stride_delta ?? null,
+    decoupling_pct: r.inputs?.decoupling_pct ?? null,
+  };
 }
 export interface ServedDay extends Omit<Day, "spec"> {
   local_date: string;
@@ -471,11 +710,14 @@ export interface ServedDay extends Omit<Day, "spec"> {
   pending_proposal_ids: string[];
   version: number;
   spec: DaySpec;
+  /** Additive (Dec 2 2026): mid-run change limits, on days dated today or later. */
+  limits?: DayLimits;
 }
 async function serveDays(st: PlanState, from: string, to: string): Promise<ServedDay[]> {
   const shoeIds = Object.values(st.plan.shoe_assignments ?? {}).filter((x): x is string => typeof x === "string");
   const shoes = await shoesFor(st.plan.user_id, shoeIds);
   const out: ServedDay[] = [];
+  const hist = to >= st.today ? planHistory(adaptContext(st)) : [];
   for (const d of dateRange(from, to)) {
     const row = st.dayRows.get(d);
     if (!row) continue;
@@ -489,7 +731,8 @@ async function serveDays(st: PlanState, from: string, to: string): Promise<Serve
     const shoeType = shoeRunTypeFor(row.day.kind);
     const shoeId = shoeType ? st.plan.shoe_assignments?.[shoeType] ?? null : null;
     out.push({
-      ...row.day,
+      // Days stored before zone 2 had a floor get it here (read-only).
+      ...withEasyFloor(row.day, st.bctx.hr, { recovery: Boolean(st.days.get(addDays(d, -1))?.is_hard) }),
       local_date: d,
       weekday: weekdayIndex(d),
       note: row.note,
@@ -497,9 +740,10 @@ async function serveDays(st: PlanState, from: string, to: string): Promise<Serve
       shoe: shoeId ? shoes.get(shoeId) ?? null : null,
       status,
       completed: runs.length ? { workout_ids: runs.map((r) => r.workout_id), distance_mi: Math.round(miles * 100) / 100, duration_s: Math.round(secs), avg_pace_s: miles > 0 ? Math.round(secs / miles) : null } : null,
-      grade: g ? { score: g.score, completion: g.completion, on_target: g.on_target, consistency: g.consistency, source: g.source, summary: g.summary, summary_source: g.summary_source, workout_id: g.workout_id, graded_at: g.graded_at } : null,
+      grade: g ? serveGrade(g) : null,
       pending_proposal_ids: st.pending.filter((p) => p.changes.some((c) => c.local_date === d)).map((p) => p.id),
       version: row.version,
+      ...(d >= st.today ? { limits: dayLimits(d, st.days, hist) } : {}),
     });
   }
   return out;
@@ -511,11 +755,39 @@ async function serveDays(st: PlanState, from: string, to: string): Promise<Serve
 interface PlanPatch {
   pace_factor?: number;
   vdot?: number;
+  vdot_i?: number | null;
+  vdot_r?: number | null;
   goals?: Goal[];
   target_date?: string | null;
   phase_start?: string | null;
-  prev?: { pace_factor?: number; vdot?: number; goals?: Goal[]; target_date?: string | null; phase_start?: string | null };
+  /** Plan-level levers (audit W-24): persist past the proposal window, undo restores `prev.levers`. */
+  levers?: PlanLevers | null;
+  /** Rebuild upcoming days with the runner's CURRENT zones and paces. */
+  zone_refresh?: boolean | null;
+  prev?: { pace_factor?: number; vdot?: number; vdot_i?: number | null; vdot_r?: number | null; goals?: Goal[]; target_date?: string | null; phase_start?: string | null; levers?: PlanLevers | null };
 }
+/** A proposal's cited evidence, checked against the plan's own numbers (audit W-25). */
+export interface Evidence {
+  metric: string;
+  value: number;
+  from: string;
+  /** true = matches the context within 1%; false = it doesn't; null = metric unknown here. */
+  verified?: boolean | null;
+  actual?: number | null;
+}
+/** Default rule ids by kind, for proposals that cite none. */
+const RULE_IDS_BY_KIND: Partial<Record<ProposalKind, string[]>> = {
+  pace_update: ["20"],
+  return_from_break: ["13"],
+  missed_run: ["10", "11", "12"],
+  walk_day_earned: ["3", "21"],
+  walk_day_needed: ["21"],
+  checkin: ["20"],
+  goal_promotion: ["goals"],
+  effort_fatigue: ["rpe", "21"],
+  effort_progression: ["rpe", "20"],
+  flex_pick: ["b2b", "spike", "11"],
+};
 interface StoredChange {
   local_date: string;
   before: Day | null;
@@ -563,7 +835,10 @@ export interface ServedProposal {
   goal_impact: ProposalDraft["goal_impact"];
   changes: { local_date: string; before: Omit<Day, "spec"> & { spec: DaySpec } | null; after: Omit<Day, "spec"> & { spec: DaySpec }; before_version: number | null }[];
   checks: Record<string, unknown>;
-  plan_patch: { pace_factor?: number; vdot?: number; goals?: Goal[]; target_date?: string | null } | null;
+  plan_patch: { pace_factor?: number; vdot?: number; goals?: Goal[]; target_date?: string | null; levers?: PlanLevers | null; zone_refresh?: boolean | null } | null;
+  /** Additive (Nov 29 2026): the rules this proposal applies and the numbers it cites (each checked). */
+  rule_ids: string[];
+  evidence: Evidence[];
   affects_next_run: boolean;
   first_date: string;
   created_at: string;
@@ -586,8 +861,16 @@ function serveProposal(p: ProposalRow, nextRunDate: string | null = null): Serve
     changes: p.changes,
     checks,
     plan_patch: plan_patch
-      ? { pace_factor: plan_patch.pace_factor, vdot: plan_patch.vdot, ...(plan_patch.goals ? { goals: plan_patch.goals, target_date: plan_patch.target_date ?? null } : {}) }
+      ? {
+          pace_factor: plan_patch.pace_factor,
+          vdot: plan_patch.vdot,
+          ...(plan_patch.goals ? { goals: plan_patch.goals, target_date: plan_patch.target_date ?? null } : {}),
+          ...(plan_patch.levers ? { levers: plan_patch.levers } : {}),
+          ...(plan_patch.zone_refresh ? { zone_refresh: true } : {}),
+        }
       : null,
+    rule_ids: Array.isArray((checks as any).rule_ids) ? (checks as any).rule_ids : RULE_IDS_BY_KIND[p.kind] ?? [],
+    evidence: Array.isArray((checks as any).evidence) ? (checks as any).evidence : [],
     affects_next_run: nextRunDate != null && p.changes.some((c) => c.local_date === nextRunDate),
     first_date: p.first_date,
     created_at: p.created_at,
@@ -650,11 +933,128 @@ export interface ProposalInput {
   created_by?: string | null;
   /** goal_promotion only: changes may add days the plan doesn't have yet (after a dated primary's race week). */
   allow_new_days?: boolean;
+  /** Rule ids from PLAN_RULES this proposal applies (unknown ids are dropped and reported). */
+  rule_ids?: unknown;
+  /** Numbers it cites: [{metric, value, from}], checked against the plan's context. */
+  evidence?: unknown;
+  /** Server-built proposals only: extra keys stored in `checks` (e.g. `flex` for a flex_pick). */
+  extra_checks?: Record<string, unknown> | null;
+}
+
+/** Lever ranges (plan_patch.levers). */
+function cleanLevers(raw: unknown): PlanLevers | null {
+  if (raw == null) return null;
+  if (typeof raw !== "object" || Array.isArray(raw)) throw new RunPlanError("invalid_plan_patch", 400, { field: "levers" });
+  const r = raw as Record<string, unknown>;
+  const n = (k: string, lo: number, hi: number) => {
+    const v = r[k];
+    if (v === undefined || v === null) return undefined;
+    const x = Number(v);
+    if (!Number.isFinite(x) || x < lo || x > hi) throw new RunPlanError("invalid_plan_patch", 400, { field: k, range: [lo, hi] });
+    return Math.round(x * 100) / 100;
+  };
+  const out: PlanLevers = {};
+  const sw = n("start_weekly_mi", 1, 100), g = n("growth_mi", 0, 3), h = n("hard_sessions", 0, 3), l = n("long_target_mi", 1, 25);
+  if (sw !== undefined) out.start_weekly_mi = sw;
+  if (g !== undefined) out.growth_mi = g;
+  if (h !== undefined) out.hard_sessions = Math.round(h);
+  if (l !== undefined) out.long_target_mi = l;
+  if (!Object.keys(out).length) throw new RunPlanError("invalid_plan_patch", 400, { field: "levers", reason: "no lever set" });
+  return out;
+}
+
+/** The plan's own numbers a proposal may cite as evidence. */
+function evidenceMetrics(st: PlanState): Record<string, number | null> {
+  const p = st.profile;
+  const w = Math.max(0, Math.floor(dayDiff(weekStart(st.settings.start_date), weekStart(st.today)) / 7));
+  const wk = planWeeks(st.settings, st.gen.profile, st.gen.paces, w + 1)[w];
+  return {
+    weekly_miles_4w: p?.weekly_miles_4w ?? null,
+    chronic_weekly_mi: chronicLoad(p),
+    longest_run_30d_mi: p?.longest_run_30d_mi ?? null,
+    longest_run_mi: p?.longest_run_mi ?? null,
+    lifetime_miles: p?.lifetime_miles ?? null,
+    resting_hr: p?.resting_hr ?? null,
+    max_hr: p?.max_hr ?? null,
+    zone2_pace_s: p?.zone2_pace_s ?? null,
+    zone2_hr: p?.zone2_hr ?? null,
+    easy_ceiling: st.gen.hr.easy_ceiling,
+    easy_floor: st.gen.hr.easy_floor ?? null,
+    vdot: st.gen.paces.vdot,
+    easy_pace_s: Math.round((st.gen.paces.easy_s[0] + st.gen.paces.easy_s[1]) / 2),
+    threshold_pace_s: st.gen.paces.threshold_s,
+    interval_pace_s: st.gen.paces.interval_s,
+    weekly_target_mi: wk?.volume_mi ?? null,
+    hard_sessions_per_week: wk?.hard ?? null,
+  };
+}
+function checkEvidence(st: PlanState, raw: unknown): { evidence: Evidence[]; flags: string[] } {
+  if (raw == null) return { evidence: [], flags: [] };
+  if (!Array.isArray(raw) || raw.length > 12) throw new RunPlanError("invalid_evidence", 400);
+  const m = evidenceMetrics(st);
+  const flags: string[] = [];
+  const evidence = raw.map((e: any) => {
+    const metric = typeof e?.metric === "string" ? e.metric.slice(0, 40) : "";
+    const value = Number(e?.value);
+    if (!metric || !Number.isFinite(value)) throw new RunPlanError("invalid_evidence", 400);
+    const actual = metric in m ? m[metric] : undefined;
+    const verified = actual == null ? null : Math.abs(value - actual) <= Math.max(0.01 * Math.abs(actual), 0.05);
+    if (verified === false) flags.push(`${metric}: cited ${value}, the plan has ${actual}`);
+    return { metric, value, from: typeof e?.from === "string" ? e.from.slice(0, 60) : "", verified, actual: actual ?? null } as Evidence;
+  });
+  return { evidence, flags };
+}
+function cleanRuleIds(raw: unknown, kind: ProposalKind): { ids: string[]; unknown: string[] } {
+  if (raw == null) return { ids: RULE_IDS_BY_KIND[kind] ?? [], unknown: [] };
+  if (!Array.isArray(raw) || raw.length > 12) throw new RunPlanError("invalid_rule_ids", 400);
+  const ids = raw.map((x) => String(x).slice(0, 12));
+  return { ids: ids.filter((x) => PLAN_RULE_IDS.has(x)), unknown: ids.filter((x) => !PLAN_RULE_IDS.has(x)) };
+}
+/**
+ * The days a lever or zone-refresh patch changes (audit W-24): the next 4
+ * weeks regenerated with the new settings (levers), or rebuilt from their
+ * own specs with the current zones and paces (zone refresh); only days that
+ * actually differ, never past days.
+ */
+function patchChanges(st: PlanState, patch: PlanPatch): { local_date: string; after: Day }[] {
+  const to = addDays(st.today, 27);
+  const out: { local_date: string; after: Day }[] = [];
+  if (patch.levers) {
+    const settings: PlanSettings = { ...st.settings, ...Object.fromEntries(Object.entries(patch.levers).filter(([, v]) => v != null)) } as PlanSettings;
+    const gen = { ...st.gen, settings };
+    const hist = [...st.runs.filter((r) => r.local_date < st.today).map((r) => ({ local_date: r.local_date, distance_mi: r.distance_mi })), ...st.profileRun];
+    for (const g of generateDays(gen, st.today, to, hist)) {
+      const cur = st.days.get(g.local_date);
+      if (!cur || g.local_date < st.today) continue;
+      if (cur.kind !== g.day.kind || Math.abs(cur.distance_mi - g.day.distance_mi) > 0.01) out.push({ local_date: g.local_date, after: g.day });
+    }
+  }
+  if (patch.zone_refresh) {
+    for (const d of dateRange(st.today, to)) {
+      const cur = st.days.get(d);
+      if (!cur || cur.kind === "walk" || out.some((o) => o.local_date === d)) continue;
+      const after = rebuild(cur, {}, st.bctx);
+      if (JSON.stringify(after.segments) !== JSON.stringify(cur.segments)) out.push({ local_date: d, after });
+    }
+  }
+  return out.slice(0, 31);
 }
 
 /** Validate + store a PENDING proposal. Never touches plan days. */
 async function createProposalInState(st: PlanState, input: ProposalInput): Promise<ServedProposal | null> {
+  // A lever / zone-refresh patch with no days: the server works out the days.
+  if (input.plan_patch && (input.plan_patch.levers || input.plan_patch.zone_refresh)) {
+    const levers = input.plan_patch.levers ? cleanLevers(input.plan_patch.levers) : null;
+    input = { ...input, plan_patch: { ...input.plan_patch, levers, prev: { ...(input.plan_patch.prev ?? {}), levers: st.plan.baseline.levers ?? null } } };
+    if (!input.changes.length) {
+      const auto = patchChanges(st, input.plan_patch!);
+      if (!auto.length) throw new RunPlanError("no_change", 400, { reason: "the patch changes no upcoming day" });
+      input = { ...input, changes: auto };
+    }
+  }
   if (!input.changes.length || input.changes.length > 31) throw new RunPlanError("invalid_day_spec", 400, { reason: "changes must have 1–31 entries" });
+  const rules = cleanRuleIds(input.rule_ids, input.kind);
+  const ev = checkEvidence(st, input.evidence);
   const seen = new Set<string>();
   const changes: ProposedChange[] = input.changes.map((c) => {
     if (!isIsoDate(c.local_date)) throw new RunPlanError("invalid_day_spec", 400, { field: "local_date" });
@@ -679,7 +1079,16 @@ async function createProposalInState(st: PlanState, input: ProposalInput): Promi
   const stored: StoredChange[] = changes
     .sort((a, b) => a.local_date.localeCompare(b.local_date))
     .map((c) => ({ local_date: c.local_date, before: st.days.get(c.local_date) ?? null, after: c.after, before_version: st.dayRows.get(c.local_date)?.version ?? null }));
-  const checks = { ...v.checks, deviation_reason: v.deviations.length ? reason : null, plan_patch: input.plan_patch ?? null };
+  const checks = {
+    ...v.checks,
+    deviation_reason: v.deviations.length ? reason : null,
+    plan_patch: input.plan_patch ?? null,
+    rule_ids: rules.ids,
+    ...(rules.unknown.length ? { unknown_rule_ids: rules.unknown } : {}),
+    evidence: ev.evidence,
+    ...(ev.flags.length ? { evidence_flags: ev.flags } : {}),
+    ...(input.extra_checks ?? {}),
+  };
   const dates = stored.map((c) => c.local_date);
   return inTransaction(async (client) => {
     const ins = await client.query<ProposalRow>(
@@ -743,10 +1152,20 @@ async function writeAfter(client: PoolClient, p: ProposalRow): Promise<void> {
     }
   }
   const patch = p.checks?.plan_patch;
-  if (patch && (patch.pace_factor != null || patch.vdot != null)) {
+  if (patch && (patch.pace_factor != null || patch.vdot != null || patch.levers)) {
+    const cur = patch.levers ? (await client.query<{ levers: PlanLevers | null }>(`SELECT baseline->'levers' AS levers FROM run_plans WHERE plan_id = $1`, [p.plan_id])).rows[0]?.levers ?? null : null;
     await client.query(
       `UPDATE run_plans SET baseline = baseline || $2::jsonb, updated_at = now() WHERE plan_id = $1`,
-      [p.plan_id, JSON.stringify({ ...(patch.pace_factor != null ? { pace_factor: patch.pace_factor } : {}), ...(patch.vdot != null ? { vdot: patch.vdot } : {}) })],
+      [
+        p.plan_id,
+        JSON.stringify({
+          ...(patch.pace_factor != null ? { pace_factor: patch.pace_factor } : {}),
+          ...(patch.vdot != null ? { vdot: patch.vdot } : {}),
+          ...("vdot_i" in patch ? { vdot_i: patch.vdot_i ?? null } : {}),
+          ...("vdot_r" in patch ? { vdot_r: patch.vdot_r ?? null } : {}),
+          ...(patch.levers ? { levers: { ...(cur ?? {}), ...patch.levers } } : {}),
+        }),
+      ],
     );
   }
   if (patch?.goals) await applyGoalPatch(client, p, { goals: patch.goals, target_date: patch.target_date ?? null, phase_start: patch.phase_start ?? null });
@@ -1088,6 +1507,9 @@ export interface CreatePlanInput {
   start_date?: unknown;
   initial_days?: unknown;
   source?: unknown;
+  /** Flexible plans (Dec 2 2026): "fixed" (default) | "flexible"; busy_days fixed only. */
+  schedule_mode?: unknown;
+  busy_days?: unknown;
 }
 interface CleanSettings {
   goals: Goal[];
@@ -1098,6 +1520,8 @@ interface CleanSettings {
   fixed_walk_days: number[];
   coach_notes: string;
   start_date: string;
+  schedule_mode: ScheduleMode;
+  busy_days: number[];
 }
 
 function cleanSettings(input: Partial<CreatePlanInput>, today: string, base?: CleanSettings): CleanSettings {
@@ -1114,7 +1538,18 @@ function cleanSettings(input: Partial<CreatePlanInput>, today: string, base?: Cl
   if (!Number.isInteger(rpw) || rpw < 1 || rpw > 7) throw new RunPlanError("invalid_runs_per_week", 400);
   const diff = input.difficulty !== undefined ? Number(input.difficulty) : base!.difficulty;
   if (!Number.isInteger(diff) || diff < 1 || diff > 4) throw new RunPlanError("invalid_difficulty", 400);
-  const mode = (input.walk_mode !== undefined ? input.walk_mode : base!.walk_mode) as WalkMode;
+  // Flexible plans: the rest bank replaces walk days, so walk_mode is built_in and no fixed walk days.
+  const sMode = (input.schedule_mode !== undefined && input.schedule_mode !== null ? input.schedule_mode : base?.schedule_mode ?? "fixed") as ScheduleMode;
+  if (!SCHEDULE_MODES.includes(sMode)) throw new RunPlanError("invalid_schedule_mode", 400);
+  let busy: number[] = [];
+  if (sMode === "fixed") {
+    const raw = input.busy_days !== undefined && input.busy_days !== null ? input.busy_days : base?.busy_days ?? [];
+    if (!Array.isArray(raw) || raw.some((d) => !Number.isInteger(d) || d < 0 || d > 6) || new Set(raw).size !== raw.length || raw.length > MAX_BUSY_DAYS) throw new RunPlanError("invalid_busy_days", 400);
+    busy = [...(raw as number[])].sort((a, b) => a - b);
+  } else if (input.busy_days != null && (!Array.isArray(input.busy_days) || input.busy_days.some((d) => !Number.isInteger(d) || d < 0 || d > 6) || new Set(input.busy_days).size !== input.busy_days.length || input.busy_days.length > MAX_BUSY_DAYS)) {
+    throw new RunPlanError("invalid_busy_days", 400);
+  }
+  const mode = sMode === "flexible" ? "built_in" : ((input.walk_mode !== undefined ? input.walk_mode : base!.walk_mode) as WalkMode);
   if (!WALK_MODES.includes(mode)) throw new RunPlanError("invalid_walk_mode", 400);
   let fixed: number[] = [];
   if (mode === "fixed") {
@@ -1142,7 +1577,13 @@ function cleanSettings(input: Partial<CreatePlanInput>, today: string, base?: Cl
   const target: string | null = primaryGoal(goals).target_date ?? null;
   const notes = input.coach_notes !== undefined ? input.coach_notes : base?.coach_notes ?? "";
   if (notes != null && typeof notes !== "string") throw new RunPlanError("invalid_goals", 400, { field: "coach_notes" });
-  return { goals, target_date: target, runs_per_week: rpw, difficulty: diff as Difficulty, walk_mode: mode, fixed_walk_days: fixed, coach_notes: ((notes as string) ?? "").slice(0, 2000), start_date: start };
+  return { goals, target_date: target, runs_per_week: rpw, difficulty: diff as Difficulty, walk_mode: mode, fixed_walk_days: fixed, coach_notes: ((notes as string) ?? "").slice(0, 2000), start_date: start, schedule_mode: sMode, busy_days: busy };
+}
+
+/** The stored schedule after a settings change: mode + busy days from settings, patterns and day notes kept. */
+function scheduleFor(s: CleanSettings, prev: unknown): Schedule {
+  const p = normalizeSchedule(prev);
+  return { mode: s.schedule_mode, busy_days: s.schedule_mode === "fixed" ? s.busy_days : [], patterns: p.patterns, day_notes: p.day_notes };
 }
 
 async function cleanShoes(userId: string, raw: unknown, fallback?: Partial<Record<ShoeRunType, string | null>>): Promise<Partial<Record<ShoeRunType, string | null>>> {
@@ -1171,14 +1612,31 @@ async function cleanShoes(userId: string, raw: unknown, fallback?: Partial<Recor
   return out;
 }
 
-function baselineFor(profile: FitnessProfile | null): Baseline {
+function baselineFor(profile: FitnessProfile | null, s?: CleanSettings, today?: string): Baseline {
   const v = resolveVdot(profile);
-  return { vdot: Math.round(v.vdot * 10) / 10, vdot_source: v.source, pace_factor: 1, experience: profile?.experience ?? null, profile_at: (profile?.computed_at as string) ?? null };
+  const vdot = Math.round(v.vdot * 10) / 10;
+  const sp = speedVdots(profile, vdot);
+  const exp = experienceFor(profile, today ?? new Date().toISOString().slice(0, 10));
+  const level: Experience = profile ? exp.level : (profile as FitnessProfile | null)?.experience ?? exp.level;
+  const start = s ? startWeekly({ ...s, start_weekly_mi: null } as PlanSettings, profile) : null;
+  return {
+    vdot,
+    vdot_source: v.source,
+    pace_factor: 1,
+    experience: level,
+    profile_at: (profile?.computed_at as string) ?? null,
+    vdot_i: sp.i > vdot ? sp.i : null,
+    vdot_r: sp.r > vdot ? sp.r : null,
+    start_weekly_mi: start,
+    chronic_weekly_mi: chronicLoad(profile),
+    experience_reason: exp.reason,
+    experience_checked_week: today ? weekStart(today) : null,
+  };
 }
 
 function draftPlanRow(userId: string, s: CleanSettings, shoes: Partial<Record<ShoeRunType, string | null>>, baseline: Baseline): PlanRow {
   const now = new Date().toISOString();
-  return { plan_id: "00000000-0000-0000-0000-000000000000", user_id: userId, status: "draft", goals: s.goals, target_date: s.target_date, runs_per_week: s.runs_per_week, difficulty: s.difficulty, walk_mode: s.walk_mode, fixed_walk_days: s.fixed_walk_days, coach_notes: s.coach_notes, shoe_assignments: shoes, start_date: s.start_date, baseline, source: "formula", last_open_date: null, last_nightly_date: null, created_at: now, updated_at: now };
+  return { plan_id: "00000000-0000-0000-0000-000000000000", user_id: userId, status: "draft", goals: s.goals, target_date: s.target_date, runs_per_week: s.runs_per_week, difficulty: s.difficulty, walk_mode: s.walk_mode, fixed_walk_days: s.fixed_walk_days, coach_notes: s.coach_notes, shoe_assignments: shoes, start_date: s.start_date, baseline, source: "formula", last_open_date: null, last_nightly_date: null, created_at: now, updated_at: now, schedule: scheduleFor(s, null) };
 }
 
 async function draftDays(ctx: PlanContext, userId: string, today: string): Promise<{ local_date: string; day: Day }[]> {
@@ -1192,18 +1650,130 @@ async function draftDays(ctx: PlanContext, userId: string, today: string): Promi
   return generateDays(ctx.gen, from, to, hist);
 }
 
+/**
+ * Draft tools for the AI coach's plan build (contract v3 §3, audit #28):
+ * build or validate days against the PREVIEW of a plan that doesn't exist
+ * yet (or a rebuild's new settings), never the user's current plan.
+ */
+async function draftContext(userId: string, request: unknown, today: string) {
+  if (!request || typeof request !== "object" || Array.isArray(request)) throw new RunPlanError("invalid_day_spec", 400, { field: "request" });
+  const input = request as CreatePlanInput;
+  const s = cleanSettings(input, today);
+  const shoes = await cleanShoes(userId, input.shoe_assignments);
+  const { profile, updated_at } = await getProfile(userId);
+  const ctx = contextFor(draftPlanRow(userId, s, shoes, baselineFor(profile, s, today)), profile);
+  const days = new Map((await draftDays(ctx, userId, today)).map((d) => [d.local_date, d.day]));
+  const runs = await loadRuns(userId, addDays(today, -60), today);
+  const actual = [...runs.filter((r) => r.local_date < today).map((r) => ({ local_date: r.local_date, distance_mi: r.distance_mi })), ...profileHistory(profile, updated_at ?? new Date().toISOString(), today)];
+  return { ctx, days, vctx: { today, days, actual, settings: ctx.settings, profile: ctx.gen.profile } };
+}
+
+export async function draftBuildDay(userId: string, request: unknown, date: string, spec: DaySpec, today: string) {
+  const { ctx, days, vctx } = await draftContext(userId, request, today);
+  const cur = days.get(date);
+  if (!cur) throw new RunPlanError("date_outside_plan", 400, { local_date: date });
+  let day: Day;
+  try {
+    day = buildDay(spec, ctx.bctx, { phase: cur.phase, week_index: cur.week_index, flex: cur.flex });
+  } catch (e) {
+    if (e instanceof EngineError) throw new RunPlanError(e.code, 400, e.extra);
+    throw e;
+  }
+  const v = validateChanges(vctx, [{ local_date: date, after: day }]);
+  return { day: { ...day, local_date: date, weekday: weekdayIndex(date) }, violations: v.violations, deviations: v.deviations };
+}
+
+export async function draftValidate(userId: string, request: unknown, changes: { local_date: string; after: DaySpec }[], today: string) {
+  if (!Array.isArray(changes) || !changes.length || changes.length > 120) throw new RunPlanError("invalid_day_spec", 400);
+  const { ctx, days, vctx } = await draftContext(userId, request, today);
+  const built: ProposedChange[] = changes.map((c) => {
+    const cur = isIsoDate(c?.local_date) ? days.get(c.local_date) : undefined;
+    if (!cur) throw new RunPlanError("date_outside_plan", 400, { local_date: c?.local_date });
+    try {
+      return { local_date: c.local_date, after: buildDay(c.after, ctx.bctx, { phase: cur.phase, week_index: cur.week_index, flex: cur.flex }) };
+    } catch (e) {
+      if (e instanceof EngineError) throw new RunPlanError(e.code, 400, e.extra);
+      throw e;
+    }
+  });
+  const v = validateChanges(vctx, built);
+  return { ok: v.ok, violations: v.violations, deviations: v.deviations, checks: v.checks, days: built.map((b) => ({ local_date: b.local_date, ...b.after })) };
+}
+
+
+/**
+ * The week's report (contract v3 §4, audit #38): what was run against the
+ * plan, how easy the easy running was, the learning trends the grades carry
+ * (decoupling, zone-2 speed: null until the phone sends them), effort vs
+ * target, readiness, and the plan changes decided that week with their
+ * rules. Computed on read from stored data: nothing new is stored.
+ */
+export async function weeklyReport(userId: string, week: string | null, today: string) {
+  const monday = weekStart(week ?? addDays(today, -7));
+  const st = await loadState(userId, today, { back: Math.max(35, dayDiff(monday, today) + 14) });
+  const dates = dateRange(monday, addDays(monday, 6));
+  const planned = dates.map((d) => st.days.get(d)).filter((d): d is Day => d != null);
+  const plannedMi = Math.round(planned.reduce((a, d) => a + (d.kind === "walk" ? 0 : d.distance_mi), 0) * 100) / 100;
+  const runs = st.runs.filter((r) => r.local_date >= monday && r.local_date <= dates[6]);
+  const miles = Math.round(runs.reduce((a, r) => a + r.distance_mi, 0) * 100) / 100;
+  const q = qualityMiles(planned);
+  const easyShare = plannedMi > 0 ? Math.round((1 - (q.vo2 + q.threshold + q.race) / plannedMi) * 100) : null;
+  const gradeRows = [...st.grades.values()];
+  const derivedOf = (g: GradeRow) => ((g.inputs as any)?.derived ?? null) as Record<string, number> | null;
+  const trend = (key: string) => {
+    const pts = gradeRows.filter((g) => g.local_date <= dates[6] && derivedOf(g)?.[key] != null).sort((a, b) => a.local_date.localeCompare(b.local_date)).map((g) => ({ local_date: g.local_date, value: Number(derivedOf(g)![key]) }));
+    return pts.length ? { last: pts[pts.length - 1].value, points: pts.slice(-6) } : null;
+  };
+  const efforts = await db.query<{ local_date: string; run_type: string | null; user_rating: number | null }>(
+    `SELECT local_date::text AS local_date, run_type, user_rating FROM run_effort_ratings WHERE user_id = $1 AND local_date BETWEEN $2::date AND $3::date`,
+    [userId, monday, dates[6]],
+  ).catch(() => [] as { local_date: string; run_type: string | null; user_rating: number | null }[]);
+  const rpe = efforts
+    .filter((e) => e.user_rating != null)
+    .map((e) => {
+      const day = st.days.get(e.local_date);
+      const type = day?.spec?.recovery ? "recovery" : day?.kind ?? e.run_type ?? "easy";
+      return { local_date: e.local_date, type, rating: e.user_rating!, target: TARGET_RPE[type] ?? 3, delta: e.user_rating! - (TARGET_RPE[type] ?? 3) };
+    });
+  const sig = fatigueSignals(adaptContext(st));
+  const decided = await db.query<{ kind: string; title: string; status: string; checks: any; decided_at: string | null }>(
+    `SELECT kind, title, status, checks, decided_at FROM run_plan_proposals WHERE plan_id = $1 AND created_at >= $2::date AND created_at < ($2::date + 7)`,
+    [st.plan.plan_id, monday],
+  );
+  const decisions = decided.map((p) => ({ rule_ids: Array.isArray(p.checks?.rule_ids) ? p.checks.rule_ids : RULE_IDS_BY_KIND[p.kind as ProposalKind] ?? [], text: `${p.title} (${p.status})` }));
+  const parts = [`${miles} of ${plannedMi} planned mi`];
+  if (easyShare != null) parts.push(`${easyShare}% easy by plan`);
+  if (rpe.length) parts.push(`effort ${rpe.filter((r) => r.delta >= 2).length ? "harder than intended on " + rpe.filter((r) => r.delta >= 2).length + " run(s)" : "on target"}`);
+  if (sig.fatigue_flag) parts.push("fatigue flag raised");
+  return {
+    week: monday,
+    summary: parts.join(", ") + ".",
+    metrics: {
+      miles,
+      planned_mi: plannedMi,
+      runs: runs.length,
+      easy_share_pct: easyShare,
+      decoupling_trend: trend("decoupling_pct"),
+      z2_speed_trend: trend("z2_speed_settled_mps"),
+      rpe_vs_target: rpe,
+      readiness: { fatigue_flag: sig.fatigue_flag, resting_hr_delta: sig.resting_hr_delta, hrv_below_baseline: sig.hrv_below_baseline, acwr: sig.acwr },
+    },
+    decisions,
+  };
+}
+
 export async function previewPlan(userId: string, input: CreatePlanInput, today: string) {
   const s = cleanSettings(input, today);
   const shoes = await cleanShoes(userId, input.shoe_assignments);
   const { profile } = await getProfile(userId);
-  const ctx = contextFor(draftPlanRow(userId, s, shoes, baselineFor(profile)), profile);
+  const ctx = contextFor(draftPlanRow(userId, s, shoes, baselineFor(profile, s, today)), profile);
   const days = await draftDays(ctx, userId, today);
   const warnings: string[] = [];
   if (!profile) warnings.push("No fitness profile yet: paces use a conservative default until the phone uploads one.");
   if (profile?.calibration_needed) warnings.push("History is thin: the first run is a calibration run.");
   const shoeMap = await shoesFor(userId, Object.values(shoes).filter((x): x is string => !!x));
   return {
-    plan: servePlan(ctx, today),
+    plan: servePlan({ ...ctx, days: new Map(days.map((d) => [d.local_date, d.day])) }, today),
     days: days.map((d) => {
       const t = shoeRunTypeFor(d.day.kind);
       const id = t ? shoes[t] : null;
@@ -1219,7 +1789,7 @@ export async function createPlan(userId: string, input: CreatePlanInput, today: 
   const source = input.source == null ? "formula" : String(input.source);
   if (!["formula", "apple", "anthropic"].includes(source)) throw new RunPlanError("invalid_source", 400);
   const { profile } = await getProfile(userId);
-  const baseline = baselineFor(profile);
+  const baseline = baselineFor(profile, s, today);
   const ctx = contextFor(draftPlanRow(userId, s, shoes, baseline), profile);
   let days = await draftDays(ctx, userId, today);
   // AI Coach plan build: the model's days, validated against the HARD rules.
@@ -1247,9 +1817,9 @@ export async function createPlan(userId: string, input: CreatePlanInput, today: 
     let r;
     try {
       r = await client.query<{ plan_id: string }>(
-        `INSERT INTO run_plans (user_id, goals, target_date, runs_per_week, difficulty, walk_mode, fixed_walk_days, coach_notes, shoe_assignments, start_date, baseline, source)
-         VALUES ($1, $2::jsonb, $3::date, $4, $5, $6, $7::jsonb, $8, $9::jsonb, $10::date, $11::jsonb, $12) RETURNING plan_id`,
-        [userId, JSON.stringify(s.goals), s.target_date, s.runs_per_week, s.difficulty, s.walk_mode, JSON.stringify(s.fixed_walk_days), s.coach_notes, JSON.stringify(shoes), s.start_date, JSON.stringify(baseline), source],
+        `INSERT INTO run_plans (user_id, goals, target_date, runs_per_week, difficulty, walk_mode, fixed_walk_days, coach_notes, shoe_assignments, start_date, baseline, source, schedule)
+         VALUES ($1, $2::jsonb, $3::date, $4, $5, $6, $7::jsonb, $8, $9::jsonb, $10::date, $11::jsonb, $12, $13::jsonb) RETURNING plan_id`,
+        [userId, JSON.stringify(s.goals), s.target_date, s.runs_per_week, s.difficulty, s.walk_mode, JSON.stringify(s.fixed_walk_days), s.coach_notes, JSON.stringify(shoes), s.start_date, JSON.stringify(baseline), source, JSON.stringify(scheduleFor(s, null))],
       );
     } catch (e: any) {
       if (e?.code === "23505") throw new RunPlanError("plan_exists", 409);
@@ -1294,20 +1864,21 @@ export async function getDays(userId: string, from: string, to: string, today: s
   return serveDays(st, from, to);
 }
 
-const STRUCTURAL = ["goals", "target_date", "runs_per_week", "difficulty", "walk_mode", "fixed_walk_days"] as const;
+const STRUCTURAL = ["goals", "target_date", "runs_per_week", "difficulty", "walk_mode", "fixed_walk_days", "schedule_mode", "busy_days"] as const;
 
 /** The user's own edit: applies directly (their decision), recorded as source 'user'. */
 export async function updatePlan(userId: string, patch: Record<string, unknown>, today: string) {
   const plan = await requirePlan(userId);
-  const base: CleanSettings = { goals: withRoles(plan.goals), target_date: plan.target_date, runs_per_week: plan.runs_per_week, difficulty: plan.difficulty, walk_mode: plan.walk_mode, fixed_walk_days: plan.fixed_walk_days, coach_notes: plan.coach_notes, start_date: plan.start_date };
+  const sch = normalizeSchedule(plan.schedule);
+  const base: CleanSettings = { goals: withRoles(plan.goals), target_date: plan.target_date, runs_per_week: plan.runs_per_week, difficulty: plan.difficulty, walk_mode: plan.walk_mode, fixed_walk_days: plan.fixed_walk_days, coach_notes: plan.coach_notes, start_date: plan.start_date, schedule_mode: sch.mode, busy_days: sch.busy_days };
   const s = cleanSettings({ ...patch, start_date: undefined } as Partial<CreatePlanInput>, today, base);
   const shoes = patch.shoe_assignments !== undefined ? await cleanShoes(userId, patch.shoe_assignments, plan.shoe_assignments) : plan.shoe_assignments;
   const structural = STRUCTURAL.some((k) => patch[k] !== undefined);
   await inTransaction(async (client) => {
     await client.query(
       `UPDATE run_plans SET goals = $2::jsonb, target_date = $3::date, runs_per_week = $4, difficulty = $5, walk_mode = $6, fixed_walk_days = $7::jsonb,
-         coach_notes = $8, shoe_assignments = $9::jsonb, updated_at = now() WHERE plan_id = $1`,
-      [plan.plan_id, JSON.stringify(s.goals), s.target_date, s.runs_per_week, s.difficulty, s.walk_mode, JSON.stringify(s.fixed_walk_days), s.coach_notes, JSON.stringify(shoes)],
+         coach_notes = $8, shoe_assignments = $9::jsonb, schedule = $10::jsonb, updated_at = now() WHERE plan_id = $1`,
+      [plan.plan_id, JSON.stringify(s.goals), s.target_date, s.runs_per_week, s.difficulty, s.walk_mode, JSON.stringify(s.fixed_walk_days), s.coach_notes, JSON.stringify(shoes), JSON.stringify(scheduleFor(s, plan.schedule))],
     );
     if (structural) {
       const tomorrow = addDays(today, 1);
@@ -1349,9 +1920,20 @@ export async function getHistory(userId: string, limit: number, before: string |
 
 // ─── Grades ───────────────────────────────────────────────────────────────
 
+type StoredGradeInputs = GradeInputs & {
+  /** Flexible plans (Dec 2 2026): the run's mid-run changes, the final prescription it was graded on, or why that was refused. */
+  audibles?: { kind: string; at_s: number; detail: string | null }[];
+  audibles_rejected?: boolean;
+  segments_override?: Segment[];
+  override_rejected?: string;
+  /** "position": the override's blocks carried no `index`; stats were matched by position. */
+  override_index?: string;
+  kind?: string; pace_delta?: number | null; hr_delta?: number | null;
+  hr_low_delta?: number | null; stride_delta?: number | null; decoupling_pct?: number | null; planned_mi?: number | null;
+};
 interface GradeRow {
-  local_date: string; score: number; completion: number; on_target: number; consistency: number; source: string;
-  summary: string | null; summary_source: string; workout_id: string | null; graded_at: string; inputs: (GradeInputs & { kind?: string; pace_delta?: number | null; hr_delta?: number | null }) | null; kind?: string;
+  local_date: string; score: number; completion: number; on_target: number | null; consistency: number | null; source: string;
+  summary: string | null; summary_source: string; workout_id: string | null; graded_at: string; inputs: StoredGradeInputs | null; kind?: string;
 }
 async function loadGrades(planId: string, from: string, to: string): Promise<Map<string, GradeRow>> {
   const rows = await db.query<GradeRow>(
@@ -1362,12 +1944,37 @@ async function loadGrades(planId: string, from: string, to: string): Promise<Map
   );
   return new Map(rows.map((r) => [r.local_date, r]));
 }
-function gradeRecord(g: GradeRow): GradeRecord {
-  return { local_date: g.local_date, kind: (g.kind ?? "easy") as GradeRecord["kind"], score: g.score, on_target: g.on_target, pace_delta: g.inputs?.pace_delta ?? null, hr_delta: g.inputs?.hr_delta ?? null };
+function gradeRecord(g: GradeRow, st?: Pick<PlanState, "efforts" | "days">): GradeRecord {
+  const confidence = distanceConfidence(g.inputs?.distance_source);
+  // A pace measured by a guessing pedometer would read as a much better or
+  // worse run than it was: the plan doesn't learn paces from it.
+  const low = confidence === "low";
+  const paceDelta = low ? null : g.inputs?.pace_delta ?? null;
+  const reps = g.inputs?.rep_paces_s ?? [];
+  const fade = reps.length >= 2 && reps[0] > 0 ? Math.round(((reps[reps.length - 1] - reps[0]) / reps[0]) * 1000) / 10 : null;
+  const kind = (g.kind ?? "easy") as GradeRecord["kind"];
+  const e = st?.efforts.get(g.local_date) ?? null;
+  // A recovery day (every steady block zone 1) is run under zone 2 on purpose: its speed is no zone-2
+  // speed. Builds before Dec 3 2026 still measured one from it, which dragged the easy pace down.
+  const steady = st?.days.get(g.local_date)?.segments.filter((x) => x.kind === "steady") ?? [];
+  const recovery = steady.length > 0 && steady.every((x) => x.zone === 1);
+  return {
+    local_date: g.local_date, kind, score: g.score, on_target: g.on_target, pace_delta: paceDelta, hr_delta: g.inputs?.hr_delta ?? null, distance_confidence: confidence,
+    hr_low_delta: g.inputs?.hr_low_delta ?? null,
+    stride_delta: low ? null : g.inputs?.stride_delta ?? null,
+    decoupling_pct: g.inputs?.decoupling_pct ?? g.inputs?.derived?.decoupling_pct ?? null,
+    z2_speed_mps: low || recovery ? null : g.inputs?.derived?.z2_speed_settled_mps ?? null,
+    avg_hr_settled: g.inputs?.derived?.avg_hr_settled ?? null,
+    rep_fade_pct: fade,
+    rpe: e?.rating ?? null,
+    target_rpe: targetRpe(e?.run_type ?? kind),
+    distance_mi: g.inputs?.planned_mi ?? st?.days.get(g.local_date)?.distance_mi ?? null,
+  };
 }
 
-async function storeGrade(st: PlanState, date: string, workoutId: string | null, inputs: GradeInputs, source: "phone" | "server"): Promise<ServedGrade> {
-  const day = st.days.get(date)!;
+async function storeGrade(st: PlanState, date: string, workoutId: string | null, inputs: StoredGradeInputs, source: "phone" | "server", graded?: Day): Promise<ServedGrade> {
+  // `graded`: the run's own final prescription (a valid `segments_override`); else the stored day.
+  const day = graded ?? st.days.get(date)!;
   const g = gradeSession(day, inputs);
   const summary = gradeSummaryTemplate(day, g);
   const rows = await db.query<GradeRow>(
@@ -1379,11 +1986,37 @@ async function storeGrade(st: PlanState, date: string, workoutId: string | null,
        inputs = EXCLUDED.inputs, graded_at = now()
      WHERE EXCLUDED.source = 'phone' OR run_plan_grades.source = 'server'
      RETURNING local_date::text AS local_date, score, completion, on_target, consistency, source, summary, summary_source, workout_id, graded_at, inputs`,
-    [st.plan.plan_id, date, st.plan.user_id, workoutId, g.score, g.completion, g.on_target, g.consistency, source, summary, JSON.stringify({ ...inputs, pace_delta: g.pace_delta, hr_delta: g.hr_delta })],
+    [st.plan.plan_id, date, st.plan.user_id, workoutId, g.score, g.completion, g.on_target, g.consistency, source, summary,
+      JSON.stringify({ ...inputs, pace_delta: g.pace_delta, hr_delta: g.hr_delta, hr_low_delta: g.hr_low_delta, stride_delta: g.stride_delta, decoupling_pct: g.decoupling_pct, planned_mi: day.distance_mi })],
   );
   const r = rows[0] ?? st.grades.get(date)!;
   if (rows[0]) st.grades.set(date, { ...rows[0], kind: day.kind });
-  return { score: r.score, completion: r.completion, on_target: r.on_target, consistency: r.consistency, source: r.source, summary: r.summary, summary_source: r.summary_source, workout_id: r.workout_id, graded_at: r.graded_at };
+  return serveGrade(r);
+}
+
+/** Contract v3 §2: the run's 15 s series (≤ 960 rows) — validated, stored server-side for re-analysis. */
+const SERIES_COLS = ["t_s", "hr", "hr_age_s", "speed_mps", "speed_src", "incline_pct", "cadence_spm", "seg", "target_pace_s", "adjusted_pace_s", "cue"];
+const SPEED_SRCS = ["ftms", "watch", "gps", "pedometer"];
+const SERIES_CUES = ["none", "high", "rising", "low", "walk", "run_again", "unwind", "pace_fast", "pace_slow", "climb", "climb_down"];
+export function normalizeSeries(raw: unknown): { v: number; step_s: number; cols: string[]; rows: unknown[][] } | null {
+  if (raw == null) return null;
+  const bad = (field: string) => new RunPlanError("invalid_series", 400, { field });
+  if (typeof raw !== "object" || Array.isArray(raw)) throw bad("series");
+  const r = raw as Record<string, any>;
+  if (r.v !== 1) throw bad("v");
+  const step = Number(r.step_s);
+  if (!Number.isFinite(step) || step < 5 || step > 60) throw bad("step_s");
+  if (!Array.isArray(r.cols) || r.cols.length !== SERIES_COLS.length || r.cols.some((c: unknown, i: number) => c !== SERIES_COLS[i])) throw bad("cols");
+  if (!Array.isArray(r.rows) || r.rows.length > 960) throw bad("rows");
+  const x = (v: unknown, lo: number, hi: number) => (v == null || !Number.isFinite(Number(v)) || Number(v) < lo || Number(v) > hi ? null : Math.round(Number(v) * 1000) / 1000);
+  const rows = r.rows.map((row: unknown) => {
+    if (!Array.isArray(row) || row.length !== SERIES_COLS.length) throw bad("row");
+    const [t, hr, age, spd, src, inc, cad, seg, tgt, adj, cue] = row;
+    const tt = x(t, 0, 86400);
+    if (tt == null) throw bad("t_s");
+    return [tt, x(hr, 30, 240), x(age, 0, 3600), x(spd, 0, 12), SPEED_SRCS.includes(src) ? src : null, x(inc, -10, 40), x(cad, 0, 300), x(seg, 0, 200), x(tgt, 120, 2400), x(adj, 120, 2400), SERIES_CUES.includes(cue) ? cue : null];
+  });
+  return { v: 1, step_s: step, cols: SERIES_COLS, rows };
 }
 
 export async function submitGrade(userId: string, body: any, today: string) {
@@ -1400,8 +2033,62 @@ export async function submitGrade(userId: string, body: any, today: string) {
     rep_paces_s: Array.isArray(body.rep_paces_s) ? body.rep_paces_s.slice(0, 40).map((x: unknown) => n(x, 60, 2400)!) : undefined,
     easy_hr_drift_pct: n(body.easy_hr_drift_pct, -50, 100),
     avg_hr: n(body.avg_hr, 40, 230),
+    distance_source: (DISTANCE_SOURCES as readonly string[]).includes(body.distance_source) ? (body.distance_source as DistanceSource) : null,
+    derived: normalizeDerived(body.derived),
+    prescription_version: n(body.prescription_version, 0, 1_000_000),
   };
-  const grade = await storeGrade(st, date, typeof body.workout_id === "string" ? body.workout_id.slice(0, 255) : null, inputs, "phone");
+  // A bad series never costs the run its grade: drop it, keep the grade,
+  // and note why (the averages and derived block still grade the run).
+  let series: ReturnType<typeof normalizeSeries> = null;
+  try {
+    series = normalizeSeries(body.series);
+  } catch (e) {
+    if (!(e instanceof RunPlanError)) throw e;
+    inputs.series_rejected = String((e as any).extra?.field ?? "series");
+  }
+  // A series without the phone's decoupling: derive it here (Friel Pa:HR), so the learning still sees it.
+  const fromSeries = inputs.derived?.decoupling_pct == null ? seriesDecoupling(series) : null;
+  if (fromSeries) inputs.derived = { ...(inputs.derived ?? {}), decoupling_pct: fromSeries.decoupling_pct, avg_hr_settled: inputs.derived?.avg_hr_settled ?? fromSeries.avg_hr_settled };
+  if (inputs.easy_hr_drift_pct == null && inputs.derived?.decoupling_pct != null) inputs.easy_hr_drift_pct = inputs.derived.decoupling_pct;
+  const workoutId = typeof body.workout_id === "string" ? body.workout_id.slice(0, 255) : null;
+  // Mid-run changes (contract §6): a malformed list is dropped, never the grade.
+  const stored: StoredGradeInputs = inputs;
+  if (body.audibles != null) {
+    const ok = Array.isArray(body.audibles) && body.audibles.length <= 10 && body.audibles.every((a: any) => a && (AUDIBLE_KINDS as readonly string[]).includes(a.kind) && Number.isFinite(Number(a.at_s)) && Number(a.at_s) >= 0 && Number(a.at_s) <= 86400 && (a.detail == null || typeof a.detail === "string"));
+    if (ok) stored.audibles = body.audibles.map((a: any) => ({ kind: a.kind, at_s: Math.round(Number(a.at_s)), detail: typeof a.detail === "string" ? a.detail.slice(0, 200) : null }));
+    else stored.audibles_rejected = true;
+  }
+  let gradedDay: Day | undefined;
+  if (body.segments_override != null) {
+    const limits = dayLimits(date, st.days, planHistory(adaptContext(st)));
+    const chk = checkSegmentsOverride(day, body.segments_override, limits, st.bctx);
+    if (chk.ok) {
+      gradedDay = { ...day, segments: chk.segments, distance_mi: chk.distance_mi };
+      stored.segments_override = chk.segments;
+      // The phone's stats key on each block's `index` (original blocks keep
+      // theirs, added ones come after the last original), while the override
+      // is in run order: grade each stat against its block's POSITION here.
+      const raw = body.segments_override as any[];
+      const pos = new Map<number, number>();
+      raw.forEach((x, i) => { if (Number.isInteger(x?.index) && !pos.has(x.index)) pos.set(x.index, i); });
+      if (pos.size === raw.length && stored.segments) {
+        stored.segments = stored.segments.filter((sg) => pos.has(sg.index)).map((sg) => ({ ...sg, index: pos.get(sg.index)! }));
+      } else if (pos.size !== raw.length) {
+        // No usable indexes: positions are all there is (an older phone).
+        stored.override_index = "position";
+      }
+    } else stored.override_rejected = chk.field;
+  }
+  const grade = await storeGrade(st, date, workoutId, stored, "phone", gradedDay);
+  if (series || inputs.derived) {
+    await db.query(
+      `INSERT INTO run_plan_run_series (plan_id, user_id, local_date, workout_id, prescription_version, series, derived)
+       VALUES ($1, $2, $3::date, $4, $5, $6::jsonb, $7::jsonb)
+       ON CONFLICT (plan_id, local_date) DO UPDATE SET workout_id = EXCLUDED.workout_id, prescription_version = EXCLUDED.prescription_version,
+         series = COALESCE(EXCLUDED.series, run_plan_run_series.series), derived = COALESCE(EXCLUDED.derived, run_plan_run_series.derived), created_at = now()`,
+      [st.plan.plan_id, st.plan.user_id, date, workoutId, inputs.prescription_version ?? null, series ? JSON.stringify(series) : null, inputs.derived ? JSON.stringify(inputs.derived) : null],
+    );
+  }
   // Optional effort guess riding along (same as POST /effort for this workout).
   let effort: ServedEffort | null = null;
   if (body.effort != null) {
@@ -1651,12 +2338,12 @@ export async function rateEffort(userId: string, workoutId: string, body: any, t
     if (plan) {
       const st = await loadState(userId, today, { plan });
       const ctx = adaptContext(st);
-      const rated: RatedEffort = { workout_id: row.workout_id, local_date: row.local_date, effort_type: row.effort_type, guess: row.guess, user_rating: r };
+      const rated: RatedEffort = { workout_id: row.workout_id, local_date: row.local_date, effort_type: row.effort_type, guess: row.guess, user_rating: r, run_type: row.run_type };
       const drafts: ProposalDraft[] = [];
       const fat = effortFatigueProposal(ctx, rated);
       if (fat) drafts.push(fat);
-      const recent = await db.query<{ workout_id: string; local_date: string; effort_type: EffortType; guess: number; user_rating: number }>(
-        `SELECT workout_id, local_date::text AS local_date, effort_type, guess, user_rating FROM run_effort_ratings
+      const recent = await db.query<{ workout_id: string; local_date: string; effort_type: EffortType; guess: number; user_rating: number; run_type: string }>(
+        `SELECT workout_id, local_date::text AS local_date, effort_type, guess, user_rating, run_type FROM run_effort_ratings
           WHERE user_id = $1 AND effort_type = $2 AND user_rating IS NOT NULL ORDER BY local_date DESC, rated_at DESC LIMIT 4`,
         [userId, row.effort_type],
       );
@@ -1682,10 +2369,17 @@ async function runFormulaPassInState(st: PlanState, _trigger: Trigger): Promise<
   const ret = returnFromBreakProposal(ctx);
   if (ret) drafts.push(ret);
   else {
+    // Safety first (#22): fatigue and overdoing-it drafts claim their days before any pace draft.
+    drafts.push(...walkDayProposals(ctx));
     drafts.push(...missedRunProposals(ctx));
+    const hold = longRunHoldProposal(ctx);
+    if (hold) drafts.push(hold);
     const pace = paceUpdateProposal(ctx);
     if (pace) drafts.push(pace);
-    drafts.push(...walkDayProposals(ctx));
+    const easyPace = easyPaceProposal(ctx);
+    if (easyPace) drafts.push(easyPace);
+    const strides = strideProposal(ctx);
+    if (strides) drafts.push(strides);
   }
   const out = await createDrafts(st, drafts);
   const promo = await promotionProposal(st);
@@ -1697,6 +2391,16 @@ async function runFormulaPassInState(st: PlanState, _trigger: Trigger): Promise<
 async function createDrafts(st: PlanState, drafts: ProposalDraft[]): Promise<ServedProposal[]> {
   const out: ServedProposal[] = [];
   for (const d of drafts) {
+    // A safety draft supersedes unanswered pace proposals on its days (#22).
+    if (SAFETY_KINDS.has(d.kind) || (d.kind === "adjust" && d.dedupe_key?.startsWith("fatigue:"))) {
+      const dates = d.changes.map((c) => c.local_date);
+      const sup = st.pending.filter((p) => PACE_KINDS.has(p.kind) && p.changes.some((c) => dates.includes(c.local_date)));
+      if (sup.length) {
+        await db.query(`UPDATE run_plan_proposals SET status = 'superseded', decided_at = now() WHERE id = ANY($1::uuid[]) AND status IN ('pending', 'scheduled')`, [sup.map((p) => p.id)]);
+        for (const p of sup) await history(db, st.plan.plan_id, st.plan.user_id, "proposal_superseded", null, p.id, "A safety change took these days", dates);
+        st.pending = st.pending.filter((p) => !sup.includes(p));
+      }
+    }
     // Skip any that now overlap a newer pending one.
     const busy = new Set(st.pending.flatMap((p) => p.changes.map((c) => c.local_date)));
     if (d.changes.some((c) => busy.has(c.local_date))) continue;
@@ -1769,11 +2473,13 @@ async function promotionProposal(st: PlanState): Promise<ServedProposal | null> 
 /** A new fitness profile VDOT differing ≥ 2% from the plan's → pace_update proposal. */
 async function profilePaceProposal(userId: string, today: string): Promise<ServedProposal[]> {
   const st = await loadState(userId, today);
-  const v = st.profile?.vdot;
+  // The ENDURANCE VDOT (5K+ efforts first): a fast all-out mile must not move easy/long paces (audit #25).
+  const v = st.profile ? resolveVdot(st.profile).vdot : null;
   if (!v) return [];
   const eff = st.plan.baseline.vdot / (st.plan.baseline.pace_factor ?? 1);
   if (Math.abs(v / eff - 1) < 0.02) return [];
-  const paces = pacesFor(v, "vdot");
+  const sp = speedVdots(st.profile, v);
+  const paces = zone2Paces(pacesFor(v, "vdot", 1, sp), st.profile, st.bctx.hr);
   const bctx = { ...st.bctx, paces };
   const changes: ProposedChange[] = [];
   for (const d of dateRange(today, addDays(today, 14))) {
@@ -1792,7 +2498,7 @@ async function profilePaceProposal(userId: string, today: string): Promise<Serve
     changes,
     deviation_reason: "New fitness estimate (research rule 20).",
     dedupe_key: `vdot:${Math.round(v * 10)}:${st.profile?.computed_at ?? today}`,
-    plan_patch: { vdot: v, pace_factor: 1, prev: { vdot: st.plan.baseline.vdot, pace_factor: st.plan.baseline.pace_factor ?? 1 } } as any,
+    plan_patch: { vdot: v, pace_factor: 1, vdot_i: sp.i > v ? sp.i : null, vdot_r: sp.r > v ? sp.r : null, prev: { vdot: st.plan.baseline.vdot, pace_factor: st.plan.baseline.pace_factor ?? 1, vdot_i: st.plan.baseline.vdot_i ?? null, vdot_r: st.plan.baseline.vdot_r ?? null } } as any,
   });
   return p ? [p] : [];
 }
@@ -1875,13 +2581,39 @@ export async function getCoachContext(userId: string, today: string, back = 14, 
   const weekDone = dateRange(weekStart(today), addDays(today, -1)).filter((d) => past.find((x) => x.local_date === d)?.status === "done").length;
   const plan = servePlan(st, today);
   const effort = await effortSummary(userId, 10);
+  // Contract v3 §4: who the runner is and what each recent run SHOWED, so the model can reason from
+  // evidence (decoupling, zone-2 speed, RPE vs target), not just averages.
+  const exp = (plan as any).experience ?? (st.plan.baseline as any)?.experience ?? st.profile?.experience ?? null;
+  const hardCount = hardSessionsFor(st.plan.runs_per_week, st.gen.profile?.experience ?? null, st.settings.goals);
+  const recentRuns = [...st.grades.values()]
+    .filter((g) => g.local_date >= addDays(today, -back) && g.local_date < today)
+    .sort((a, b) => a.local_date.localeCompare(b.local_date))
+    .map((g) => {
+      const rec = gradeRecord(g, st);
+      return {
+        date: g.local_date, kind: rec.kind, score: g.score, on_target: g.on_target,
+        decoupling_pct: rec.decoupling_pct ?? null, z2_speed_settled_mps: rec.z2_speed_mps ?? null, avg_hr_settled: rec.avg_hr_settled ?? null,
+        stride_delta: rec.stride_delta ?? null, hr_low_delta: rec.hr_low_delta ?? null, rep_fade_pct: rec.rep_fade_pct ?? null,
+        rpe: rec.rpe ?? null, target_rpe: rec.target_rpe ?? null, distance_confidence: rec.distance_confidence,
+      };
+    });
   return {
     today,
     plan,
+    experience: exp,
+    experience_reason: (plan as any).experience_reason ?? null,
+    zones: st.bctx.hr.zones,
+    best_efforts: st.profile?.best_efforts ?? [],
+    resting_hr: st.profile?.resting_hr ?? null,
+    max_hr: st.profile?.max_hr ?? null,
+    hard_cap_reason: `${hardCount} hard session${hardCount === 1 ? "" : "s"}/week from ${st.plan.runs_per_week} runs/week and experience "${st.gen.profile?.experience ?? "unknown"}"`,
+    recent_runs: recentRuns,
+    target_rpe: TARGET_RPE,
     fitness_profile: st.profile,
     paces: st.bctx.paces,
     hr: { easy_ceiling: st.bctx.hr.easy_ceiling, tempo: st.bctx.hr.tempo, zones: st.bctx.hr.zones },
-    limits: { spike_limit_mi_by_date: limits, longest_run_30d_mi: Math.max(0, ...hist.filter((h) => h.local_date >= addDays(today, -30) && h.local_date < today).map((h) => h.distance_mi)), hard_sessions_per_week: hardSessionsFor(st.plan.runs_per_week, st.gen.profile?.experience ?? null, st.settings.goals) },
+    limits: { spike_limit_mi_by_date: limits, longest_run_30d_mi: Math.max(0, ...hist.filter((h) => h.local_date >= addDays(today, -30) && h.local_date < today).map((h) => h.distance_mi)), hard_sessions_per_week: athleteOf(st).hard_sessions_per_week },
+    athlete: athleteOf(st),
     past: past.map(slim),
     ahead: aheadDays.map(slim),
     checkins,
@@ -1894,6 +2626,35 @@ export async function getCoachContext(userId: string, today: string, back = 14, 
     formula_proposals: st.pending.filter((p) => p.source === "formula").map((p) => serveProposal(p)),
     goals: plan.goals,
     effort,
+  };
+}
+
+/**
+ * Who the coach is planning for (contract v3 §4, audit #8): level and why,
+ * zones, best efforts, resting / max HR, chronic load, and where the
+ * hard-session count comes from, so a model can see (and argue with) it.
+ */
+function athleteOf(st: PlanState) {
+  const p = st.gen.profile;
+  const w = Math.max(0, Math.floor(dayDiff(weekStart(st.settings.start_date), weekStart(st.today)) / 7));
+  const wk = planWeeks(st.settings, p, st.gen.paces, w + 1)[w];
+  const level = p?.experience ?? null;
+  const hard = wk?.hard ?? hardSessionsFor(st.plan.runs_per_week, level, st.settings.goals);
+  const byRuns = st.plan.runs_per_week <= 3 ? 1 : st.plan.runs_per_week <= 5 ? 2 : level === "experienced" ? 3 : 2;
+  return {
+    experience: level,
+    experience_reason: st.plan.baseline.experience_reason ?? null,
+    chronic_weekly_mi: chronicLoad(st.profile),
+    zones: st.gen.hr.zones,
+    easy_floor: st.gen.hr.easy_floor ?? null,
+    easy_ceiling: st.gen.hr.easy_ceiling,
+    best_efforts: (st.profile?.best_efforts ?? []).map((e) => ({ distance: e.distance, seconds: e.seconds, date: e.date ?? null, all_out: e.all_out ?? null })),
+    resting_hr: st.profile?.resting_hr ?? null,
+    max_hr: st.profile?.max_hr ?? null,
+    vdot: { endurance: st.plan.baseline.vdot, interval: st.plan.baseline.vdot_i ?? st.plan.baseline.vdot, rep: st.plan.baseline.vdot_r ?? st.plan.baseline.vdot },
+    hard_sessions_per_week: hard,
+    hard_cap_reason: `${hard}/week: the smallest of runs/week (${st.plan.runs_per_week} → ${byRuns}), level (${level ?? "unknown"}) and this week's volume (${wk ? wk.volume_mi : "?"} mi)${st.settings.hard_sessions != null ? `; plan lever ${st.settings.hard_sessions}` : ""}.`,
+    levers: st.plan.baseline.levers ?? null,
   };
 }
 
@@ -2090,4 +2851,155 @@ export async function nextRunFor(userId: string, today: string): Promise<{ date:
 export async function claimProposalNotification(id: string): Promise<boolean> {
   const r = await db.query(`UPDATE run_plan_proposals SET notified_at = now() WHERE id = $1 AND notified_at IS NULL AND status = 'pending' RETURNING 1`, [id]);
   return r.length > 0;
+}
+
+// ─── Flexible plans (Dec 2 2026, /p/mad-run-plans-flex-contract) ──────────
+
+function requireFlexible(st: PlanState): Schedule {
+  const sch = st.settings.schedule ?? normalizeSchedule(null);
+  if (sch.mode !== "flexible") throw new RunPlanError("not_flexible", 409);
+  return sch;
+}
+function flexDate(raw: unknown, today: string): string {
+  const date = raw == null || raw === "" ? today : raw;
+  // Plan ahead (§9): any day from today through today + 6.
+  if (!isIsoDate(date) || date < today || date > addDays(today, 6)) throw new RunPlanError("invalid_today", 400, { field: "date", reason: "today through today + 6" });
+  return date;
+}
+/** The check-in for `date` (latest), plus the fatigue signals. */
+async function readinessFor(st: PlanState, date: string): Promise<FlexReadiness> {
+  const rows = await db.query<{ energy: number | null; soreness: number | null; time_available_min: number | null }>(
+    `SELECT energy, soreness, time_available_min FROM run_plan_checkins WHERE user_id = $1 AND local_date = $2::date ORDER BY created_at DESC LIMIT 1`,
+    [st.plan.user_id, date],
+  );
+  const c = rows[0];
+  const sig = fatigueSignals(adaptContext(st));
+  return { energy: c?.energy ?? null, soreness: c?.soreness ?? null, time_available_min: c?.time_available_min ?? null, fatigue: sig.fatigue_flag, from_checkin: Boolean(c) };
+}
+function flexOptionsIn(st: PlanState, sch: Schedule, date: string, readiness: FlexReadiness, original: Day | null = null): { options: FlexOption[]; rest_bank: RestBank } {
+  const f = scheduleFields(st, st.today);
+  const bank = f.rest_bank ?? restBank(st.settings.runs_per_week, st.plan.start_date, st.today, st.runMiles ?? new Map());
+  return { rest_bank: bank, options: flexOptions({ date, vctx: adaptContext(st), bctx: st.bctx, schedule: sch, runs: st.runs, readiness, bank, zone2: f.zone2, original }) };
+}
+/** The day the plan had for `date` before the first still-applied flex pick that changed it (its `before`); null = none. */
+async function originalFlexDay(st: PlanState, date: string): Promise<Day | null> {
+  const rows = await db.query<{ changes: { local_date: string; before?: Day | null }[] }>(
+    `SELECT changes FROM run_plan_proposals
+      WHERE plan_id = $1 AND kind = 'flex_pick' AND status = 'applied'
+        AND changes @> jsonb_build_array(jsonb_build_object('local_date', $2::text))
+      ORDER BY created_at ASC LIMIT 1`,
+    [st.plan.plan_id, date],
+  );
+  return rows[0]?.changes?.find((c) => c.local_date === date)?.before ?? null;
+}
+
+/** GET /run-plans/flex/options: the options for a day (today … today + 6) on a flexible plan; 409 `not_flexible` on a fixed one. */
+export async function getFlexOptions(userId: string, today: string, rawDate: unknown) {
+  const date = flexDate(rawDate, today);
+  const st = await loadState(userId, today);
+  const sch = requireFlexible(st);
+  const readiness = await readinessFor(st, date);
+  const { options, rest_bank } = flexOptionsIn(st, sch, date, readiness, await originalFlexDay(st, date));
+  return { date, readiness, rest_bank, options };
+}
+
+/** Recompute the options, find `optionId` (409 `option_gone`), and store it as a `flex_pick` proposal. */
+async function flexProposalIn(st: PlanState, date: string, optionId: unknown, source: ProposalSource, reason?: string | null): Promise<ServedProposal> {
+  const sch = requireFlexible(st);
+  if (typeof optionId !== "string" || !optionId) throw new RunPlanError("option_gone", 409);
+  const { options } = flexOptionsIn(st, sch, date, await readinessFor(st, date), await originalFlexDay(st, date));
+  const o = options.find((x) => x.id === optionId);
+  if (!o) throw new RunPlanError("option_gone", 409, { option_ids: options.map((x) => x.id) });
+  const p = await createProposalInState(st, {
+    source,
+    kind: "flex_pick",
+    title: o.label,
+    reason: (reason && reason.trim()) || o.reason || o.label,
+    changes: [{ local_date: date, after: o.day }, ...o.changes.map((c) => ({ local_date: c.local_date, after: c.after }))],
+    deviation_reason: "Picked from today's options on a flexible plan (the week's sessions rearranged by code).",
+    dedupe_key: null,
+    extra_checks: { flex: { option_id: o.id, kind: o.kind, date, dropped: o.dropped, warnings: o.warnings } },
+  });
+  return p!;
+}
+
+/** POST /run-plans/flex/pick: the user's tap IS the decision: a `flex_pick` proposal (source user), applied at once. Undo as usual. */
+export async function flexPick(userId: string, today: string, rawDate: unknown, optionId: unknown) {
+  const date = flexDate(rawDate, today);
+  const st = await loadState(userId, today);
+  const p = await flexProposalIn(st, date, optionId, "user");
+  return applyProposal(userId, p.id, today);
+}
+
+/** POST /run-plans/flex/propose: the coach's suggestion, left PENDING for the user (source apple | anthropic). */
+export async function flexPropose(userId: string, today: string, rawDate: unknown, optionId: unknown, source: "apple" | "anthropic", reason?: string | null) {
+  const date = flexDate(rawDate, today);
+  const st = await loadState(userId, today);
+  return { proposal: await flexProposalIn(st, date, optionId, source, reason) };
+}
+
+/** Patterns / day notes are written ONLY here, after the user tapped Save (the coach can only suggest one). */
+async function writeSchedule(userId: string, today: string, summary: string, fn: (sch: Schedule) => Schedule): Promise<Schedule> {
+  return inTransaction(async (client) => {
+    const plan = await activePlan(userId, client);
+    if (!plan) throw new RunPlanError("no_plan", 404);
+    await lockPlan(client, plan.plan_id);
+    const cur = (await client.query<{ schedule: unknown }>(`SELECT schedule FROM run_plans WHERE plan_id = $1`, [plan.plan_id])).rows[0]?.schedule;
+    const prev = normalizeSchedule(cur);
+    const pruned = { ...prev, day_notes: prev.day_notes.filter((n) => n.local_date >= addDays(today, -7)) };
+    const next = fn(pruned);
+    await client.query(`UPDATE run_plans SET schedule = $2::jsonb, updated_at = now() WHERE plan_id = $1`, [plan.plan_id, JSON.stringify(next)]);
+    await history(client, plan.plan_id, userId, "schedule_changed", "user", null, summary, []);
+    return next;
+  });
+}
+function cleanNote(raw: unknown, code: string): string | null {
+  if (raw == null || raw === "") return null;
+  if (typeof raw !== "string" || raw.length > MAX_NOTE_CHARS) throw new RunPlanError(code, 400, { field: "note", max: MAX_NOTE_CHARS });
+  return raw.trim() || null;
+}
+const WEEKDAY_LONG = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+
+export async function addPattern(userId: string, today: string, body: any) {
+  const weekday = body?.weekday;
+  if (!Number.isInteger(weekday) || weekday < 0 || weekday > 6) throw new RunPlanError("invalid_pattern", 400, { field: "weekday" });
+  const kind = body?.kind as PatternKind;
+  if (!PATTERN_KINDS.includes(kind)) throw new RunPlanError("invalid_pattern", 400, { field: "kind" });
+  const note = cleanNote(body?.note, "invalid_pattern");
+  const source = body?.source == null ? "user" : body.source;
+  if (source !== "user" && source !== "coach") throw new RunPlanError("invalid_pattern", 400, { field: "source" });
+  const sch = await writeSchedule(userId, today, `Pattern saved: ${WEEKDAY_LONG[weekday]} ${kind}`, (s) => {
+    if (s.patterns.some((p) => p.weekday === weekday && p.kind === kind)) throw new RunPlanError("pattern_exists", 409);
+    if (s.patterns.length >= MAX_PATTERNS) throw new RunPlanError("too_many_patterns", 400, { max: MAX_PATTERNS });
+    const p: SchedulePattern = { id: `p_${randomBytes(4).toString("hex")}`, weekday, kind, note, source, created_at: new Date().toISOString() };
+    return { ...s, patterns: [...s.patterns, p] };
+  });
+  return { patterns: sch.patterns };
+}
+export async function deletePattern(userId: string, today: string, id: string) {
+  const sch = await writeSchedule(userId, today, "Pattern removed", (s) => {
+    if (!s.patterns.some((p) => p.id === id)) throw new RunPlanError("pattern_not_found", 404);
+    return { ...s, patterns: s.patterns.filter((p) => p.id !== id) };
+  });
+  return { patterns: sch.patterns };
+}
+export async function addDayNote(userId: string, today: string, body: any) {
+  const d = body?.local_date;
+  if (!isIsoDate(d) || d < today || d > addDays(today, 60)) throw new RunPlanError("invalid_day_note", 400, { field: "local_date" });
+  const kind = body?.kind as PatternKind;
+  if (!PATTERN_KINDS.includes(kind)) throw new RunPlanError("invalid_day_note", 400, { field: "kind" });
+  const note = cleanNote(body?.note, "invalid_day_note");
+  const sch = await writeSchedule(userId, today, `Day note saved: ${d} ${kind}`, (s) => {
+    const rest = s.day_notes.filter((n) => n.local_date !== d);
+    if (rest.length >= MAX_DAY_NOTES) throw new RunPlanError("too_many_day_notes", 400, { max: MAX_DAY_NOTES });
+    return { ...s, day_notes: [...rest, { local_date: d, kind, note }].sort((a, b) => a.local_date.localeCompare(b.local_date)) };
+  });
+  return { day_notes: sch.day_notes.filter((n) => n.local_date >= today) };
+}
+export async function deleteDayNote(userId: string, today: string, date: string) {
+  const sch = await writeSchedule(userId, today, `Day note removed: ${date}`, (s) => {
+    if (!s.day_notes.some((n) => n.local_date === date)) throw new RunPlanError("day_note_not_found", 404);
+    return { ...s, day_notes: s.day_notes.filter((n) => n.local_date !== date) };
+  });
+  return { day_notes: sch.day_notes.filter((n) => n.local_date >= today) };
 }

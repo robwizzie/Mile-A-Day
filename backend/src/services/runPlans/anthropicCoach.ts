@@ -1,6 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { PostgresService } from "../DbService.js";
-import { COACH_RULES_TEXT, DaySpec, OptionIntent } from "./engine.js";
+import { COACH_RULES_TEXT, DaySpec, OptionIntent, PATTERN_KINDS, MAX_NOTE_CHARS, addDays, isIsoDate } from "./engine.js";
 import {
   addAnthropicSpend,
   anthropicBudgetExhausted,
@@ -16,7 +16,9 @@ import {
   coachOptions,
   coachValidate,
   createProposal,
+  flexPropose,
   getCoachContext,
+  getFlexOptions,
   putCoachNotes,
 } from "./runPlanService.js";
 
@@ -70,6 +72,8 @@ Rules you must follow:
 - No medical, dosing, diet or calorie-deficit advice. Pain and illness are the runner's call; respond only through easier or shorter runs.
 - Notes are 1-3 sentences, no emoji.
 - If nothing should change, say so and submit nothing.
+- On a flexible plan (plan.schedule_mode "flexible"), plan today with day_options: look at the rest of the week (week_budget, rest_bank, zone2) before choosing, and propose with propose_option. Never pick or describe an option the code didn't return.
+- When the runner mentions something recurring ("I have something every Thursday night") or a one-off day ("I'm travelling on the 10th"), suggest saving it with suggest_pattern or suggest_day_note. Nothing is saved until the runner taps Save.
 
 ${COACH_RULES_TEXT}`;
 
@@ -137,14 +141,74 @@ export const COACH_TOOLS: Anthropic.Tool[] = [
     input_schema: {
       type: "object",
       additionalProperties: false,
-      required: ["kind", "title", "reason", "changes", "deviation_reason"],
+      required: ["kind", "title", "reason", "changes", "deviation_reason", "rule_ids", "evidence", "plan_patch"],
       properties: {
         kind: { type: "string", enum: ["adjust", "missed_run", "return_from_break", "pace_update", "checkin", "walk_day_earned", "walk_day_needed", "post_run", "weekly_review", "plan_build"] },
         title: { type: "string", description: "Short, e.g. 'Easy 4 mi instead of 5 x 800m'" },
         reason: { type: "string", description: "One sentence why" },
         changes: CHANGES_SCHEMA,
         deviation_reason: { type: ["string", "null"] },
+        rule_ids: { type: ["array", "null"], items: { type: "string" }, description: "Rule ids from the rules text this applies, e.g. [\"3\", \"6\"]" },
+        evidence: {
+          type: ["array", "null"],
+          description: "Numbers from the context this relies on; checked by the server.",
+          items: { type: "object", additionalProperties: false, required: ["metric", "value", "from"], properties: { metric: { type: "string" }, value: { type: "number" }, from: { type: "string" } } },
+        },
+        plan_patch: {
+          type: ["object", "null"],
+          description: "Plan-level levers (persist past the change window). changes may be [] when set.",
+          additionalProperties: false,
+          required: ["levers", "zone_refresh"],
+          properties: {
+            levers: {
+              type: ["object", "null"],
+              additionalProperties: false,
+              required: ["start_weekly_mi", "growth_mi", "hard_sessions", "long_target_mi"],
+              properties: { start_weekly_mi: { type: ["number", "null"] }, growth_mi: { type: ["number", "null"] }, hard_sessions: { type: ["integer", "null"] }, long_target_mi: { type: ["number", "null"] } },
+            },
+            zone_refresh: { type: ["boolean", "null"] },
+          },
+        },
       },
+    } as any,
+  },
+  {
+    name: "day_options",
+    description: "Flexible plans: a day's computed options (today through 6 days ahead; picking one locks that day). Each already fits the rest of the week and passed the HARD rules; one is recommended. Saves nothing.",
+    strict: true,
+    input_schema: { type: "object", additionalProperties: false, required: ["date"], properties: { date: { type: "string", description: "YYYY-MM-DD, today through today + 6" } } } as any,
+  },
+  {
+    name: "propose_option",
+    description: "Flexible plans: propose one option returned by day_options (by its id) for the runner to Apply or Keep. Pending until they decide.",
+    strict: true,
+    input_schema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["date", "option_id", "reason"],
+      properties: { date: { type: "string" }, option_id: { type: "string" }, reason: { type: "string", description: "One sentence why" } },
+    } as any,
+  },
+  {
+    name: "suggest_pattern",
+    description: "Suggest saving a recurring weekly pattern (rest = no run, busy = easy and at most 30 min, no_hard = no hard session or long run). Nothing is saved; the runner sees a Save card.",
+    strict: true,
+    input_schema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["weekday", "kind", "note"],
+      properties: { weekday: { type: "integer", description: "0 = Monday … 6 = Sunday" }, kind: { type: "string", enum: [...PATTERN_KINDS] }, note: { type: "string", description: "≤ 120 chars, e.g. 'Thursday nights'" } },
+    } as any,
+  },
+  {
+    name: "suggest_day_note",
+    description: "Suggest saving a one-off day note (rest, busy or no_hard) for a date from today to 60 days out. Nothing is saved; the runner sees a Save card.",
+    strict: true,
+    input_schema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["local_date", "kind", "note"],
+      properties: { local_date: { type: "string" }, kind: { type: "string", enum: [...PATTERN_KINDS] }, note: { type: "string" } },
     } as any,
   },
   {
@@ -169,8 +233,33 @@ const SYSTEM_BLOCKS: Anthropic.TextBlockParam[] = [{ type: "text", text: SYSTEM,
 const strip = <T extends Record<string, unknown>>(o: T) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== null)) as Partial<T>;
 const cleanSpec = (d: any): DaySpec => strip(d ?? {}) as unknown as DaySpec;
 
-async function runTool(userId: string, today: string, name: string, input: any, proposals: ServedProposal[], notes: { n: number }, kind: AnthropicKind): Promise<unknown> {
+export interface PatternSuggestion { weekday: number; kind: string; note: string }
+export interface DayNoteSuggestion { local_date: string; kind: string; note: string }
+interface Suggestions { patterns: PatternSuggestion[]; day_notes: DayNoteSuggestion[] }
+
+async function runTool(userId: string, today: string, name: string, input: any, proposals: ServedProposal[], notes: { n: number }, kind: AnthropicKind, sugg: Suggestions = { patterns: [], day_notes: [] }): Promise<unknown> {
   switch (name) {
+    case "day_options":
+      return getFlexOptions(userId, today, input.date);
+    case "propose_option": {
+      const r = await flexPropose(userId, today, input.date, input.option_id, "anthropic", typeof input.reason === "string" ? input.reason.slice(0, 600) : null);
+      proposals.push(r.proposal);
+      return { ok: true, proposal_id: r.proposal.id, checks: r.proposal.checks };
+    }
+    case "suggest_pattern": {
+      const w = input.weekday;
+      if (!Number.isInteger(w) || w < 0 || w > 6 || !PATTERN_KINDS.includes(input.kind)) throw new RunPlanError("invalid_pattern", 400);
+      if (sugg.patterns.length >= 3) throw new RunPlanError("too_many_suggestions", 400);
+      sugg.patterns.push({ weekday: w, kind: input.kind, note: String(input.note ?? "").slice(0, MAX_NOTE_CHARS) });
+      return { ok: true, shown_to_runner: true, saved: false };
+    }
+    case "suggest_day_note": {
+      const d = input.local_date;
+      if (!isIsoDate(d) || d < today || d > addDays(today, 60) || !PATTERN_KINDS.includes(input.kind)) throw new RunPlanError("invalid_day_note", 400);
+      if (sugg.day_notes.length >= 3) throw new RunPlanError("too_many_suggestions", 400);
+      sugg.day_notes.push({ local_date: d, kind: input.kind, note: String(input.note ?? "").slice(0, MAX_NOTE_CHARS) });
+      return { ok: true, shown_to_runner: true, saved: false };
+    }
     case "build_day":
       return coachBuildDay(userId, today, input.local_date, cleanSpec(input.day));
     case "options":
@@ -180,7 +269,19 @@ async function runTool(userId: string, today: string, name: string, input: any, 
     case "estimate":
       return coachEstimate(userId, input.distance, null);
     case "submit_proposal": {
-      const p = await createProposal(userId, { source: "anthropic", kind: input.kind ?? (kind === "checkin" ? "checkin" : "adjust"), title: String(input.title ?? ""), reason: String(input.reason ?? ""), changes: (input.changes ?? []).map((c: any) => ({ local_date: c.local_date, spec: cleanSpec(c.after) })), deviation_reason: input.deviation_reason ?? null }, today);
+      const pp = input.plan_patch;
+      const levers = pp?.levers ? strip(pp.levers) : null;
+      const p = await createProposal(userId, {
+        source: "anthropic",
+        kind: input.kind ?? (kind === "checkin" ? "checkin" : "adjust"),
+        title: String(input.title ?? ""),
+        reason: String(input.reason ?? ""),
+        changes: (input.changes ?? []).map((c: any) => ({ local_date: c.local_date, spec: cleanSpec(c.after) })),
+        deviation_reason: input.deviation_reason ?? null,
+        rule_ids: input.rule_ids ?? undefined,
+        evidence: input.evidence ?? undefined,
+        plan_patch: (levers && Object.keys(levers).length) || pp?.zone_refresh === true ? { levers: levers && Object.keys(levers).length ? levers : null, zone_refresh: pp?.zone_refresh === true } : null,
+      }, today);
       proposals.push(p);
       return { ok: true, proposal_id: p.id, checks: p.checks };
     }
@@ -202,7 +303,7 @@ export interface AnthropicRunInput {
   trigger?: string | null;
 }
 
-export async function runAnthropicCoach(userId: string, input: AnthropicRunInput): Promise<{ reply: string | null; proposals: ServedProposal[]; notes_updated: number; call_id: string | null }> {
+export async function runAnthropicCoach(userId: string, input: AnthropicRunInput): Promise<{ reply: string | null; proposals: ServedProposal[]; notes_updated: number; call_id: string | null; pattern_suggestions: PatternSuggestion[]; day_note_suggestions: DayNoteSuggestion[] }> {
   if (!ANTHROPIC_KINDS.includes(input.kind)) throw new RunPlanError("invalid_source", 400, { field: "kind" });
   const status = await getAiStatus(userId);
   if (status.ai_mode !== "anthropic") throw new RunPlanError("ai_unavailable", 503, { reason: "mode_not_anthropic" });
@@ -227,10 +328,12 @@ export async function runAnthropicCoach(userId: string, input: AnthropicRunInput
     post_run: "The runner just finished a run. Write the grade summary for it (write_notes) and propose changes for the coming days only if needed.",
     notes: "Write Flamey's notes for the next 7 days (write_notes).",
   }[input.kind];
-  const userText = `${task}\n\nRunner context (JSON):\n${JSON.stringify(ctxNoRules)}${checkin ? `\n\nCheck-in:\n${JSON.stringify(checkin)}` : ""}${input.message ? `\n\nRunner's message:\n${input.message.slice(0, 2000)}` : ""}`;
+  const evidence = "recent_runs carries what each run showed: decoupling_pct (speed/HR drift first vs second half; < 5% solid, > 10% the distance is still a stretch), z2_speed_settled_mps (the speed the runner holds zone 2 at once warmed up), stride_delta and hr_low_delta (< 0 = the dose was easier than meant), rpe vs target_rpe. Base every proposal on these numbers and name them in the reason.";
+  const userText = `${task}\n${evidence}\n\nRunner context (JSON):\n${JSON.stringify(ctxNoRules)}${checkin ? `\n\nCheck-in:\n${JSON.stringify(checkin)}` : ""}${input.message ? `\n\nRunner's message:\n${input.message.slice(0, 2000)}` : ""}`;
   const messages: Anthropic.MessageParam[] = [{ role: "user", content: userText }];
   const proposals: ServedProposal[] = [];
   const notes = { n: 0 };
+  const sugg: Suggestions = { patterns: [], day_notes: [] };
   const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
   const toolLog: { name: string; ok: boolean }[] = [];
   let reply: string | null = null;
@@ -273,7 +376,7 @@ export async function runAnthropicCoach(userId: string, input: AnthropicRunInput
       for (const block of res.content) {
         if (block.type !== "tool_use") continue;
         try {
-          const out = await runTool(userId, input.today, block.name, block.input, proposals, notes, input.kind);
+          const out = await runTool(userId, input.today, block.name, block.input, proposals, notes, input.kind, sugg);
           toolLog.push({ name: block.name, ok: true });
           results.push({ type: "tool_result", tool_use_id: block.id, content: JSON.stringify(out).slice(0, 60_000) });
         } catch (e: any) {
@@ -306,8 +409,8 @@ export async function runAnthropicCoach(userId: string, input: AnthropicRunInput
     error,
     proposal_ids: proposals.map((p) => p.id),
   });
-  if (error && !reply && !proposals.length) throw new RunPlanError("ai_unavailable", 503, { reason: "provider_error", call_id: callId });
-  return { reply, proposals, notes_updated: notes.n, call_id: callId };
+  if (error && !reply && !proposals.length && !sugg.patterns.length && !sugg.day_notes.length) throw new RunPlanError("ai_unavailable", 503, { reason: "provider_error", call_id: callId });
+  return { reply, proposals, notes_updated: notes.n, call_id: callId, pattern_suggestions: sugg.patterns, day_note_suggestions: sugg.day_notes };
 }
 
 export const ANTHROPIC_BACKGROUND_MIN_HOURS = 6;

@@ -18,6 +18,9 @@ router.get("/fitness-profile", c.getProfile);
 router.put("/fitness-profile", c.putProfile);
 
 router.post("/preview", c.preview);
+router.post("/draft/build-day", c.draftBuildDay);
+router.post("/draft/validate", c.draftValidate);
+router.get("/weekly-report", c.weeklyReport);
 router.post("/", c.create);
 router.get("/current", c.current);
 router.patch("/current", c.update);
@@ -32,6 +35,15 @@ router.post("/proposals/:id/apply", c.apply);
 router.post("/proposals/:id/apply-after-run", c.applyAfterRun);
 router.post("/proposals/:id/decline", c.decline);
 router.post("/proposals/:id/undo", c.undo);
+
+// Flexible plans (Dec 2 2026, /p/mad-run-plans-flex-contract).
+router.get("/flex/options", c.flexOptions);
+router.post("/flex/pick", c.flexPick);
+router.post("/flex/propose", c.flexPropose);
+router.post("/patterns", c.addPattern);
+router.delete("/patterns/:id", c.deletePattern);
+router.post("/day-notes", c.addDayNote);
+router.delete("/day-notes/:local_date", c.deleteDayNote);
 
 router.post("/open", c.open);
 router.post("/checkins", c.checkin);

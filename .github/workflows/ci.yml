@@ -473,6 +473,14 @@ jobs:
       # overseer set_plan only with confirmed_in_chat on the admin's own plan.
       - name: Run Plans v2 check
         run: node scripts/run-plans-v2-check.mjs
+      # Flexible plans (Dec 2 2026): the rest bank (caps, earn rates, missed
+      # days), busy days + rest / busy / no_hard patterns in the generator,
+      # flexOptions (never two hard days in a row, the Wednesday case, drop
+      # order, make-up capped, every option passes validateChanges), pick =
+      # a flex_pick proposal applied at once (undo restores), propose pending,
+      # patterns / day notes, grade segments_override accepted / rejected.
+      - name: Run Plans flexible-plan check
+        run: node scripts/run-plans-flex-check.mjs
       # Overseer tools on the admin connector (list_run_plans, get_run_plan_detail,
       # get_coach_calls, review_note, propose_plan_change, set_plan) through the
       # MCP SDK: non-admins refused by every tool, read-only sign-ins can't
