@@ -334,7 +334,9 @@ const FLEX = "rpf-flex";
 const FIX = "rpf-fix";
 const AIU = "rpf-ai";
 const ADMIN = "rpf-admin";
-const ALL = [FLEX, FIX, AIU, ADMIN];
+// One runner per weekday: the plan's shape (and so the options) depends on the day the check runs.
+const WEEK = [0, 1, 2, 3, 4, 5, 6].map((i) => `rpf-wd${i}`);
+const ALL = [FLEX, FIX, AIU, ADMIN, ...WEEK];
 const today = new Date().toISOString().slice(0, 10);
 const month = C.currentMonth();
 const savedKey = process.env.ANTHROPIC_API_KEY;
@@ -363,6 +365,31 @@ async function callCtl(fn, userId, { body = {}, query = {}, params = {}, method 
 }
 const dayRow = async (uid, d) => (await db.query(`SELECT d.version, d.day FROM run_plan_days d JOIN run_plans p ON p.plan_id = d.plan_id WHERE p.user_id = $1 AND p.status = 'active' AND d.local_date = $2::date`, [uid, d]))[0];
 const GOALS = [{ type: "distance_time", distance: "5k", target_s: 1320 }];
+/** A recent 6 mi run so the spike guard allows the long run. */
+async function seedRun(id, day) {
+  const d = E.addDays(day, -9);
+  const end = `${d}T12:00:00.000Z`;
+  await uploadWorkouts(id, [{ workoutId: `rpf-w-${id}`, distance: 6, localDate: d, date: end, timezoneOffset: 0, workoutType: "running", deviceEndDate: end, calories: 600, totalDuration: 3600, splits: [] }]);
+}
+/**
+ * What must hold after "Your own run" is picked for a day, whatever the weekday:
+ * it's current, the plan's own day stays first and recommended, "Let the plan
+ * decide" comes last and puts the plan's day back. When the pick dropped
+ * nothing the whole list is unchanged (a dropped run's miles are carried onto
+ * the easy days left, which renames them).
+ */
+function afterOwnPick(opt, pick, after) {
+  const ids = (x) => x.options.map((o) => o.id);
+  const auto = after.options[after.options.length - 1];
+  return [
+    after.options.find((o) => o.current)?.id,
+    after.options.find((o) => o.recommended)?.id === opt.options.find((o) => o.recommended).id,
+    ids(after)[0] === ids(opt)[0],
+    [auto?.id, auto?.day.title, auto?.day.flex_locked],
+    pick.dropped.length > 0 || ids(after).join(",") === [...ids(opt), "auto"].join(","),
+  ];
+}
+const afterOwnPickOk = (planDay) => ["own", true, true, ["auto", planDay.title, false], true];
 
 async function main() {
   await cleanup();
@@ -377,12 +404,7 @@ async function main() {
   }
   await db.query(`UPDATE users SET role = 'admin' WHERE user_id = $1`, [ADMIN]);
   for (const id of [FLEX, FIX, AIU]) await S.putProfile(id, PROFILE, today);
-  // A recent 6 mi run so the spike guard allows the long run.
-  for (const id of [FLEX, FIX, AIU]) {
-    const d = E.addDays(today, -9);
-    const end = `${d}T12:00:00.000Z`;
-    await uploadWorkouts(id, [{ workoutId: `rpf-w-${id}`, distance: 6, localDate: d, date: end, timezoneOffset: 0, workoutType: "running", deviceEndDate: end, calories: 600, totalDuration: 3600, splits: [] }]);
-  }
+  for (const id of [FLEX, FIX, AIU]) await seedRun(id, today);
 
   console.log("\n— settings: schedule_mode + busy_days (create / preview / PATCH)");
   await rejects("busy_days out of range → invalid_busy_days", () => S.previewPlan(FIX, { goals: GOALS, runs_per_week: 4, difficulty: 3, walk_mode: "built_in", busy_days: [7] }, today), "invalid_busy_days");
@@ -417,9 +439,8 @@ async function main() {
   check("pick → a flex_pick proposal from the user, applied at once (undo window)", [picked.proposal.kind, picked.proposal.source, picked.proposal.status, Boolean(picked.proposal.undo_until)], ["flex_pick", "user", "applied", true]);
   check("…returns today's served day, now your own run", [picked.days.find((d) => d.local_date === today)?.title, picked.days.find((d) => d.local_date === today)?.spec.own_run], ["Your own run", true]);
   const after = await S.getFlexOptions(FLEX, today, today);
-  const recBefore = opt.options.find((o) => o.recommended).id;
-  check("after a pick: it's marked current, the recommendation and order stay the plan's (minus sessions the pick dropped, + auto last: today is locked)", [after.options.find((o) => o.current)?.id, after.options.find((o) => o.recommended)?.id, after.options.map((o) => o.id).join(",") === [...opt.options.map((o) => o.id).filter((id) => !pick.dropped.some((x) => id.endsWith(`:${x.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")}`))), "auto"].join(",")], ["own", recBefore, true]);
-  check("each option carries its minutes", after.options.every((o) => typeof o.minutes === "number" && (o.kind === "rest" ? o.minutes === 0 : o.minutes > 0)), true);
+  check("after a pick: it's marked current, the plan's day stays first and recommended, auto (last: today is locked) puts it back, the list unchanged unless the pick dropped a run", afterOwnPick(opt, pick, after), afterOwnPickOk(before.day));
+  check("each option carries its minutes", after.options.every((o) => typeof o.minutes === "number" && (o.day.kind === "walk" ? o.minutes === 0 : o.minutes > 0)), true);
   const undone = await S.undoProposal(FLEX, picked.proposal.id, today);
   const restored = await dayRow(FLEX, today);
   check("undo restores today's day", [undone.proposal.status, restored.day.title, restored.day.kind], ["undone", before.day.title, before.day.kind]);
@@ -430,6 +451,26 @@ async function main() {
   const wrongSrc = await callCtl(Ctl.flexPropose, FLEX, { body: { today, date: today, option_id: opt2.options[0].id, source: "anthropic" } });
   check("…source must match the runner's AI mode", [wrongSrc.status, wrongSrc.body?.error], [403, "ai_mode_mismatch"]);
   await S.declineProposal(FLEX, prop.body.proposal.id, today);
+
+  console.log("\n— the same pick on every weekday (the check must not depend on the day it runs)");
+  for (const [i, id] of WEEK.entries()) {
+    const day = E.addDays(today, i);
+    await S.putProfile(id, PROFILE, day);
+    await seedRun(id, day);
+    await S.createPlan(id, { goals: GOALS, runs_per_week: 7, difficulty: 3, walk_mode: "built_in", schedule_mode: "flexible" }, day);
+    const planDay = (await dayRow(id, day)).day;
+    const o0 = await S.getFlexOptions(id, day, day);
+    const own = o0.options.find((o) => o.id === "own");
+    const forModel = JSON.stringify(await A.dayOptionsForModel(id, day, day));
+    check(`${E.weekdayName(day)}: day_options reaches the coach whole (same options, under the tool result limit)`, [JSON.parse(forModel).options.map((o) => o.id).join(","), forModel.length < A.MAX_TOOL_RESULT_CHARS], [o0.options.map((o) => o.id).join(","), true]);
+    console.log(`      (${forModel.length} chars; ${JSON.stringify(o0).length} with every moved day in full)`);
+    await S.flexPick(id, day, day, "own");
+    const o1 = await S.getFlexOptions(id, day, day);
+    check(`${E.weekdayName(day)} (${planDay.title}): own run picked → the plan's day stays first, recommended and what auto restores`, afterOwnPick(o0, own, o1), afterOwnPickOk(planDay));
+    const back = await S.flexPick(id, day, day, "auto");
+    const restored = back.days.find((d) => d.local_date === day);
+    check("…and picking auto puts it back, unlocked", [restored?.title, restored?.kind, Boolean(restored?.flex_locked)], [planDay.title, planDay.kind, false]);
+  }
 
   console.log("\n— plan ahead + locks (§9): a pick two days out locks that day");
   {

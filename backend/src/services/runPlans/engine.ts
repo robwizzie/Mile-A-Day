@@ -3956,6 +3956,19 @@ export function flexOptions(input: FlexInput): FlexOption[] {
     // An own run is a pick, not one of the week's sessions: it's never offered back.
     else if (isRun(day.kind) && !day.spec?.own_run) allItems.push({ date: d, day: day.flex_locked ? { ...day, flex_locked: undefined } : day });
   }
+  // An own run REPLACED the plan's easy day (`own` consumes it), so that
+  // session is in no slot any more. It stays the day's first option and the
+  // recommendation (and what "Let the plan decide" puts back): without it a
+  // one-of-a-kind day (Friday's recovery run, the last run of the week) made
+  // the long run or a rest day "Suggested" after the pick (Dec 4 2026).
+  {
+    const own = days.get(date);
+    const orig = input.original;
+    if (own?.spec?.own_run && !done.has(date) && orig && isRun(orig.kind) && !orig.is_key && !orig.spec?.own_run && !allItems.some((i) => i.day.kind === orig.kind && i.day.title === orig.title)) {
+      allItems.push({ date, day: { ...orig, flex_locked: undefined, flex_dropped: undefined, flex_carry_mi: undefined } });
+      allItems.sort((x, y) => x.date.localeCompare(y.date));
+    }
+  }
   // A race stays on its date: neither moved nor replaced.
   const pinned = new Set(allItems.filter((i) => i.day.kind === "race" && !i.day.spec?.test).map((i) => i.date));
   const items = allItems.filter((i) => !pinned.has(i.date));
