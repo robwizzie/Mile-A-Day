@@ -211,7 +211,8 @@ Details: docs/conventions/ios.md § Run Clubs
 - Wire strings (`style`, `activity`, `join_policy`, `viewer.status`/`role`) stay `String`, read through `RunClub` computed flags and `ClubCopy`; unknown values must still draw.
 - Starting a club is Plus (`PlusStore.shared.isPlus`, the server decides); never sell club perks outside the paywall.
 - The club feed reuses `PostCardView`/`ActivityCardView` (`ClubFeedSection`), never marks `HypeLedger`, and keeps report + block on every post, "Remove from club" for staff and `ClubReportSheet` on the club (1.2).
-- Club pushes (`club_invite`, `club_join_request`, `club_request_approved`, `club_post`) route via `NotificationDestination.club`; declare `ClientFeatures.runClubsV1`; club links (`/c/<slug>`, `mileaday://c/<slug>`) go through `ClubDeepLink` then `MAD_SwitchTab` 3.
+- Club Updates (`ClubUpdatesSection`, the club page's first tab): cards are `ClubMessageCard` + `ClubPollView`, replies `ClubThreadView`, writing `ClubComposeView(preset:)`; what the viewer may do comes from the server (`can_post`, `can_announce`, `can_delete`, `can_pin`), never from the role on the phone; every message and reply keeps Report (`ClubReportSheet(target:)`, removed from screen on success) and Block (1.2); declare `ClientFeatures.clubUpdatesV1`.
+- Club pushes (`club_invite`, `club_join_request`, `club_request_approved`, `club_post`, `club_announcement`, `club_message`, `club_reply`) route via `NotificationDestination.club`; declare `ClientFeatures.runClubsV1`; club links (`/c/<slug>`, `mileaday://c/<slug>`) go through `ClubDeepLink` then `MAD_SwitchTab` 3.
 
 ## Auth / Session
 Details: docs/conventions/ios.md § Auth / Session

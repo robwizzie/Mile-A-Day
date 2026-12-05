@@ -7,7 +7,7 @@ struct ClubDetailView: View {
     /// What the list already knew, drawn at once while the full club loads.
     var preview: RunClub? = nil
 
-    private enum Page: String, Hashable { case feed, board, stats }
+    private enum Page: String, Hashable { case updates, feed, board, stats }
 
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var store = ClubStore.shared
@@ -18,7 +18,7 @@ struct ClubDetailView: View {
     @State private var owners: [ClubPerson] = []
     @State private var loadFailure: ClubFailure?
     @State private var failure: ClubFailure?
-    @State private var page: Page = .feed
+    @State private var page: Page = .updates
     @State private var reloadToken = 0
     @State private var isJoining = false
 
@@ -45,12 +45,16 @@ struct ClubDetailView: View {
                         MADPillPicker(
                             selection: $page,
                             options: [
-                                .init(id: Page.feed, title: String(localized: "Feed"), systemImage: "square.stack.fill"),
-                                .init(id: Page.board, title: String(localized: "Board"), systemImage: "trophy.fill"),
-                                .init(id: Page.stats, title: String(localized: "Stats"), systemImage: "chart.bar.fill"),
+                                // Four pages: titles only, so they fit a 320pt screen.
+                                .init(id: Page.updates, title: String(localized: "Updates")),
+                                .init(id: Page.feed, title: String(localized: "Feed")),
+                                .init(id: Page.board, title: String(localized: "Board")),
+                                .init(id: Page.stats, title: String(localized: "Stats")),
                             ]
                         )
                         switch page {
+                        case .updates:
+                            ClubUpdatesSection(club: club, reloadToken: reloadToken) { openProfile($0.asBackendUser) }
                         case .feed:
                             ClubFeedSection(club: club, reloadToken: reloadToken) { showSharePost = true }
                         case .board:

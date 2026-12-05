@@ -164,6 +164,11 @@ enum ClientFeatures {
     /// devices that declare this.
     static let runClubsV1 = "run_clubs_v1"
 
+    /// This build has a club's Updates (messages, announcements, polls,
+    /// replies) and routes `club_announcement`, `club_message` and
+    /// `club_reply` pushes to the club's page.
+    static let clubUpdatesV1 = "club_updates_v1"
+
     static let supported: [String] = [
         friendRequestV2, collabTagV1, ghostFriendRaceV1, postWindowV1, buddyWalksV1,
         weeklyChallengeV1, communityGoalV1, referralsV1, buddyGroupPostV1, buddyJoinRequestV1, activityDigestV1,
@@ -176,5 +181,6 @@ enum ClientFeatures {
         specialEventsV1,
         buddyOutAlertV1,
         runClubsV1,
+        clubUpdatesV1,
     ]
 }

@@ -29,6 +29,8 @@ struct RunClub: Decodable, Identifiable, Hashable {
     var join_policy: String
     var visibility: String?
     var members_can_invite: Bool?
+    /// Whether plain members may post in Updates. Absent on older servers = yes.
+    var members_can_post: Bool?
     var home_label: String?
     let is_partner: Bool?
     let is_official: Bool?
@@ -354,6 +356,23 @@ struct ClubFailure: Error, Identifiable {
         case "removed_by_club": return String(localized: "The club removed this post, so it can't be shared again.")
         case "description_not_allowed", "description_characters", "home_label_not_allowed", "home_label_characters":
             return String(localized: "Some of that wording can't be used. Try changing it.")
+        case "staff_only": return String(localized: "Only owners and admins can post announcements and polls.")
+        case "posting_closed": return String(localized: "Only owners and admins can post in this club right now. You can still reply.")
+        case "body_required": return String(localized: "Write something, or add a photo.")
+        case "body_too_long", "reply_too_long": return String(localized: "That's too long. Try trimming it.")
+        case "body_not_allowed", "body_characters", "reply_not_allowed", "reply_characters",
+             "poll_option_not_allowed", "poll_option_characters":
+            return String(localized: "Some of that wording can't be used. Try changing it.")
+        case "reply_required": return String(localized: "Write a reply first.")
+        case "poll_options_too_few": return String(localized: "A poll needs at least 2 options.")
+        case "poll_options_too_many": return String(localized: "A poll can have up to 6 options.")
+        case "poll_options_duplicate": return String(localized: "Two options are the same.")
+        case "poll_options_invalid", "poll_option_too_long": return String(localized: "Check the poll options. Each needs a few words, up to 60 characters.")
+        case "poll_closes_invalid": return String(localized: "Pick a closing time in the future.")
+        case "poll_closed": return String(localized: "This poll has closed.")
+        case "message_not_found", "reply_not_found": return String(localized: "That's no longer here.")
+        case "own_content": return String(localized: "You can't report something you posted.")
+        case "image_too_large": return String(localized: "That photo is too large. Try another.")
         case "rate_limited": return String(localized: "That's a lot at once. Try again in a little while.")
         default: return String(localized: "That didn't work. Check your connection and try again.")
         }
@@ -586,5 +605,249 @@ final class ClubStore: ObservableObject {
         limits = nil
         hasLoaded = false
         loadFailed = false
+    }
+}
+
+// MARK: - Updates (messages, announcements, polls)
+
+/// One thing said in a club's Updates. `kind` and `notice` stay strings so a
+/// value a later server adds still draws (as a plain message).
+struct ClubMessage: Decodable, Identifiable, Hashable {
+    struct Author: Decodable, Hashable {
+        let user_id: String
+        let username: String?
+        let first_name: String?
+        let last_name: String?
+        let profile_image_url: String?
+        /// owner | admin | member, nil once they've left the club.
+        let role: String?
+
+        var person: ClubPerson {
+            ClubPerson(
+                user_id: user_id, username: username, first_name: first_name, last_name: last_name,
+                profile_image_url: profile_image_url, current_streak: nil, role: role,
+                is_friend: nil, is_current_user: nil)
+        }
+    }
+
+    struct Poll: Decodable, Hashable {
+        struct Option: Decodable, Identifiable, Hashable {
+            let option_id: String
+            let label: String
+            var votes: Int
+            var viewer_voted: Bool
+            var id: String { option_id }
+        }
+
+        let multi: Bool
+        let closes_at: String?
+        let closed: Bool
+        /// People who voted (not votes: a multi-choice poll has more votes than people).
+        var voters: Int
+        var options: [Option]
+
+        var viewerHasVoted: Bool { options.contains { $0.viewer_voted } }
+        var totalVotes: Int { options.reduce(0) { $0 + $1.votes } }
+    }
+
+    let message_id: String
+    let club_id: String
+    /// message | announcement | poll
+    let kind: String
+    /// cancelled | changed, on an announcement about a run.
+    let notice: String?
+    let body: String
+    let image_url: String?
+    let image_aspect: Double?
+    let created_at: String
+    var pinned: Bool
+    let author: Author
+    let is_self: Bool
+    let can_delete: Bool
+    let can_pin: Bool
+    var reply_count: Int
+    var poll: Poll?
+
+    var id: String { message_id }
+    var isAnnouncement: Bool { kind == "announcement" }
+    var isPoll: Bool { kind == "poll" && poll != nil }
+    var imageURL: URL? { ProfileImageService.fullImageURL(for: image_url) }
+}
+
+struct ClubReply: Decodable, Identifiable, Hashable {
+    let reply_id: String
+    let message_id: String
+    let content: String
+    let created_at: String
+    let author: ClubMessage.Author
+    let is_self: Bool
+    let can_delete: Bool
+    var id: String { reply_id }
+}
+
+struct ClubMessagesResponse: Decodable {
+    let pinned: ClubMessage?
+    let items: [ClubMessage]
+    let next_before: String?
+    let can_post: Bool?
+    let can_announce: Bool?
+}
+
+struct ClubRepliesResponse: Decodable {
+    let message: ClubMessage
+    let replies: [ClubReply]
+    let has_more: Bool
+}
+
+/// What the composer sends.
+struct ClubMessageDraft {
+    var kind = "message"
+    var notice: String?
+    var body = ""
+    var image: UIImage?
+    var pollOptions: [String] = []
+    var pollMulti = false
+    var pollClosesAt: Date?
+}
+
+extension ClubService {
+    private struct MessageEnvelope: Decodable { let message: ClubMessage }
+    private struct ReplyEnvelope: Decodable { let reply: ClubReply }
+    private struct ErrorBody: Decodable { let error: String? }
+
+    static func messages(clubId: String, before: String? = nil, limit: Int = 20) async throws -> ClubMessagesResponse {
+        let q = query([("limit", String(limit)), ("before", before)])
+        return try await APIClient.fancyFetch(endpoint: "/clubs/\(clubId)/messages\(q)", responseType: ClubMessagesResponse.self)
+    }
+
+    static func deleteMessage(clubId: String, messageId: String) async throws {
+        _ = try await APIClient.fancyFetch(
+            endpoint: "/clubs/\(clubId)/messages/\(messageId)", method: .DELETE, responseType: OK.self)
+    }
+
+    static func pinMessage(clubId: String, messageId: String, pinned: Bool) async throws -> ClubMessage {
+        try await APIClient.fancyFetch(
+            endpoint: "/clubs/\(clubId)/messages/\(messageId)/pin", method: .POST,
+            body: try json(["pinned": pinned]), responseType: MessageEnvelope.self
+        ).message
+    }
+
+    static func vote(clubId: String, messageId: String, optionIds: [String]) async throws -> ClubMessage {
+        try await APIClient.fancyFetch(
+            endpoint: "/clubs/\(clubId)/messages/\(messageId)/vote", method: .PUT,
+            body: try json(["option_ids": optionIds]), responseType: MessageEnvelope.self
+        ).message
+    }
+
+    static func replies(clubId: String, messageId: String, offset: Int = 0, limit: Int = 50) async throws -> ClubRepliesResponse {
+        let q = query([("limit", String(limit)), ("offset", String(offset))])
+        return try await APIClient.fancyFetch(
+            endpoint: "/clubs/\(clubId)/messages/\(messageId)/replies\(q)", responseType: ClubRepliesResponse.self)
+    }
+
+    static func addReply(clubId: String, messageId: String, content: String) async throws -> ClubReply {
+        try await APIClient.fancyFetch(
+            endpoint: "/clubs/\(clubId)/messages/\(messageId)/replies", method: .POST,
+            body: try json(["content": content]), responseType: ReplyEnvelope.self
+        ).reply
+    }
+
+    static func deleteReply(clubId: String, messageId: String, replyId: String) async throws {
+        _ = try await APIClient.fancyFetch(
+            endpoint: "/clubs/\(clubId)/messages/\(messageId)/replies/\(replyId)", method: .DELETE, responseType: OK.self)
+    }
+
+    /// `replyId` nil reports the message itself.
+    static func reportMessage(clubId: String, messageId: String, replyId: String?, reason: String, details: String?) async throws {
+        var body: [String: Any] = ["reason": reason]
+        if let details, !details.isEmpty { body["details"] = details }
+        let tail = replyId.map { "/replies/\($0)/report" } ?? "/report"
+        _ = try await APIClient.fancyFetch(
+            endpoint: "/clubs/\(clubId)/messages/\(messageId)\(tail)", method: .POST,
+            body: try json(body), responseType: OK.self)
+    }
+
+    private static let pollCloseFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
+    /// Words go as JSON; a picture makes it multipart, which `fancyFetch`
+    /// can't send, so that path maps the server's `{error}` itself.
+    static func postMessage(clubId: String, draft: ClubMessageDraft) async throws -> ClubMessage {
+        var fields: [String: Any] = [
+            "kind": draft.kind,
+            "body": draft.body.trimmingCharacters(in: .whitespacesAndNewlines),
+        ]
+        if let notice = draft.notice { fields["notice"] = notice }
+        if draft.kind == "poll" {
+            fields["poll_options"] = draft.pollOptions
+            fields["poll_multi"] = draft.pollMulti
+            if let closes = draft.pollClosesAt { fields["poll_closes_at"] = pollCloseFormatter.string(from: closes) }
+        }
+        guard let image = draft.image else {
+            return try await APIClient.fancyFetch(
+                endpoint: "/clubs/\(clubId)/messages", method: .POST,
+                body: try json(fields), responseType: MessageEnvelope.self
+            ).message
+        }
+
+        guard let url = URL(string: "\(AppConfig.baseURL)/clubs/\(clubId)/messages"),
+              let jpeg = image.clubUploadJPEG()
+        else { throw APIError.invalidURL }
+        guard let token = TokenStore.accessToken else { throw APIError.notAuthenticated }
+        let boundary = UUID().uuidString
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 45
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        var body = Data()
+        for (name, value) in fields {
+            let text: String
+            if let list = value as? [String] {
+                text = String(data: try JSONSerialization.data(withJSONObject: list), encoding: .utf8) ?? "[]"
+            } else if let flag = value as? Bool {
+                text = flag ? "true" : "false"
+            } else {
+                text = "\(value)"
+            }
+            body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(text)\r\n".utf8))
+        }
+        body.append(Data("--\(boundary)\r\n".utf8))
+        body.append(Data("Content-Disposition: form-data; name=\"image\"; filename=\"update.jpg\"\r\n".utf8))
+        body.append(Data("Content-Type: image/jpeg\r\n\r\n".utf8))
+        body.append(jpeg)
+        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+        request.httpBody = body
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
+        guard (200..<300).contains(http.statusCode) else {
+            if http.statusCode == 429 { throw APIError.rateLimited("rate_limited") }
+            if http.statusCode == 413 { throw APIError.apiError("image_too_large") }
+            if let code = (try? JSONDecoder().decode(ErrorBody.self, from: data))?.error {
+                throw APIError.apiError(code)
+            }
+            throw APIError.serverError(http.statusCode)
+        }
+        return try JSONDecoder().decode(MessageEnvelope.self, from: data).message
+    }
+}
+
+private extension UIImage {
+    /// Under the server's 5 MB limit with room to spare; a flyer keeps its small print.
+    func clubUploadJPEG(maxSide: CGFloat = 2000) -> Data? {
+        let longest = max(size.width, size.height)
+        guard longest > maxSide else { return jpegData(compressionQuality: 0.82) }
+        let scale = maxSide / longest
+        let target = CGSize(width: size.width * scale, height: size.height * scale)
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        let resized = UIGraphicsImageRenderer(size: target, format: format).image { _ in
+            draw(in: CGRect(origin: .zero, size: target))
+        }
+        return resized.jpegData(compressionQuality: 0.82)
     }
 }

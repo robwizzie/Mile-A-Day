@@ -1094,7 +1094,8 @@ struct NotificationInboxView: View {
     private func typeLabel(for type: String) -> String {
         switch type {
         case "friend_request", "friend_request_reminder": return "FRIEND REQUEST"
-        case "club_invite", "club_join_request", "club_request_approved", "club_post": return "CLUB"
+        case "club_invite", "club_join_request", "club_request_approved", "club_post",
+             "club_announcement", "club_message", "club_reply": return "CLUB"
         case "friend_request_accepted": return "FRIEND"
         case "friend_nudge": return "NUDGE"
         case "photo_ask": return "PHOTO REQUEST"
@@ -1151,7 +1152,8 @@ struct NotificationInboxView: View {
     private func iconForType(_ type: String) -> (String, Color) {
         switch type {
         case "friend_request", "friend_request_reminder": return ("person.badge.plus", .blue)
-        case "club_invite", "club_join_request", "club_request_approved", "club_post": return ("person.3.fill", .red)
+        case "club_invite", "club_join_request", "club_request_approved", "club_post",
+             "club_announcement", "club_message", "club_reply": return ("person.3.fill", .red)
         case "friend_request_accepted": return ("person.2.fill", .green)
         case "friend_nudge": return ("bell.badge", .orange)
         case "photo_ask": return ("camera.fill", .orange)

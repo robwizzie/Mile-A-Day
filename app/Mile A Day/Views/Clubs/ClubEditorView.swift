@@ -23,6 +23,7 @@ struct ClubEditorView: View {
     @State private var joinPolicy: String
     @State private var isListed: Bool
     @State private var membersCanInvite: Bool
+    @State private var membersCanPost: Bool
     @State private var tags: Set<String>
     @State private var place: String
 
@@ -45,6 +46,7 @@ struct ClubEditorView: View {
         _joinPolicy = State(initialValue: club?.join_policy ?? "open")
         _isListed = State(initialValue: (club?.visibility ?? "public") == "public")
         _membersCanInvite = State(initialValue: club?.members_can_invite ?? true)
+        _membersCanPost = State(initialValue: club?.members_can_post ?? true)
         _tags = State(initialValue: Set(club?.tags ?? []))
         _place = State(initialValue: club?.home_label ?? "")
     }
@@ -83,6 +85,9 @@ struct ClubEditorView: View {
                         toggle(String(localized: "Members can invite friends"),
                                String(localized: "Off: only owners and admins can invite."),
                                $membersCanInvite)
+                        toggle(String(localized: "Members can post in Updates"),
+                               String(localized: "Off: only owners and admins post. Members can still reply and vote."),
+                               $membersCanPost)
                     }
                     section(String(localized: "Who's it for? (up to \(ClubCopy.maxTags))")) {
                         ClubFlowLayout(spacing: 8) {
@@ -355,6 +360,7 @@ struct ClubEditorView: View {
             "join_policy": joinPolicy,
             "visibility": isListed ? "public" : "unlisted",
             "members_can_invite": membersCanInvite,
+            "members_can_post": membersCanPost,
             "tags": ClubCopy.tags.filter(tags.contains),
         ]
         let area = place.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -374,6 +380,7 @@ struct ClubEditorView: View {
         if joinPolicy != club.join_policy { out["join_policy"] = joinPolicy }
         if (all["visibility"] as? String) != (club.visibility ?? "public") { out["visibility"] = all["visibility"] }
         if membersCanInvite != (club.members_can_invite ?? true) { out["members_can_invite"] = membersCanInvite }
+        if membersCanPost != (club.members_can_post ?? true) { out["members_can_post"] = membersCanPost }
         if Set(club.tags ?? []) != tags { out["tags"] = all["tags"] }
         if (all["home_label"] as? String) != (club.home_label ?? "") { out["home_label"] = all["home_label"] }
         return out

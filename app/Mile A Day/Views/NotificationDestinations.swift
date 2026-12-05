@@ -64,7 +64,8 @@ enum NotificationDestination: Identifiable, Equatable {
         case "buddy_friend_out":
             guard let userId = data["friend_id"], !userId.isEmpty else { return nil }
             return .friendOut(userId: userId)
-        case "club_invite", "club_join_request", "club_request_approved", "club_post":
+        case "club_invite", "club_join_request", "club_request_approved", "club_post",
+             "club_announcement", "club_message", "club_reply":
             guard let clubId = data["club_id"], !clubId.isEmpty else { return nil }
             return .club(id: clubId)
         case "daily_reminder":
