@@ -911,6 +911,8 @@ struct RunPlanFlexDoneTodayCard: View {
 struct RunPlanFlexTodayPicker: View {
     @ObservedObject private var store = RunPlanV2Store.shared
     var date: String = RunPlanV2Date.todayKey()
+    /// Belt speeds in the shown run's steps.
+    var treadmill = false
     var onAsk: (() -> Void)? = nil
     var onStart: (() -> Void)? = nil
     @State private var busyId: String?
@@ -933,6 +935,7 @@ struct RunPlanFlexTodayPicker: View {
                                         restLine: RunPlanFlexCopy.bankedLine(store.flexOptions?.rest_bank ?? store.plan?.rest_bank),
                                         busyId: busyId,
                                         date: date,
+                                        treadmill: treadmill,
                                         onAsk: onAsk) { tap($0) }
                 if let error {
                     RPV2Notice(icon: "exclamationmark.triangle.fill", text: error, tint: RPV2Colors.orange)
@@ -988,6 +991,8 @@ struct RunPlanFlexTodayOptions: View {
     /// The day being picked: the big tile says "Changes N other days" when
     /// its option moves any (nil = no note, previews).
     var date: String? = nil
+    /// Belt speeds in the shown run's steps.
+    var treadmill = false
     var onAsk: (() -> Void)? = nil
     let onPick: (RunPlanV2FlexOption) -> Void
     /// The option in the big tile; nil = the recommended one.
@@ -996,11 +1001,13 @@ struct RunPlanFlexTodayOptions: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(rows: [RunPlanV2FlexOption], restLine: String? = nil, busyId: String? = nil, date: String? = nil,
-         shown: String? = nil, onAsk: (() -> Void)? = nil, onPick: @escaping (RunPlanV2FlexOption) -> Void) {
+         treadmill: Bool = false, shown: String? = nil, onAsk: (() -> Void)? = nil,
+         onPick: @escaping (RunPlanV2FlexOption) -> Void) {
         self.rows = rows
         self.restLine = restLine
         self.busyId = busyId
         self.date = date
+        self.treadmill = treadmill
         self.onAsk = onAsk
         self.onPick = onPick
         _shownId = State(initialValue: shown)
@@ -1037,6 +1044,13 @@ struct RunPlanFlexTodayOptions: View {
                                 .disabled(busyId != nil)
                         }
                     }
+                }
+                // The shown run's steps: each segment's distance and pace or
+                // belt speed, so today can be previewed before it's picked
+                // (David, Dec 5 2026: the redesigned page had dropped them).
+                if !shown.isRest, let day = shown.day {
+                    let details = RPV2TodayCard(day: day, treadmill: treadmill, detailsOnly: true)
+                    if details.hasDetails { details.id(shown.id) }
                 }
             }
         }

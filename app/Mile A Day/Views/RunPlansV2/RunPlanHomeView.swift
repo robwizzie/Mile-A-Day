@@ -190,11 +190,17 @@ struct RunPlanHomeView: View {
                                        onStart: { showPreRun = true },
                                        onChange: { flexDay = RunPlanFlexDayTarget(date: todayKey) })
                 .rpv2Rise(0)
-            if today.isWalk { RunPlanWalkDayStepsCard() }
+            if today.isWalk {
+                RunPlanWalkDayStepsCard()
+            } else {
+                // Today's steps (segment distances and paces / belt speeds).
+                let details = RPV2TodayCard(day: today, treadmill: treadmill, today: todayKey, detailsOnly: true)
+                if details.hasDetails { details }
+            }
         } else {
             // Nothing to pick (or the read failed): the plain start path.
             let start: (() -> Void)? = current.today?.isWalk == true ? nil : { showPreRun = true }
-            RunPlanFlexTodayPicker(date: todayKey, onAsk: ask, onStart: start)
+            RunPlanFlexTodayPicker(date: todayKey, treadmill: treadmill, onAsk: ask, onStart: start)
                 .rpv2Rise(0)
         }
     }
