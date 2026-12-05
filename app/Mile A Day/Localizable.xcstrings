@@ -417,6 +417,16 @@
         }
       }
     },
+    "%@ workouts" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@ Workouts"
+          }
+        }
+      }
+    },
     "%@ · %@" : {
       "localizations" : {
         "en" : {
@@ -1003,6 +1013,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "%1$@ entre vocês %2$lld"
+          }
+        }
+      }
+    },
+    "%@ cal" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@ kcal"
           }
         }
       }
@@ -3076,6 +3096,32 @@
           "stringUnit" : {
             "state" : "new",
             "value" : "%1$@%2$lld"
+          }
+        }
+      }
+    },
+    "%@: never once." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@: kein einziges Mal."
+          }
+        }
+      }
+    },
+    "%@: started %@ times" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%1$@: %2$@ Mal gestartet"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@: started %2$@ times"
           }
         }
       }
@@ -14080,6 +14126,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "Comentários"
+          }
+        }
+      }
+    },
+    "Common" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Gewöhnlich"
           }
         }
       }
@@ -26863,6 +26919,16 @@
         }
       }
     },
+    "Hypes on %@" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Hypes am %@"
+          }
+        }
+      }
+    },
     "Hypes sent" : {
       "localizations" : {
         "de" : {
@@ -29910,6 +29976,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Legendenstatus"
+          }
+        }
+      }
+    },
+    "Legendary" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Legendär"
           }
         }
       }
@@ -40478,6 +40554,26 @@
         }
       }
     },
+    "People hyped" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Gehypte Leute"
+          }
+        }
+      }
+    },
+    "People hyped you" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Leute hypten dich"
+          }
+        }
+      }
+    },
     "People you brought in" : {
       "localizations" : {
         "de" : {
@@ -42917,6 +43013,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "A MAIS RARA"
+          }
+        }
+      }
+    },
+    "Rare" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Selten"
           }
         }
       }
@@ -52532,6 +52638,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "Toque em uma medalha para adicionar ou remover. Elas aparecem na ordem em que você tocar."
+          }
+        }
+      }
+    },
+    "Tap a medal to read it." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Tippe auf eine Medaille."
           }
         }
       }
@@ -62391,6 +62507,16 @@
         }
       }
     },
+    "You hyped most" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Am meisten gehypt"
+          }
+        }
+      }
+    },
     "You hyped your crew" : {
       "localizations" : {
         "de" : {
@@ -63261,6 +63387,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Deine besten Serien aller Zeiten, aus der Serien-Ruhmeshalle im Profil."
+          }
+        }
+      }
+    },
+    "Your biggest fans" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Deine größten Fans"
           }
         }
       }

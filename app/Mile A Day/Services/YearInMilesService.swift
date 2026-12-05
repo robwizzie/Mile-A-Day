@@ -147,8 +147,8 @@ struct YearShareContent: Equatable {
     /// The people any slide names.
     static func people(in review: YearInReview) -> [YearInReview.Person] {
         var out: [YearInReview.Person] = []
-        if let p = review.crew?.topHyped { out.append(p) }
-        if let p = review.crew?.topFan { out.append(p) }
+        out += review.crew?.hyped ?? []
+        out += review.crew?.fans ?? []
         if let p = review.nudges?.topNudged { out.append(p) }
         out += review.buddy?.top ?? []
         if let p = review.compete?.rival?.person { out.append(p) }
