@@ -335,7 +335,7 @@ Phase 1 backend, on `claude/run-clubs-backend` (migration 0119, `clubService.ts`
 | Push when someone posts in your club | Built, opt-in per club (`post_alerts`) |
 | Pushes (join request, invite, approval) | Built. Sent only to builds that declare `run_clubs_v1`, so nothing goes out until the iOS app ships |
 | Public club page for the website | Not built (phase 4) |
-| Updates: messages, announcements, polls, replies, photos, pins, reports | Built on `claude/run-clubs-updates-backend` (migration 0120, `clubUpdatesService.ts`, `scripts/club-updates-check.mjs`). Not merged yet |
+| Updates: messages, announcements, polls, replies, photos, pins, reports | Built on `claude/run-clubs-updates-backend` (migration 0121, `clubUpdatesService.ts`, `scripts/club-updates-check.mjs`). Not merged yet |
 
 Three things differ from the plan above. A post is shared into a club in addition to the author's feed; it can't be club-only. `requirePlus` was left where it is: `createClub` checks Plus itself, so every door is gated without moving run-plans code. And club miles count from the day each member joined, not their whole history.
 

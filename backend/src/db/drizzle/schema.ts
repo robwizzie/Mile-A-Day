@@ -1152,6 +1152,11 @@ export const inAppNotifications = pgTable(
       table.userId.asc().nullsLast(),
       table.createdAt.desc().nullsFirst(),
     ),
+    // Year in Miles counts the nudges a user SENT from these rows (the sender
+    // is only in `data`); partial, so it holds nudge rows alone.
+    index("idx_in_app_notifications_nudge_sender")
+      .using("btree", sql`(data ->> 'user_id')`, table.createdAt.asc().nullsLast())
+      .where(sql`(type = ANY (ARRAY['friend_nudge'::text, 'competition_nudge'::text]))`),
     foreignKey({
       columns: [table.userId],
       foreignColumns: [users.userId],

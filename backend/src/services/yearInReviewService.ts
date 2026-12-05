@@ -39,13 +39,22 @@ export const YEAR_IN_REVIEW_MIN_CLOCK_WORKOUTS = 5;
 const MAP_MIN_ROUTES = 3;
 const MAP_MIN_CELLS = 12;
 /** Cells sent to the phone (it draws each as one dot). */
-const MAP_MAX_CELLS = 700;
+const MAP_MAX_CELLS = 1500;
 /** Grid: 0.001° ≈ 110 m of latitude. */
 const MAP_CELL_DEG = 0.001;
 /** The window drawn around home turf, in degrees either side (≈ 13 km). */
 const MAP_HALF_SPAN_DEG = 0.12;
 /** Coarse bucket that counts as one "place" (≈ 28 km). */
 const MAP_PLACE_DEG = 0.25;
+
+/**
+ * A year of nudges, as the INBOX rows they left (recipient = `user_id`,
+ * sender = `data.user_id`). `friend_nudge_log` / `nudge_log` are rate-limit
+ * tables pruned after 7 days (`cleanupNotificationLogs`), so they only ever
+ * hold the last week. Must stay textually in step with the partial index
+ * `idx_in_app_notifications_nudge_sender`.
+ */
+const NUDGE_ROWS = `i.type IN ('friend_nudge', 'competition_nudge')`;
 
 export function yearInReviewDisabled(): boolean {
   const v = process.env.YEAR_IN_REVIEW_DISABLED;
@@ -95,8 +104,26 @@ export interface YearInReview {
     walks: number;
     total_duration_seconds: number;
     longest_workout_miles: number;
-    biggest_day: { date: string; miles: number } | null;
+    /** The single longest counted workout (additive; older apps read the number above). */
+    longest_workout: {
+      miles: number;
+      date: string;
+      workout_type: string;
+      duration_seconds: number;
+      calories: number;
+    } | null;
+    /** `workouts`…`walked` are additive: what that day was made of. */
+    biggest_day: {
+      date: string;
+      miles: number;
+      workouts: number;
+      duration_seconds: number;
+      ran: number;
+      walked: number;
+    } | null;
     best_month: { month: number; miles: number } | null;
+    /** The best seven days in a row (any seven, not a calendar week). */
+    best_week: { start_date: string; end_date: string; miles: number; days: number } | null;
     /** January → December. */
     by_month: number[];
   } | null;
@@ -158,6 +185,14 @@ export interface YearInReview {
     hypes_received: number;
     top_hyped: (YearPerson & { count: number }) | null;
     top_fan: (YearPerson & { count: number }) | null;
+    /** Up to five each, most first (`top_hyped`/`top_fan` are their first rows). */
+    hyped: (YearPerson & { count: number })[];
+    fans: (YearPerson & { count: number })[];
+    /** Different people hyped / who hyped the user. */
+    people_hyped: number;
+    people_who_hyped: number;
+    /** The local day the user sent the most hypes. */
+    biggest_day: { date: string; count: number } | null;
     friends_made: number;
     brought_in: number;
     brought_in_all_time: number;
@@ -203,8 +238,49 @@ export interface YearInReview {
     routes: number;
     /** Distinct ~28 km areas with a route this year. */
     places: number;
+    /** Aligned with `cells`: the share (0–1) of its workouts that were runs. */
+    run_share: number[];
+    /** Routes on the map by kind (`routes` = both, everywhere). */
+    run_routes: number;
+    walk_routes: number;
+    /** Where most of it happened: the window a map should open on. */
+    focus: { min_lat: number; max_lat: number; min_lng: number; max_lng: number };
+  } | null;
+  /** Sunday → Saturday. `days` = days of that weekday with a counted workout. */
+  weekdays: { miles: number[]; days: number[]; top: number } | null;
+  /** Competitions finished this year and resolved Head-to-Head duels. Null without either. */
+  compete: {
+    competitions: number;
+    competition_wins: number;
+    /** Finished first, second or third. */
+    podiums: number;
+    duels: { won: number; lost: number; tied: number };
+    /** Whoever the user duelled most. */
+    rival: (YearPerson & { won: number; lost: number; tied: number }) | null;
+  } | null;
+  /** Place by counted miles among the user and their friends. Null with no friends. */
+  friends_rank: { rank: number; of: number } | null;
+  /** The year before, when it was a year at all. */
+  previous: {
+    year: number;
+    miles: number;
+    /** Its miles up to the same day of the year (= `miles` for a finished year). */
+    miles_to_date: number;
+    active_days: number;
+    workouts: number;
   } | null;
   wins: { ghost_wins: number; competition_wins: number };
+  /**
+   * Ghost races WON (the only ones recorded: `ghost_margin_seconds` is written
+   * on a win and nothing else). Null without one.
+   */
+  ghost: {
+    wins: number;
+    best_margin_seconds: number;
+    best_date: string;
+    /** Wins against a FRIEND's ghost rather than the user's own. */
+    friend_wins: number;
+  } | null;
 }
 
 export interface YearInReviewYears {
@@ -270,7 +346,9 @@ export function personaFor(hours: number[], weekendShare: number): YearPersona {
   return windows[0][1] >= 0.4 ? windows[0][0] : "wildcard";
 }
 
-type Cell = { lat: number; lng: number; visits: number };
+type Cell = { lat: number; lng: number; visits: number; runs?: number };
+/** The focus window is never tighter than this either side (≈ 900 m). */
+const MAP_MIN_FOCUS_DEG = 0.008;
 
 /**
  * Home turf from a year of route cells: the busiest ~28 km area, a window
@@ -280,6 +358,7 @@ type Cell = { lat: number; lng: number; visits: number };
 export function buildHeatMap(
   cells: Cell[],
   routes: number,
+  kinds: { runs: number; walks: number } = { runs: 0, walks: 0 },
 ): YearInReview["map"] {
   if (routes < MAP_MIN_ROUTES || cells.length < MAP_MIN_CELLS) return null;
   const placeKey = (c: Cell) =>
@@ -323,6 +402,31 @@ export function buildHeatMap(
     minLng = Math.min(minLng, c.lng);
     maxLng = Math.max(maxLng, c.lng);
   }
+  // Focus: the visit-weighted middle ± 2.5 standard deviations, never
+  // tighter than MAP_MIN_FOCUS_DEG (a straight out-and-back still gets a map). One long outing must not zoom the map out until the daily
+  // loop is a speck.
+  let fw = 0;
+  let mLat = 0;
+  let mLng = 0;
+  for (const c of near) {
+    fw += c.visits;
+    mLat += c.lat * c.visits;
+    mLng += c.lng * c.visits;
+  }
+  mLat /= fw;
+  mLng /= fw;
+  let vLat = 0;
+  let vLng = 0;
+  for (const c of near) {
+    vLat += c.visits * (c.lat - mLat) ** 2;
+    vLng += c.visits * (c.lng - mLng) ** 2;
+  }
+  const hLat = Math.max(MAP_MIN_FOCUS_DEG, 2.5 * Math.sqrt(vLat / fw));
+  const hLng = Math.max(
+    MAP_MIN_FOCUS_DEG / Math.max(0.2, Math.cos((mLat * Math.PI) / 180)),
+    2.5 * Math.sqrt(vLng / fw),
+  );
+  const r5 = (n: number) => Math.round(n * 1e5) / 1e5;
   return {
     cells: near.map((c) => [
       c.lat,
@@ -333,6 +437,15 @@ export function buildHeatMap(
     bounds: { min_lat: minLat, max_lat: maxLat, min_lng: minLng, max_lng: maxLng },
     routes,
     places: places.size,
+    run_share: near.map((c) => Math.round((Math.min(c.runs ?? 0, c.visits) / c.visits) * 100) / 100),
+    run_routes: kinds.runs,
+    walk_routes: kinds.walks,
+    focus: {
+      min_lat: r5(mLat - hLat),
+      max_lat: r5(mLat + hLat),
+      min_lng: r5(mLng - hLng),
+      max_lng: r5(mLng + hLng),
+    },
   };
 }
 
@@ -469,13 +582,20 @@ async function build(
     photos: null,
     buddy: null,
     map: null,
+    weekdays: null,
+    compete: null,
+    friends_rank: null,
+    previous: null,
     wins: { ghost_wins: 0, competition_wins: 0 },
+    ghost: null,
   };
 
   const [doneDays, dayRows] = await Promise.all([
     fetchDoneDaysBetween(userId, Y0, upTo),
-    db.query<{ d: string; miles: number }>(
-      `SELECT to_char(w.local_date, 'YYYY-MM-DD') AS d, SUM(w.distance)::float AS miles
+    db.query<{ d: string; miles: number; n: number; secs: number; ran: number }>(
+      `SELECT to_char(w.local_date, 'YYYY-MM-DD') AS d, SUM(w.distance)::float AS miles,
+              COUNT(*)::int AS n, COALESCE(SUM(w.total_duration), 0)::float AS secs,
+              COALESCE(SUM(w.distance) FILTER (WHERE w.workout_type = 'running'), 0)::float AS ran
          FROM workouts w WHERE ${inYear} GROUP BY 1`,
       [userId, Y0, upTo],
     ),
@@ -602,14 +722,28 @@ async function build(
       [userId, T0, T1, base.off],
     ),
     db.query<{ n: number }>(`SELECT COUNT(*)::int AS n FROM users`),
-    db.query<{ sent: number; received: number }>(
-      `SELECT (SELECT COUNT(*) FROM hype_log h
+    db.query<{ sent: number; received: number; people: number; hypers: number; day: string | null; day_n: number | null }>(
+      `SELECT (SELECT COUNT(DISTINCT h.target_id) FROM hype_log h
+                WHERE h.sender_id = $1 AND h.target_id <> $1
+                  AND h.created_at >= $2::timestamptz AND h.created_at < $3::timestamptz)::int AS people,
+              (SELECT COUNT(DISTINCT h.sender_id) FROM hype_log h
+                WHERE h.target_id = $1 AND h.sender_id <> $1
+                  AND h.created_at >= $2::timestamptz AND h.created_at < $3::timestamptz)::int AS hypers,
+              b.d AS day, b.n AS day_n,
+              (SELECT COUNT(*) FROM hype_log h
                 WHERE h.sender_id = $1 AND h.target_id <> $1
                   AND h.created_at >= $2::timestamptz AND h.created_at < $3::timestamptz)::int AS sent,
               (SELECT COUNT(*) FROM hype_log h
                 WHERE h.target_id = $1 AND h.sender_id <> $1
-                  AND h.created_at >= $2::timestamptz AND h.created_at < $3::timestamptz)::int AS received`,
-      [userId, T0, T1],
+                  AND h.created_at >= $2::timestamptz AND h.created_at < $3::timestamptz)::int AS received
+         FROM (SELECT 1) one
+         LEFT JOIN LATERAL (
+           SELECT to_char(h.created_at + $4::int * INTERVAL '1 minute', 'YYYY-MM-DD') AS d, COUNT(*)::int AS n
+             FROM hype_log h
+            WHERE h.sender_id = $1 AND h.target_id <> $1
+              AND h.created_at >= $2::timestamptz AND h.created_at < $3::timestamptz
+            GROUP BY 1 ORDER BY n DESC, d LIMIT 1) b ON TRUE`,
+      [userId, T0, T1, base.off],
     ),
     db.query<YearPerson & { n: number }>(
       `SELECT ${PERSON}, COUNT(*)::int AS n
@@ -617,7 +751,7 @@ async function build(
         WHERE h.sender_id = $1 AND h.target_id <> $1
           AND h.created_at >= $2::timestamptz AND h.created_at < $3::timestamptz
           AND NOT (u.user_id = ANY($4::text[]))
-        GROUP BY ${PERSON} ORDER BY n DESC, u.user_id LIMIT 1`,
+        GROUP BY ${PERSON} ORDER BY n DESC, u.user_id LIMIT 5`,
       [userId, T0, T1, blocked],
     ),
     db.query<YearPerson & { n: number }>(
@@ -626,7 +760,7 @@ async function build(
         WHERE h.target_id = $1 AND h.sender_id <> $1
           AND h.created_at >= $2::timestamptz AND h.created_at < $3::timestamptz
           AND NOT (u.user_id = ANY($4::text[]))
-        GROUP BY ${PERSON} ORDER BY n DESC, u.user_id LIMIT 1`,
+        GROUP BY ${PERSON} ORDER BY n DESC, u.user_id LIMIT 5`,
       [userId, T0, T1, blocked],
     ),
     db.query<{ friends: number; brought: number; brought_all: number }>(
@@ -646,11 +780,9 @@ async function build(
     // count is about people the user can see today.
     db.query<YearPerson & { sent: number; landed: number; visible: boolean }>(
       `WITH n AS (
-         SELECT target_id, created_at FROM friend_nudge_log
-          WHERE sender_id = $1 AND created_at >= $2::timestamptz AND created_at < $3::timestamptz
-         UNION ALL
-         SELECT target_id, created_at FROM nudge_log
-          WHERE sender_id = $1 AND created_at >= $2::timestamptz AND created_at < $3::timestamptz
+         SELECT i.user_id AS target_id, i.created_at FROM in_app_notifications i
+          WHERE ${NUDGE_ROWS} AND i.data->>'user_id' = $1
+            AND i.created_at >= $2::timestamptz AND i.created_at < $3::timestamptz
        )
        SELECT ${PERSON},
               COUNT(*)::int AS sent,
@@ -672,12 +804,10 @@ async function build(
       [userId, T0, T1, blocked],
     ),
     db.query<{ n: number }>(
-      `SELECT ((SELECT COUNT(*) FROM friend_nudge_log
-                 WHERE target_id = $1 AND sender_id <> $1
-                   AND created_at >= $2::timestamptz AND created_at < $3::timestamptz)
-             + (SELECT COUNT(*) FROM nudge_log
-                 WHERE target_id = $1 AND sender_id <> $1
-                   AND created_at >= $2::timestamptz AND created_at < $3::timestamptz))::int AS n`,
+      `SELECT COUNT(*)::int AS n FROM in_app_notifications i
+        WHERE ${NUDGE_ROWS} AND i.user_id = $1
+          AND COALESCE(i.data->>'user_id', '') <> $1
+          AND i.created_at >= $2::timestamptz AND i.created_at < $3::timestamptz`,
       [userId, T0, T1],
     ),
     db.query<{ badge_id: string; before: boolean }>(
@@ -754,10 +884,11 @@ async function build(
     // Every third point of each route, snapped to a ~110 m grid; a cell's
     // heat is how many DIFFERENT workouts crossed it. Stealth workouts have
     // no route row, so they are never here.
-    db.query<{ lat: number; lng: number; visits: number }>(
+    db.query<{ lat: number; lng: number; visits: number; runs: number }>(
       `SELECT round((e.pt->>0)::numeric, 3)::float AS lat,
               round((e.pt->>1)::numeric, 3)::float AS lng,
-              COUNT(DISTINCT w.workout_id)::int AS visits
+              COUNT(DISTINCT w.workout_id)::int AS visits,
+              (COUNT(DISTINCT w.workout_id) FILTER (WHERE w.workout_type = 'running'))::int AS runs
          FROM workouts w
          JOIN workout_routes r ON r.workout_id = w.workout_id
          CROSS JOIN LATERAL jsonb_array_elements(r.route) WITH ORDINALITY AS e(pt, i)
@@ -767,8 +898,10 @@ async function build(
         LIMIT 8000`,
       [userId, Y0, upTo],
     ),
-    db.query<{ n: number }>(
-      `SELECT COUNT(*)::int AS n FROM workouts w
+    db.query<{ n: number; runs: number }>(
+      `SELECT COUNT(*)::int AS n,
+              (COUNT(*) FILTER (WHERE w.workout_type = 'running'))::int AS runs
+         FROM workouts w
          JOIN workout_routes r ON r.workout_id = w.workout_id
         WHERE ${inYear}`,
       [userId, Y0, upTo],
@@ -786,11 +919,172 @@ async function build(
   // ── Miles ─────────────────────────────────────────────────────────────
   const t = totals[0];
   const byMonth = new Array<number>(12).fill(0);
-  let biggest: { date: string; miles: number } | null = null;
+  const ghostRows = await db.query<{ wins: number; friend_wins: number; best: number; d: string | null }>(
+    `SELECT COUNT(*)::int AS wins,
+            (COUNT(*) FILTER (WHERE w.ghost_friend_user_id IS NOT NULL))::int AS friend_wins,
+            COALESCE(MAX(w.ghost_margin_seconds), 0)::float AS best,
+            (SELECT to_char(b.local_date, 'YYYY-MM-DD') FROM workouts b
+              WHERE b.user_id = $1 AND b.local_date BETWEEN $2::date AND $3::date
+                AND ${countedWorkoutSql("b")} AND b.ghost_margin_seconds > 0
+              ORDER BY b.ghost_margin_seconds DESC, b.local_date LIMIT 1) AS d
+       FROM workouts w
+      WHERE ${inYear} AND w.ghost_margin_seconds > 0`,
+    [userId, Y0, upTo],
+  );
+  const longestRows = await db.query<{ miles: number; d: string; workout_type: string; secs: number; cal: number }>(
+    `SELECT w.distance::float AS miles, to_char(w.local_date, 'YYYY-MM-DD') AS d,
+            w.workout_type, COALESCE(w.total_duration, 0)::float AS secs,
+            COALESCE(w.calories, 0)::float AS cal
+       FROM workouts w
+      WHERE ${inYear}
+      ORDER BY w.distance DESC, w.local_date LIMIT 1`,
+    [userId, Y0, upTo],
+  );
+  // ── Compete, rank, last year ──────────────────────────────────────────
+  const P0 = `${year - 1}-01-01`;
+  const P1 = `${year - 1}-12-31`;
+  const sameDay = upTo.slice(5) === "02-29" ? "02-28" : upTo.slice(5);
+  const [compRows, duelRows, rankRows, prevTotals, prevDone] = await Promise.all([
+    db.query<{ n: number; wins: number; podiums: number }>(
+      `SELECT COUNT(*)::int AS n,
+              (COUNT(*) FILTER (WHERE c.winner = $1))::int AS wins,
+              (COUNT(*) FILTER (WHERE c.winner = $1 OR cu.placement BETWEEN 1 AND 3))::int AS podiums
+         FROM competition_users cu
+         JOIN competitions c ON c.id = cu.competition_id
+        WHERE cu.user_id = $1 AND cu.invite_status = 'accepted' AND c.ended
+          AND c.end_date BETWEEN $2::date AND $3::date`,
+      [userId, Y0, upTo],
+    ),
+    // Scored the way the Head-to-Head history scores them (`getMatchupHistory`):
+    // miles re-derived at 2 decimals, a blocked rival's duels hidden whole.
+    db.query<YearPerson & { won: number; lost: number; tied: number }>(
+      `WITH d AS (
+         SELECT m.rival_id,
+                ROUND(COALESCE((SELECT SUM(w.distance) FROM workouts w
+                                 WHERE w.user_id = m.user_id AND w.local_date = m.local_date
+                                   AND w.deleted_at IS NULL AND w.exclusion_reason IS NULL), 0)::numeric, 2) AS mine,
+                ROUND(COALESCE((SELECT SUM(w.distance) FROM workouts w
+                                 WHERE w.user_id = m.rival_id AND w.local_date = m.local_date
+                                   AND w.deleted_at IS NULL AND w.exclusion_reason IS NULL), 0)::numeric, 2) AS theirs
+           FROM h2h_matchups m
+          WHERE m.user_id = $1 AND m.resolved_at IS NOT NULL
+            AND m.local_date BETWEEN $2::date AND $3::date
+            AND NOT (m.rival_id = ANY($4::text[]))
+       )
+       SELECT ${PERSON},
+              (COUNT(*) FILTER (WHERE d.mine > d.theirs))::int AS won,
+              (COUNT(*) FILTER (WHERE d.mine < d.theirs))::int AS lost,
+              (COUNT(*) FILTER (WHERE d.mine = d.theirs))::int AS tied
+         FROM d JOIN users u ON u.user_id = d.rival_id
+        GROUP BY ${PERSON}
+        ORDER BY COUNT(*) DESC, u.user_id`,
+      [userId, Y0, upTo, blocked],
+    ),
+    db.query<{ of: number; rank: number }>(
+      `WITH crew AS (
+         SELECT $1::text AS user_id
+         UNION
+         SELECT CASE WHEN f.user_id = $1 THEN f.friend_id ELSE f.user_id END
+           FROM friendships f
+          WHERE (f.user_id = $1 OR f.friend_id = $1) AND f.status = 'accepted'
+       ), totals AS (
+         SELECT c.user_id,
+                COALESCE((SELECT SUM(w.distance) FROM workouts w
+                           WHERE w.user_id = c.user_id
+                             AND w.local_date BETWEEN $2::date AND $3::date
+                             AND ${counted}), 0) AS miles
+           FROM crew c
+          WHERE NOT (c.user_id = ANY($4::text[]))
+       )
+       SELECT (SELECT COUNT(*) FROM totals)::int AS of,
+              (SELECT COUNT(*) + 1 FROM totals t
+                WHERE t.miles > (SELECT miles FROM totals WHERE user_id = $1))::int AS rank`,
+      [userId, Y0, upTo, blocked],
+    ),
+    db.query<{ total: number; to_date: number; workouts: number }>(
+      `SELECT COALESCE(SUM(w.distance), 0)::float AS total,
+              COALESCE(SUM(w.distance) FILTER (WHERE w.local_date <= $4::date), 0)::float AS to_date,
+              COUNT(*)::int AS workouts
+         FROM workouts w
+        WHERE w.user_id = $1 AND w.local_date BETWEEN $2::date AND $3::date AND ${counted}`,
+      [userId, P0, P1, `${year - 1}-${sameDay}`],
+    ),
+    year - 1 >= YEAR_IN_REVIEW_FIRST_YEAR ? fetchDoneDaysBetween(userId, P0, P1) : Promise.resolve([]),
+  ]);
+  const duels = duelRows.reduce(
+    (a, r) => ({ won: a.won + Number(r.won), lost: a.lost + Number(r.lost), tied: a.tied + Number(r.tied) }),
+    { won: 0, lost: 0, tied: 0 },
+  );
+  const comps = Number(compRows[0]?.n ?? 0);
+  const compete: YearInReview["compete"] =
+    comps + duels.won + duels.lost + duels.tied > 0
+      ? {
+          competitions: comps,
+          competition_wins: Number(compRows[0]?.wins ?? 0),
+          podiums: Number(compRows[0]?.podiums ?? 0),
+          duels,
+          rival: duelRows[0]
+            ? {
+                ...person(duelRows[0]),
+                won: Number(duelRows[0].won),
+                lost: Number(duelRows[0].lost),
+                tied: Number(duelRows[0].tied),
+              }
+            : null,
+        }
+      : null;
+  const friendsRank: YearInReview["friends_rank"] =
+    Number(rankRows[0]?.of ?? 0) >= 2
+      ? { rank: Number(rankRows[0].rank), of: Number(rankRows[0].of) }
+      : null;
+  const previous: YearInReview["previous"] =
+    prevDone.length >= YEAR_IN_REVIEW_MIN_ACTIVE_DAYS
+      ? {
+          year: year - 1,
+          miles: r2(Number(prevTotals[0]?.total ?? 0)),
+          miles_to_date: r2(Number(prevTotals[0]?.to_date ?? 0)),
+          active_days: prevDone.length,
+          workouts: Number(prevTotals[0]?.workouts ?? 0),
+        }
+      : null;
+
+  // ── Best seven days, and the days of the week ─────────────────────────
+  const byDay = new Map(dayRows.map((r) => [dayOfYear(r.d), Number(r.miles)]));
+  const ymdOf = (i: number) => new Date(Date.UTC(year, 0, 1 + i)).toISOString().slice(0, 10);
+  let bestWeek: NonNullable<YearInReview["miles"]>["best_week"] = null;
+  const lastDay = dayOfYear(upTo);
+  for (let start = 0; start + 6 <= lastDay; start++) {
+    let sum = 0;
+    let days = 0;
+    for (let i = start; i < start + 7; i++) {
+      const m = byDay.get(i);
+      if (m) {
+        sum += m;
+        days++;
+      }
+    }
+    if (sum > 0 && (!bestWeek || r2(sum) > bestWeek.miles)) {
+      bestWeek = { start_date: ymdOf(start), end_date: ymdOf(start + 6), miles: r2(sum), days };
+    }
+  }
+  const weekdayMiles = new Array<number>(7).fill(0);
+  const weekdayDays = new Array<number>(7).fill(0);
+  for (const [i, m] of byDay) {
+    const dow = new Date(Date.UTC(year, 0, 1 + i)).getUTCDay();
+    weekdayMiles[dow] += m;
+    weekdayDays[dow]++;
+  }
+  const weekdays: YearInReview["weekdays"] = {
+    miles: weekdayMiles.map(r2),
+    days: weekdayDays,
+    top: weekdayMiles.indexOf(Math.max(...weekdayMiles)),
+  };
+
+  let biggest: (typeof dayRows)[number] | null = null;
   for (const row of dayRows) {
     const miles = Number(row.miles);
     byMonth[parseInt(row.d.slice(5, 7), 10) - 1] += miles;
-    if (!biggest || miles > biggest.miles) biggest = { date: row.d, miles };
+    if (!biggest || miles > Number(biggest.miles)) biggest = row;
   }
   let bestMonth: { month: number; miles: number } | null = null;
   byMonth.forEach((miles, i) => {
@@ -805,8 +1099,27 @@ async function build(
     walks: Number(t.workouts) - Number(t.runs),
     total_duration_seconds: Math.round(Number(t.secs)),
     longest_workout_miles: r2(Number(t.longest)),
-    biggest_day: biggest ? { date: (biggest as any).date, miles: r2((biggest as any).miles) } : null,
+    longest_workout: longestRows[0]
+      ? {
+          miles: r2(Number(longestRows[0].miles)),
+          date: longestRows[0].d,
+          workout_type: longestRows[0].workout_type,
+          duration_seconds: Math.round(Number(longestRows[0].secs ?? 0)),
+          calories: Math.round(Number(longestRows[0].cal ?? 0)),
+        }
+      : null,
+    biggest_day: biggest
+      ? {
+          date: biggest.d,
+          miles: r2(Number(biggest.miles)),
+          workouts: Number(biggest.n),
+          duration_seconds: Math.round(Number(biggest.secs)),
+          ran: r2(Number(biggest.ran)),
+          walked: r2(Number(biggest.miles) - Number(biggest.ran)),
+        }
+      : null,
     best_month: bestMonth,
+    best_week: bestWeek,
     by_month: byMonth.map(r2),
   };
 
@@ -934,6 +1247,13 @@ async function build(
           hypes_received: received,
           top_hyped: withCount(topHyped),
           top_fan: withCount(topFan),
+          hyped: topHyped.map((r) => ({ ...person(r), count: Number(r.n) })),
+          fans: topFan.map((r) => ({ ...person(r), count: Number(r.n) })),
+          people_hyped: Number(hypeTotals[0]?.people ?? 0),
+          people_who_hyped: Number(hypeTotals[0]?.hypers ?? 0),
+          biggest_day: hypeTotals[0]?.day
+            ? { date: hypeTotals[0].day, count: Number(hypeTotals[0].day_n ?? 0) }
+            : null,
           friends_made: Number(s?.friends ?? 0),
           brought_in: Number(s?.brought ?? 0),
           brought_in_all_time: Number(s?.brought_all ?? 0),
@@ -1026,9 +1346,31 @@ async function build(
     photos,
     buddy,
     map: buildHeatMap(
-      mapRows.map((c) => ({ lat: Number(c.lat), lng: Number(c.lng), visits: Number(c.visits) })),
+      mapRows.map((c) => ({
+        lat: Number(c.lat),
+        lng: Number(c.lng),
+        visits: Number(c.visits),
+        runs: Number(c.runs),
+      })),
       Number(mapRoutes[0]?.n ?? 0),
+      {
+        runs: Number(mapRoutes[0]?.runs ?? 0),
+        walks: Number(mapRoutes[0]?.n ?? 0) - Number(mapRoutes[0]?.runs ?? 0),
+      },
     ),
+    weekdays,
+    compete,
+    friends_rank: friendsRank,
+    previous,
+    ghost:
+      Number(ghostRows[0]?.wins ?? 0) > 0 && ghostRows[0].d
+        ? {
+            wins: Number(ghostRows[0].wins),
+            best_margin_seconds: Math.round(Number(ghostRows[0].best)),
+            best_date: ghostRows[0].d,
+            friend_wins: Number(ghostRows[0].friend_wins),
+          }
+        : null,
     wins: {
       ghost_wins: Number(wins[0]?.ghost ?? 0),
       competition_wins: Number(wins[0]?.comps ?? 0),
