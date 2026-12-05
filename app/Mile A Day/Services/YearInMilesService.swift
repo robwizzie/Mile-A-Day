@@ -151,6 +151,7 @@ struct YearShareContent: Equatable {
         if let p = review.crew?.topFan { out.append(p) }
         if let p = review.nudges?.topNudged { out.append(p) }
         out += review.buddy?.top ?? []
+        if let p = review.compete?.rival?.person { out.append(p) }
         return out
     }
 

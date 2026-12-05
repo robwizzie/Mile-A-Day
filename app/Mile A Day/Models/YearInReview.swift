@@ -30,10 +30,15 @@ struct YearInReview: Decodable, Equatable {
     var ghostWins: Int
     var competitionWins: Int
     var ghost: Ghost?
+    var weekdays: Weekdays?
+    var compete: Compete?
+    var friendsRank: FriendsRank?
+    var previous: Previous?
 
     enum CodingKeys: String, CodingKey {
         case year, is_complete, available, first_name, member_since, miles, streak, calendar,
-             fastest_mile, clock, medals, crew, nudges, flamey, photos, buddy, map, wins, ghost
+             fastest_mile, clock, medals, crew, nudges, flamey, photos, buddy, map, wins, ghost,
+             weekdays, compete, friends_rank, previous
     }
     private enum WinKeys: String, CodingKey { case ghost_wins, competition_wins }
 
@@ -60,6 +65,10 @@ struct YearInReview: Decodable, Equatable {
         ghostWins = w?.lossyInt(.ghost_wins) ?? 0
         competitionWins = w?.lossyInt(.competition_wins) ?? 0
         ghost = try? c.decodeIfPresent(Ghost.self, forKey: .ghost)
+        weekdays = try? c.decodeIfPresent(Weekdays.self, forKey: .weekdays)
+        compete = try? c.decodeIfPresent(Compete.self, forKey: .compete)
+        friendsRank = try? c.decodeIfPresent(FriendsRank.self, forKey: .friends_rank)
+        previous = try? c.decodeIfPresent(Previous.self, forKey: .previous)
     }
 
     // MARK: Blocks
@@ -99,11 +108,13 @@ struct YearInReview: Decodable, Equatable {
         var longestWorkout: LongestWorkout?
         var biggestDay: DayMiles?
         var bestMonth: MonthMiles?
+        /// The best seven days in a row (nil from an older server).
+        var bestWeek: BestWeek?
         var byMonth: [Double]
 
         enum CodingKeys: String, CodingKey {
             case total, ran, walked, workouts, runs, walks, total_duration_seconds,
-                 longest_workout_miles, longest_workout, biggest_day, best_month, by_month
+                 longest_workout_miles, longest_workout, biggest_day, best_month, best_week, by_month
         }
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -118,7 +129,109 @@ struct YearInReview: Decodable, Equatable {
             longestWorkout = try? c.decodeIfPresent(LongestWorkout.self, forKey: .longest_workout)
             biggestDay = try? c.decodeIfPresent(DayMiles.self, forKey: .biggest_day)
             bestMonth = try? c.decodeIfPresent(MonthMiles.self, forKey: .best_month)
+            bestWeek = try? c.decodeIfPresent(BestWeek.self, forKey: .best_week)
             byMonth = (try? c.decodeIfPresent([Double].self, forKey: .by_month)) ?? []
+        }
+    }
+
+    struct BestWeek: Decodable, Equatable {
+        var startDate: String
+        var endDate: String
+        var miles: Double
+        var days: Int
+        enum CodingKeys: String, CodingKey { case start_date, end_date, miles, days }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            startDate = (try? c.decode(String.self, forKey: .start_date)) ?? ""
+            endDate = (try? c.decode(String.self, forKey: .end_date)) ?? ""
+            miles = c.lossyDouble(.miles) ?? 0
+            days = c.lossyInt(.days) ?? 0
+        }
+    }
+
+    /// Miles and days out by day of the week, Sunday first.
+    struct Weekdays: Decodable, Equatable {
+        var miles: [Double]
+        var days: [Int]
+        var top: Int
+        enum CodingKeys: String, CodingKey { case miles, days, top }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            miles = (try? c.decodeIfPresent([Double].self, forKey: .miles)) ?? []
+            days = (try? c.decodeIfPresent([Int].self, forKey: .days)) ?? []
+            top = min(6, max(0, c.lossyInt(.top) ?? 0))
+        }
+    }
+
+    /// Whoever the user duelled most, and how it went.
+    struct Rival: Decodable, Equatable {
+        var person: Person
+        var won: Int
+        var lost: Int
+        var tied: Int
+        enum CodingKeys: String, CodingKey { case won, lost, tied }
+        init(from decoder: Decoder) throws {
+            person = try Person(from: decoder)
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            won = c.lossyInt(.won) ?? 0
+            lost = c.lossyInt(.lost) ?? 0
+            tied = c.lossyInt(.tied) ?? 0
+        }
+    }
+
+    /// Competitions finished this year and Head-to-Head duels.
+    struct Compete: Decodable, Equatable {
+        var competitions: Int
+        var competitionWins: Int
+        var podiums: Int
+        var duelsWon: Int
+        var duelsLost: Int
+        var duelsTied: Int
+        var rival: Rival?
+        var duels: Int { duelsWon + duelsLost + duelsTied }
+        enum CodingKeys: String, CodingKey { case competitions, competition_wins, podiums, duels, rival }
+        private enum DuelKeys: String, CodingKey { case won, lost, tied }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            competitions = c.lossyInt(.competitions) ?? 0
+            competitionWins = c.lossyInt(.competition_wins) ?? 0
+            podiums = c.lossyInt(.podiums) ?? 0
+            let d = try? c.nestedContainer(keyedBy: DuelKeys.self, forKey: .duels)
+            duelsWon = d?.lossyInt(.won) ?? 0
+            duelsLost = d?.lossyInt(.lost) ?? 0
+            duelsTied = d?.lossyInt(.tied) ?? 0
+            rival = (try? c.decodeIfPresent(Rival.self, forKey: .rival)).flatMap { $0.person.userId.isEmpty ? nil : $0 }
+        }
+    }
+
+    /// Place by miles among the user and their friends.
+    struct FriendsRank: Decodable, Equatable {
+        var rank: Int
+        var of: Int
+        enum CodingKeys: String, CodingKey { case rank, of }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            rank = c.lossyInt(.rank) ?? 0
+            of = c.lossyInt(.of) ?? 0
+        }
+    }
+
+    /// The year before.
+    struct Previous: Decodable, Equatable {
+        var year: Int
+        var miles: Double
+        /// Its miles up to the same day of the year.
+        var milesToDate: Double
+        var activeDays: Int
+        var workouts: Int
+        enum CodingKeys: String, CodingKey { case year, miles, miles_to_date, active_days, workouts }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            year = c.lossyInt(.year) ?? 0
+            miles = c.lossyDouble(.miles) ?? 0
+            milesToDate = c.lossyDouble(.miles_to_date) ?? miles
+            activeDays = c.lossyInt(.active_days) ?? 0
+            workouts = c.lossyInt(.workouts) ?? 0
         }
     }
 

@@ -5,8 +5,8 @@ import UIKit
 /// SILENTLY when the year has nothing true to say about it (`slides(for:)`),
 /// so nobody is ever shown a zero.
 enum YearSlide: String, CaseIterable, Identifiable {
-    case intro, guess, miles, split, longest, streak, calendar, fastest, persona, medals
-    case crew, nudges, buddy, ghost, map, flamey, photos, summary
+    case intro, guess, miles, versus, split, longest, best, weekday, streak, calendar, fastest
+    case persona, medals, crew, nudges, buddy, compete, rank, ghost, map, flamey, photos, summary
     /// The collectible card: made to be posted, never a slide of the story.
     case card
 
@@ -29,6 +29,11 @@ enum YearSlide: String, CaseIterable, Identifiable {
         case .nudges: return .yearNudges
         case .buddy: return .yearBuddy
         case .ghost: return .yearGhost
+        case .versus: return .yearVersus
+        case .best: return .yearBest
+        case .weekday: return .yearWeekday
+        case .compete: return .yearCompete
+        case .rank: return .yearRank
         case .map: return .yearMap
         case .flamey: return .yearFlamey
         case .photos: return .yearPhotos
@@ -60,6 +65,15 @@ enum YearSlide: String, CaseIterable, Identifiable {
             case .nudges: return (r.nudges?.sent ?? 0) >= 3
             case .buddy: return (r.buddy?.total ?? 0) >= 1
             case .ghost: return (r.ghost?.wins ?? 0) >= 1
+            case .versus: return (r.previous?.miles ?? 0) >= 1 && (r.miles?.total ?? 0) >= 1
+            case .best: return (r.miles?.bestWeek?.miles ?? 0) >= 3 && r.miles?.bestMonth != nil
+            // Two weeks of days out before a favourite day means anything.
+            case .weekday: return (r.weekdays?.days.reduce(0, +) ?? 0) >= 14 && (r.weekdays?.miles.count ?? 0) == 7
+            case .compete: return (r.compete?.duelsWon ?? 0) >= 1 || (r.compete?.competitions ?? 0) >= 1
+            // Only a place worth saying out loud: the top half, of at least three.
+            case .rank:
+                guard let rank = r.friendsRank, rank.of >= 3, rank.rank >= 1 else { return false }
+                return rank.rank <= max(3, (rank.of + 1) / 2)
             case .map: return (content.map?.dots.count ?? 0) >= 12
             case .flamey: return r.flamey != nil
             case .photos: return !content.photos.isEmpty
@@ -128,6 +142,11 @@ struct YearCard: View {
             case .nudges: YearNudgesSlide(content: content, layout: layout)
             case .buddy: YearBuddySlide(content: content, layout: layout)
             case .ghost: YearGhostSlide(content: content, layout: layout)
+            case .versus: YearVersusSlide(content: content, layout: layout)
+            case .best: YearBestSlide(content: content, layout: layout)
+            case .weekday: YearWeekdaySlide(content: content, layout: layout)
+            case .compete: YearCompeteSlide(content: content, layout: layout)
+            case .rank: YearRankSlide(content: content, layout: layout)
             case .map: YearMapSlide(content: content, layout: layout)
             case .flamey: YearFlameySlide(content: content, layout: layout)
             case .photos: YearPhotosSlide(content: content, layout: layout)
