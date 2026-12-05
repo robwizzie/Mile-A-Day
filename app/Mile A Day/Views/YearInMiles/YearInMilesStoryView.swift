@@ -40,11 +40,20 @@ struct YearInMilesStoryView: View {
     private static let tick = 0.05
     private let clock = Timer.publish(every: YearInMilesStoryView.tick, on: .main, in: .common).autoconnect()
 
+    private static func insets(_ reported: EdgeInsets) -> EdgeInsets {
+        let window = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+            .first(where: \.isKeyWindow)?.safeAreaInsets ?? .zero
+        return EdgeInsets(top: max(reported.top, window.top), leading: max(reported.leading, window.left),
+                          bottom: max(reported.bottom, window.bottom), trailing: max(reported.trailing, window.right))
+    }
+
     /// Seconds a slide stays up. The ones that count up or draw get longer.
     private func duration(of slide: YearSlide) -> Double {
         switch slide {
         case .intro: return 6
-        case .calendar, .map, .summary: return 11
+        case .calendar, .map, .summary, .card: return 11
         case .miles, .medals, .photos, .buddy, .crew, .fastest, .longest, .best, .compete: return 9
         default: return 8
         }
@@ -52,9 +61,13 @@ struct YearInMilesStoryView: View {
 
     var body: some View {
         GeometryReader { geo in
-            let insets = geo.safeAreaInsets
-            let full = CGSize(width: geo.size.width + insets.leading + insets.trailing,
-                              height: geo.size.height + insets.top + insets.bottom)
+            // This view ignores the safe area (it scales open from the whole
+            // screen), so the reader can report none: the window's own insets
+            // are the floor, or the bars sit under the Dynamic Island.
+            let insets = Self.insets(geo.safeAreaInsets)
+            let own = geo.safeAreaInsets
+            let full = CGSize(width: geo.size.width + own.leading + own.trailing,
+                              height: geo.size.height + own.top + own.bottom)
             // The poster is 360 wide; a short or wide window (landscape, an
             // unfolded Duo) fits by height instead and gets dark side bars.
             let scale = max(0.1, min(full.width / 360, full.height / 600))
@@ -262,14 +275,14 @@ struct YearInMilesStoryView: View {
            let template = slides[index].shareTemplate {
             Button {
                 MADHaptics.action()
-                shareTemplate = slides[index] == .summary ? .yearCard : template
+                shareTemplate = template
                 share = MADStoryContent(year: content)
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "square.and.arrow.up")
                         .font(.system(size: 14, weight: .heavy))
                         .accessibilityHidden(true)
-                    Text(slides[index] == .summary ? "Share your year" : "Share this")
+                    Text(slides[index] == .card ? "Share your year" : "Share this")
                         .madFont(size: 15, weight: .heavy, design: .rounded, maxScale: 1.3)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)

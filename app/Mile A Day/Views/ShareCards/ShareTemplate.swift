@@ -222,7 +222,7 @@ enum ShareTemplate: String, CaseIterable, Identifiable {
         // posted).
         if let year = content.year {
             let cards = YearSlide.slides(for: year).compactMap(\.shareTemplate)
-            return [.yearCard, .yearSummary] + cards.filter { $0 != .yearSummary }
+            return [.yearCard, .yearSummary] + cards.filter { $0 != .yearSummary && $0 != .yearCard }
         }
         if content.medal != nil { return [.medalStory] }
         if content.record != nil { return [.recordStory] }

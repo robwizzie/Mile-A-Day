@@ -7,7 +7,7 @@ import UIKit
 enum YearSlide: String, CaseIterable, Identifiable {
     case intro, guess, miles, versus, split, longest, best, weekday, streak, calendar, fastest
     case persona, medals, crew, nudges, buddy, compete, rank, ghost, map, flamey, photos, summary
-    /// The collectible card: made to be posted, never a slide of the story.
+    /// The collectible card: the last thing the story hands over, made to be posted.
     case card
 
     var id: String { rawValue }
@@ -49,8 +49,7 @@ enum YearSlide: String, CaseIterable, Identifiable {
         let r = content.review
         return allCases.filter { slide in
             switch slide {
-            case .intro, .summary: return true
-            case .card: return false
+            case .intro, .summary, .card: return true
             case .longest:
                 return (r.miles?.longestWorkout?.miles ?? 0) >= 1 || (r.miles?.biggestDay?.miles ?? 0) >= 1
             case .guess: return (r.miles?.total ?? 0) >= 10
@@ -406,11 +405,21 @@ private struct YearMedalsSlide: View {
     @State private var on = false
     /// A finger on the medals tilts them (story only).
     @State private var tilt: CGSize = .zero
+    /// The medal being read (story only): tap one to bring it forward.
+    @State private var picked = 0
     @Environment(\.yearInteract) private var interact
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var shown: Bool { !layout.live || on }
 
     private var medals: YearInReview.Medals? { content.review.medals }
+
+    private func rarityWord(_ rarity: String) -> String {
+        switch rarity {
+        case "legendary": return String(localized: "Legendary")
+        case "rare": return String(localized: "Rare")
+        default: return String(localized: "Common")
+        }
+    }
 
     var body: some View {
         let rarest = Array((medals?.rarest ?? []).prefix(3))
@@ -428,13 +437,20 @@ private struct YearMedalsSlide: View {
             Spacer(minLength: 0)
             HStack(alignment: .center, spacing: -18) {
                 ForEach(Array(rarest.enumerated()), id: \.element.id) { index, medal in
-                    let lead = index == 0
+                    let lead = index == picked
                     MedalView(badge: Badge(id: medal.badgeId, name: medal.name, description: medal.description,
                                            isNew: false),
                               size: lead ? 132 : 100,
                               roll: Double(tilt.width / 60), pitch: Double(-tilt.height / 60),
                               showShimmer: layout.live)
                         .zIndex(lead ? 2 : 1)
+                        .animation(reduceMotion ? nil : .spring(response: 0.4, dampingFraction: 0.65), value: picked)
+                        .onTapGesture {
+                            guard layout.live, index != picked else { return }
+                            interact()
+                            MADHaptics.tap()
+                            picked = index
+                        }
                         .rotationEffect(.degrees(rarest.count > 1 ? Double(index - 1) * 8 + (rarest.count == 2 ? 4 : 0) : 0))
                         .offset(y: shown || reduceMotion ? 0 : -260)
                         .opacity(shown ? 1 : 0)
@@ -454,8 +470,9 @@ private struct YearMedalsSlide: View {
             )
             .accessibilityHidden(true)
             Spacer(minLength: 0)
-            if let top = rarest.first {
-                YearKicker(text: String(localized: "Your rarest"), color: .white.opacity(0.6))
+            if let top = rarest.indices.contains(picked) ? rarest[picked] : rarest.first {
+                YearKicker(text: picked == 0 ? String(localized: "Your rarest") : rarityWord(top.rarity),
+                           color: .white.opacity(0.6))
                     .yearRise(shown, delay: layout.live ? 1.2 : 0)
                 Text(top.name)
                     .yearFont(26)
@@ -465,6 +482,16 @@ private struct YearMedalsSlide: View {
                     .minimumScaleFactor(0.6)
                     .padding(.top, 4)
                     .yearRise(shown, delay: layout.live ? 1.3 : 0)
+                if !top.description.isEmpty {
+                    Text(top.description)
+                        .yearFont(14, .heavy)
+                        .foregroundColor(.white.opacity(0.7))
+                        .lineLimit(2)
+                        .multilineTextAlignment(.center)
+                        .minimumScaleFactor(0.8)
+                        .padding(.top, 4)
+                        .yearRise(shown, delay: layout.live ? 1.4 : 0)
+                }
                 // Rarity is only worth printing when it flatters.
                 if top.ownerShare <= 0.25 {
                     Text("Only \(YearFormat.percent(top.ownerShare)) of runners have it.")
@@ -472,6 +499,19 @@ private struct YearMedalsSlide: View {
                         .foregroundColor(YearInk.gold)
                         .padding(.top, 6)
                         .yearRise(shown, delay: layout.live ? 1.5 : 0)
+                } else if !top.earnedOn.isEmpty {
+                    Text("Earned \(YearFormat.day(top.earnedOn))")
+                        .yearFont(15, .heavy)
+                        .foregroundColor(YearInk.gold)
+                        .padding(.top, 6)
+                        .yearRise(shown, delay: layout.live ? 1.5 : 0)
+                }
+                if layout.live, rarest.count > 1 {
+                    Text("Tap a medal to read it.")
+                        .yearFont(12, .heavy)
+                        .foregroundColor(.white.opacity(0.5))
+                        .padding(.top, 10)
+                        .yearRise(shown, delay: 2.0)
                 }
             }
             Spacer(minLength: 8)
@@ -532,6 +572,7 @@ private struct YearNudgesSlide: View {
             HStack {
                 Spacer(minLength: 0)
                 ShareFlamey(size: 120, mood: .nervous, maxWidth: 240, maxHeight: 160)
+                    .frame(width: 240)
                     .rotationEffect(.degrees(reduceMotion ? 0 : (pokes % 2 == 1 ? 9 : 0)), anchor: .bottom)
                     .animation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.35), value: pokes)
                     .onTapGesture {
@@ -717,6 +758,7 @@ private struct YearFlameySlide: View {
                 .yearRise(shown, delay: 0.15)
             Spacer(minLength: 0)
             ShareFlamey(size: 190, mood: .done, maxWidth: 304, maxHeight: 250)
+                .frame(width: 304)
                 .offset(y: reduceMotion ? 0 : (hops % 2 == 1 ? -34 : 0))
                 .animation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.45), value: hops)
                 .scaleEffect(shown || reduceMotion ? 1 : 0.4)

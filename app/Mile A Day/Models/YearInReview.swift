@@ -76,11 +76,31 @@ struct YearInReview: Decodable, Equatable {
     struct DayMiles: Decodable, Equatable {
         var date: String
         var miles: Double
-        enum CodingKeys: String, CodingKey { case date, miles }
+        /// What the day was made of (all 0 from an older server).
+        var workouts: Int
+        var durationSeconds: Double
+        var ran: Double
+        var walked: Double
+        enum CodingKeys: String, CodingKey { case date, miles, workouts, duration_seconds, ran, walked }
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             date = (try? c.decode(String.self, forKey: .date)) ?? ""
             miles = c.lossyDouble(.miles) ?? 0
+            workouts = c.lossyInt(.workouts) ?? 0
+            durationSeconds = c.lossyDouble(.duration_seconds) ?? 0
+            ran = c.lossyDouble(.ran) ?? 0
+            walked = c.lossyDouble(.walked) ?? 0
+        }
+    }
+
+    struct DayCount: Decodable, Equatable {
+        var date: String
+        var count: Int
+        enum CodingKeys: String, CodingKey { case date, count }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            date = (try? c.decode(String.self, forKey: .date)) ?? ""
+            count = c.lossyInt(.count) ?? 0
         }
     }
 
@@ -256,13 +276,15 @@ struct YearInReview: Decodable, Equatable {
         var date: String
         var workoutType: String
         var durationSeconds: Double
-        enum CodingKeys: String, CodingKey { case miles, date, workout_type, duration_seconds }
+        var calories: Double
+        enum CodingKeys: String, CodingKey { case miles, date, workout_type, duration_seconds, calories }
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             miles = c.lossyDouble(.miles) ?? 0
             date = (try? c.decode(String.self, forKey: .date)) ?? ""
             workoutType = (try? c.decode(String.self, forKey: .workout_type)) ?? ""
             durationSeconds = c.lossyDouble(.duration_seconds) ?? 0
+            calories = c.lossyDouble(.calories) ?? 0
         }
     }
 
@@ -425,11 +447,19 @@ struct YearInReview: Decodable, Equatable {
         var hypesReceived: Int
         var topHyped: Person?
         var topFan: Person?
+        /// Up to five each, most first. An older server sends neither list:
+        /// they then hold just `topHyped` / `topFan`.
+        var hyped: [Person]
+        var fans: [Person]
+        var peopleHyped: Int
+        var peopleWhoHyped: Int
+        var biggestDay: DayCount?
         var friendsMade: Int
         var broughtIn: Int
         var broughtInAllTime: Int
         enum CodingKeys: String, CodingKey {
-            case hypes_sent, hypes_received, top_hyped, top_fan, friends_made, brought_in, brought_in_all_time
+            case hypes_sent, hypes_received, top_hyped, top_fan, friends_made, brought_in, brought_in_all_time,
+                 hyped, fans, people_hyped, people_who_hyped, biggest_day
         }
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -437,6 +467,15 @@ struct YearInReview: Decodable, Equatable {
             hypesReceived = c.lossyInt(.hypes_received) ?? 0
             topHyped = try? c.decodeIfPresent(Person.self, forKey: .top_hyped)
             topFan = try? c.decodeIfPresent(Person.self, forKey: .top_fan)
+            let list: (CodingKeys, Person?) -> [Person] = { key, first in
+                let rows = ((try? c.decodeIfPresent([Person].self, forKey: key)) ?? []).filter { !$0.userId.isEmpty }
+                return rows.isEmpty ? [first].compactMap { $0 } : rows
+            }
+            hyped = list(.hyped, topHyped)
+            fans = list(.fans, topFan)
+            peopleHyped = c.lossyInt(.people_hyped) ?? 0
+            peopleWhoHyped = c.lossyInt(.people_who_hyped) ?? 0
+            biggestDay = try? c.decodeIfPresent(DayCount.self, forKey: .biggest_day)
             friendsMade = c.lossyInt(.friends_made) ?? 0
             broughtIn = c.lossyInt(.brought_in) ?? 0
             broughtInAllTime = c.lossyInt(.brought_in_all_time) ?? 0
