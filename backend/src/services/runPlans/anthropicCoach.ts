@@ -255,6 +255,7 @@ export async function dayOptionsForModel(userId: string, today: string, date: un
       changes: o.changes.map((c) => ({
         local_date: c.local_date,
         before_title: c.before_title,
+        ...(c.why ? { why: c.why } : {}),
         after: { kind: c.after.kind, title: c.after.title, distance_mi: c.after.distance_mi, minutes: Math.round(c.after.est_duration_s / 60), is_hard: c.after.is_hard, is_key: c.after.is_key },
       })),
     })),

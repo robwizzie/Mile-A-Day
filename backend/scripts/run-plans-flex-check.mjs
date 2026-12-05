@@ -212,26 +212,40 @@ console.log("\n— flexOptions: drop order and key sessions that can't fit");
   days.set(E.addDays(D0, 7), easy3);
   const SAT = E.addDays(D0, 5);
   const { options } = flex({ date: SAT, days, runs: [run(D0, 3), run(E.addDays(D0, 2), 3), run(E.addDays(D0, 4), 4)] });
-  check("yesterday hard: no hard session today; rest and own offered", options.map((o) => o.id), ["rest", "own"]);
+  // Next Monday's easy run is inside the next 7 days now, so it can be pulled in (Dec 5 2026).
+  check("yesterday hard: no hard session today; next Monday's easy run, rest and own offered", options.map((o) => o.id), ["session:easy:easy-3-mi", "rest", "own"]);
   const rest = options.find((o) => o.id === "rest");
-  check("one key session can't fit: dropped with a warning", [rest.dropped.length, rest.warnings.filter((w) => w.endsWith("doesn't fit this week.")).length], [1, 1]);
+  check("one key session can't fit: dropped with a warning", [rest.dropped.length, rest.warnings.filter((w) => w.endsWith("doesn't fit in the next 7 days.")).length], [1, 1]);
   check("…the other key session stays (Sunday)", rest.changes.length === 0 || rest.changes.every((c) => c.after.is_hard || c.after.kind === "walk"), true);
 }
 
-console.log("\n— a pick never turns a run day into a walk (Dec 4 2026)");
+console.log("\n— a pick rearranges the next 7 days, not just to Sunday (Dec 4–5 2026)");
 {
-  // 7 runs a week. Fri long 4.5 done, Sat time trial (key), Sun recovery + strides, next Mon tempo (hard).
-  // Picking Sunday's recovery run for Saturday: the time trial can't go to Sunday (beside Monday's tempo).
+  // 7 runs a week. Fri long 4.5 done, Sat time trial (key), Sun recovery + strides; next week Mon tempo,
+  // Tue recovery, Wed easy + strides, Thu intervals. Picking Sunday's recovery run for Saturday used to
+  // drop the time trial (Sunday sits beside Monday's tempo) and leave Sunday a walk.
   const days = weekOf([{ kind: "easy", distance_mi: 1.5 }, { kind: "easy", distance_mi: 1.5 }, { kind: "easy", distance_mi: 1.5 }, { kind: "easy", distance_mi: 1.5 }, { kind: "long", distance_mi: 4.5 }, { kind: "calibration", distance_mi: 3.11 }, { kind: "easy", distance_mi: 1, strides: true, recovery: true }]);
-  days.set(E.addDays(D0, 7), mk({ kind: "tempo", work_mi: 2, distance_mi: 4 }));
+  days.set(E.addDays(D0, 7), mk({ kind: "tempo", work_mi: 2, distance_mi: 3 }));
+  days.set(E.addDays(D0, 8), mk({ kind: "easy", distance_mi: 1, recovery: true }));
+  days.set(E.addDays(D0, 9), mk({ kind: "easy", distance_mi: 1, strides: true }));
+  days.set(E.addDays(D0, 10), mk({ kind: "intervals", reps: 5, rep_mi: 0.25 }));
+  days.set(E.addDays(D0, 11), mk({ kind: "easy", distance_mi: 1, recovery: true }));
   const SAT = E.addDays(D0, 5), SUN = E.addDays(D0, 6);
   const runs = [0, 1, 2, 3].map((i) => run(E.addDays(D0, i), 1.5)).concat([run(E.addDays(D0, 4), 4.5)]);
-  const { options } = flex({ date: SAT, days, runs });
+  const { options, vctx } = flex({ date: SAT, days, runs });
   const pick = options.find((o) => o.kind === "session" && o.day.kind === "easy");
-  const sun = pick?.changes.find((c) => c.local_date === SUN)?.after ?? days.get(SUN);
-  check("Sunday stays a run, not a walk", [Boolean(pick), sun?.kind], [true, "easy"]);
-  check("…carrying the dropped time trial's miles as easy running (capped at half the long run)", sun?.distance_mi, 2.25);
-  check("…and the time trial is still named as not fitting", pick?.warnings.some((w) => /doesn't fit this week\.$/.test(w)), true);
+  check("the pick is offered", Boolean(pick), true);
+  check("nothing is dropped: the time trial and every session stay", [pick?.dropped.length, pick?.warnings.filter((w) => /doesn't fit/.test(w)).length], [0, 0]);
+  const after = afterOf(vctx, SAT, pick);
+  const kinds = (from, n) => Array.from({ length: n }, (_, i) => after.get(E.addDays(from, i))?.kind);
+  check("Sunday is a run, never a walk", after.get(SUN)?.kind !== "walk", true);
+  check("the time trial is still in the next 7 days", kinds(SUN, 6).includes("calibration"), true);
+  let b2b = false;
+  for (let i = 0; i < 7; i++) if (after.get(E.addDays(SAT, i))?.is_hard && after.get(E.addDays(SAT, i + 1))?.is_hard) b2b = true;
+  check("…with no two hard days in a row", b2b, false);
+  check("every other day that changes says why", pick.changes.every((c) => typeof c.why === "string" && c.why.length > 10), true);
+  check("…the time trial lands on Sunday and Monday's tempo moves a day, not dropped", [after.get(SUN)?.kind, after.get(E.addDays(D0, 7))?.is_hard, after.get(E.addDays(D0, 8))?.kind], ["calibration", false, "tempo"]);
+  check("weeks touched carry before/after miles", pick.weeks?.length >= 1 && pick.weeks.every((w) => w.before_mi >= 0 && w.after_mi >= 0), true);
 }
 
 console.log("\n— make-up: zone 2 owed, a good day and an easy pick → a little more, capped");
@@ -439,6 +453,10 @@ async function main() {
   check("pick → a flex_pick proposal from the user, applied at once (undo window)", [picked.proposal.kind, picked.proposal.source, picked.proposal.status, Boolean(picked.proposal.undo_until)], ["flex_pick", "user", "applied", true]);
   check("…returns today's served day, now your own run", [picked.days.find((d) => d.local_date === today)?.title, picked.days.find((d) => d.local_date === today)?.spec.own_run], ["Your own run", true]);
   const after = await S.getFlexOptions(FLEX, today, today);
+  // Only the plan's own day keeps its place (first, recommended): the other sessions are listed by the
+  // dates they sit on AFTER the pick, and one the pick dropped or re-sized (a recovery run carrying
+  // easy miles) changes its id, so the rest of the order is not the list from before (it differed on
+  // a Monday, Dec 5 2026).
   check("after a pick: it's marked current, the plan's day stays first and recommended, auto (last: today is locked) puts it back, the list unchanged unless the pick dropped a run", afterOwnPick(opt, pick, after), afterOwnPickOk(before.day));
   check("each option carries its minutes", after.options.every((o) => typeof o.minutes === "number" && (o.day.kind === "walk" ? o.minutes === 0 : o.minutes > 0)), true);
   const undone = await S.undoProposal(FLEX, picked.proposal.id, today);
