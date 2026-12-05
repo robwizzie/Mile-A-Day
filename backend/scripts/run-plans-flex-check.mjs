@@ -212,8 +212,8 @@ console.log("\n— flexOptions: drop order and key sessions that can't fit");
   days.set(E.addDays(D0, 7), easy3);
   const SAT = E.addDays(D0, 5);
   const { options } = flex({ date: SAT, days, runs: [run(D0, 3), run(E.addDays(D0, 2), 3), run(E.addDays(D0, 4), 4)] });
-  // Next Monday's easy run is inside the next 7 days now, so it can be pulled in (Dec 5 2026).
-  check("yesterday hard: no hard session today; next Monday's easy run, rest and own offered", options.map((o) => o.id), ["session:easy:easy-3-mi", "rest", "own"]);
+  // Next week's sessions are never offered (they only move to make room, Dec 5 2026).
+  check("yesterday hard: no hard session today; rest and own offered (never next week's runs)", options.map((o) => o.id), ["rest", "own"]);
   const rest = options.find((o) => o.id === "rest");
   check("one key session can't fit: dropped with a warning", [rest.dropped.length, rest.warnings.filter((w) => w.endsWith("doesn't fit in the next 7 days.")).length], [1, 1]);
   check("…the other key session stays (Sunday)", rest.changes.length === 0 || rest.changes.every((c) => c.after.is_hard || c.after.kind === "walk"), true);
@@ -245,6 +245,8 @@ console.log("\n— a pick rearranges the next 7 days, not just to Sunday (Dec 4�
   check("…with no two hard days in a row", b2b, false);
   check("every other day that changes says why", pick.changes.every((c) => typeof c.why === "string" && c.why.length > 10), true);
   check("…the time trial lands on Sunday and Monday's tempo moves a day, not dropped", [after.get(SUN)?.kind, after.get(E.addDays(D0, 7))?.is_hard, after.get(E.addDays(D0, 8))?.kind], ["calibration", false, "tempo"]);
+  check("…and next week's sessions are never offered for Saturday", options.some((o) => o.kind === "session" && (o.day.kind === "tempo" || o.day.kind === "intervals")), false);
+  check("…nor moved into this week", pick.changes.filter((c) => c.local_date <= SUN).every((c) => c.after.kind !== "tempo" && c.after.kind !== "intervals"), true);
   check("weeks touched carry before/after miles", pick.weeks?.length >= 1 && pick.weeks.every((w) => w.before_mi >= 0 && w.after_mi >= 0), true);
 }
 

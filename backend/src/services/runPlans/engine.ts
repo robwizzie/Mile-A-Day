@@ -3972,7 +3972,9 @@ export function flexOptions(input: FlexInput): FlexOption[] {
   const sunday = addDays(monday, 6);
   // Plan ahead (§9): the whole week from today on, not just `date` onward. And the NEXT 7 DAYS, not
   // just to Sunday (Dec 5 2026): stopping at Sunday treated Monday as untouchable, so a session pushed
-  // to Sunday beside Monday's tempo was dropped instead of Monday's tempo moving a day.
+  // to Sunday beside Monday's tempo was dropped instead of Monday's tempo moving a day. Next week's
+  // days only make room: their sessions are never offered or pulled into this week, and this week's
+  // never leave it (`arrangements`).
   const spanStart = vctx.today > monday ? vctx.today : monday;
   const spanEnd = addDays(vctx.today, 6) > sunday ? addDays(vctx.today, 6) : sunday;
   const span = dateRange(spanStart, spanEnd);
@@ -3993,10 +3995,11 @@ export function flexOptions(input: FlexInput): FlexOption[] {
   // recommendation (and what "Let the plan decide" puts back): without it a
   // one-of-a-kind day (Friday's recovery run, the last run of the week) made
   // the long run or a rest day "Suggested" after the pick (Dec 4 2026).
+  // Only THIS week's sessions count as a twin: next week's are never offered.
   {
     const own = days.get(date);
     const orig = input.original;
-    if (own?.spec?.own_run && !done.has(date) && orig && isRun(orig.kind) && !orig.is_key && !orig.spec?.own_run && !allItems.some((i) => i.day.kind === orig.kind && i.day.title === orig.title)) {
+    if (own?.spec?.own_run && !done.has(date) && orig && isRun(orig.kind) && !orig.is_key && !orig.spec?.own_run && !allItems.some((i) => i.date <= sunday && i.day.kind === orig.kind && i.day.title === orig.title)) {
       allItems.push({ date, day: { ...orig, flex_locked: undefined, flex_dropped: undefined, flex_carry_mi: undefined } });
       allItems.sort((x, y) => x.date.localeCompare(y.date));
     }
@@ -4069,6 +4072,10 @@ export function flexOptions(input: FlexInput): FlexOption[] {
       const it = order[k];
       for (const d of slots) {
         if (assign.get(d) || !allows(d, it.day)) continue;
+        // This week's sessions stay in this week; next week's only shift inside next week to make room
+        // (David, Dec 5 2026: get the time trial in on Sunday, move Monday's tempo, never pull next
+        // week's runs into this one).
+        if ((it.date <= sunday) !== (d <= sunday)) continue;
         const x = fit(d, it.day);
         if (x.is_hard && (isHardOn(addDays(d, -1), todayDay, assign) || isHardOn(addDays(d, 1), todayDay, assign))) continue;
         assign.set(d, x);
@@ -4087,7 +4094,12 @@ export function flexOptions(input: FlexInput): FlexOption[] {
     const all = arrangements(remaining, todayDay, []);
     if (all.length) return all;
     const prio = (it: FlexItem) => (it.day.spec.recovery ? 0 : it.day.spec.medium_long ? 2 : 1);
-    const nonKey = remaining.filter((i) => !i.day.is_key).sort((a, b) => prio(a) - prio(b) || b.date.localeCompare(a.date));
+    // Sessions only move inside their own week, so drop from the week that has more sessions than days.
+    const thisWeek = (d: string) => d <= sunday;
+    const over = (wk: boolean) => remaining.filter((i) => thisWeek(i.date) === wk).length > slots.filter((d) => thisWeek(d) === wk).length;
+    const overThis = over(true), overNext = over(false);
+    const crowded = (it: FlexItem) => (thisWeek(it.date) ? overThis : overNext);
+    const nonKey = remaining.filter((i) => !i.day.is_key).sort((a, b) => Number(crowded(b)) - Number(crowded(a)) || prio(a) - prio(b) || b.date.localeCompare(a.date));
     const keys = remaining.filter((i) => i.day.is_key);
     for (let k = 1; k <= nonKey.length; k++) {
       const drop = nonKey.slice(0, k);
@@ -4121,6 +4133,8 @@ export function flexOptions(input: FlexInput): FlexOption[] {
   const ordered = anchorItem ? [anchorItem, ...items.filter((i) => i !== anchorItem)] : items;
   const slug = (x: string) => x.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
   for (const it of ordered) {
+    // Only this week's sessions can be picked; next week's days are there to make room.
+    if (it.date > sunday) continue;
     const key = `${it.day.kind}|${it.day.title}`;
     if (seen.has(key)) continue;
     seen.add(key);
