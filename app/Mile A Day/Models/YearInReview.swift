@@ -29,10 +29,11 @@ struct YearInReview: Decodable, Equatable {
     var map: HeatMap?
     var ghostWins: Int
     var competitionWins: Int
+    var ghost: Ghost?
 
     enum CodingKeys: String, CodingKey {
         case year, is_complete, available, first_name, member_since, miles, streak, calendar,
-             fastest_mile, clock, medals, crew, nudges, flamey, photos, buddy, map, wins
+             fastest_mile, clock, medals, crew, nudges, flamey, photos, buddy, map, wins, ghost
     }
     private enum WinKeys: String, CodingKey { case ghost_wins, competition_wins }
 
@@ -58,6 +59,7 @@ struct YearInReview: Decodable, Equatable {
         let w = try? c.nestedContainer(keyedBy: WinKeys.self, forKey: .wins)
         ghostWins = w?.lossyInt(.ghost_wins) ?? 0
         competitionWins = w?.lossyInt(.competition_wins) ?? 0
+        ghost = try? c.decodeIfPresent(Ghost.self, forKey: .ghost)
     }
 
     // MARK: Blocks
@@ -93,13 +95,15 @@ struct YearInReview: Decodable, Equatable {
         var walks: Int
         var totalDurationSeconds: Double
         var longestWorkoutMiles: Double
+        /// The single longest workout, with its day (nil from an older server).
+        var longestWorkout: LongestWorkout?
         var biggestDay: DayMiles?
         var bestMonth: MonthMiles?
         var byMonth: [Double]
 
         enum CodingKeys: String, CodingKey {
             case total, ran, walked, workouts, runs, walks, total_duration_seconds,
-                 longest_workout_miles, biggest_day, best_month, by_month
+                 longest_workout_miles, longest_workout, biggest_day, best_month, by_month
         }
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -111,9 +115,41 @@ struct YearInReview: Decodable, Equatable {
             walks = c.lossyInt(.walks) ?? 0
             totalDurationSeconds = c.lossyDouble(.total_duration_seconds) ?? 0
             longestWorkoutMiles = c.lossyDouble(.longest_workout_miles) ?? 0
+            longestWorkout = try? c.decodeIfPresent(LongestWorkout.self, forKey: .longest_workout)
             biggestDay = try? c.decodeIfPresent(DayMiles.self, forKey: .biggest_day)
             bestMonth = try? c.decodeIfPresent(MonthMiles.self, forKey: .best_month)
             byMonth = (try? c.decodeIfPresent([Double].self, forKey: .by_month)) ?? []
+        }
+    }
+
+    /// Ghost races won this year (only wins are ever recorded).
+    struct Ghost: Decodable, Equatable {
+        var wins: Int
+        var bestMarginSeconds: Double
+        var bestDate: String
+        var friendWins: Int
+        enum CodingKeys: String, CodingKey { case wins, best_margin_seconds, best_date, friend_wins }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            wins = c.lossyInt(.wins) ?? 0
+            bestMarginSeconds = c.lossyDouble(.best_margin_seconds) ?? 0
+            bestDate = (try? c.decode(String.self, forKey: .best_date)) ?? ""
+            friendWins = c.lossyInt(.friend_wins) ?? 0
+        }
+    }
+
+    struct LongestWorkout: Decodable, Equatable {
+        var miles: Double
+        var date: String
+        var workoutType: String
+        var durationSeconds: Double
+        enum CodingKeys: String, CodingKey { case miles, date, workout_type, duration_seconds }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            miles = c.lossyDouble(.miles) ?? 0
+            date = (try? c.decode(String.self, forKey: .date)) ?? ""
+            workoutType = (try? c.decode(String.self, forKey: .workout_type)) ?? ""
+            durationSeconds = c.lossyDouble(.duration_seconds) ?? 0
         }
     }
 
@@ -385,7 +421,19 @@ struct YearInReview: Decodable, Equatable {
         var maxLng: Double
         var routes: Int
         var places: Int
-        enum CodingKeys: String, CodingKey { case cells, bounds, routes, places }
+        /// Aligned with `cells`: the share of each cell's workouts that were
+        /// runs. Empty from an older server (every dot then draws as a run).
+        var runShare: [Double]
+        var runRoutes: Int
+        var walkRoutes: Int
+        /// The window a map should open on (falls back to the bounds).
+        var focusMinLat: Double
+        var focusMaxLat: Double
+        var focusMinLng: Double
+        var focusMaxLng: Double
+        enum CodingKeys: String, CodingKey {
+            case cells, bounds, routes, places, run_share, run_routes, walk_routes, focus
+        }
         private enum BoundKeys: String, CodingKey { case min_lat, max_lat, min_lng, max_lng }
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -397,6 +445,14 @@ struct YearInReview: Decodable, Equatable {
             maxLng = b?.lossyDouble(.max_lng) ?? 0
             routes = c.lossyInt(.routes) ?? 0
             places = c.lossyInt(.places) ?? 1
+            runShare = (try? c.decodeIfPresent([Double].self, forKey: .run_share)) ?? []
+            runRoutes = c.lossyInt(.run_routes) ?? 0
+            walkRoutes = c.lossyInt(.walk_routes) ?? 0
+            let f = try? c.nestedContainer(keyedBy: BoundKeys.self, forKey: .focus)
+            focusMinLat = f?.lossyDouble(.min_lat) ?? minLat
+            focusMaxLat = f?.lossyDouble(.max_lat) ?? maxLat
+            focusMinLng = f?.lossyDouble(.min_lng) ?? minLng
+            focusMaxLng = f?.lossyDouble(.max_lng) ?? maxLng
         }
     }
 }

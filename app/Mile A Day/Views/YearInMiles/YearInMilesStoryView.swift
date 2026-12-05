@@ -32,6 +32,10 @@ struct YearInMilesStoryView: View {
     @State private var shareTemplate: ShareTemplate = .yearSummary
     @State private var confetti = false
     @State private var didRecordOpen = false
+    /// The user is playing with this slide: no auto-advance until they move on.
+    @State private var interacted = false
+    /// Drives the story's own open and close (the cover itself is unanimated).
+    @State private var opened = false
 
     private static let tick = 0.05
     private let clock = Timer.publish(every: YearInMilesStoryView.tick, on: .main, in: .common).autoconnect()
@@ -41,7 +45,7 @@ struct YearInMilesStoryView: View {
         switch slide {
         case .intro: return 6
         case .calendar, .map, .summary: return 11
-        case .miles, .medals, .photos, .buddy, .crew: return 9
+        case .miles, .medals, .photos, .buddy, .crew, .fastest, .longest: return 9
         default: return 8
         }
     }
@@ -90,11 +94,23 @@ struct YearInMilesStoryView: View {
             .ignoresSafeArea()
         }
         .background(YearInk.groundDeep.ignoresSafeArea())
+        // Opens out of the screen and closes back into it, instead of the
+        // system's slide-up sheet (`YearInMilesCenter.open` presents unanimated).
+        .clipShape(RoundedRectangle(cornerRadius: opened ? 0 : 44, style: .continuous))
+        .scaleEffect(opened || reduceMotion ? 1 : 0.86)
+        .opacity(opened ? 1 : 0)
+        .ignoresSafeArea()
+        .presentationBackground(.clear)
         .preferredColorScheme(.dark)
         .statusBarHidden(true)
         .task { await load() }
         .onReceive(clock) { _ in advanceClock() }
-        .onAppear { CelebrationManager.shared.setObscured("yearInMiles", true) }
+        .onAppear {
+            CelebrationManager.shared.setObscured("yearInMiles", true)
+            withAnimation(reduceMotion ? .easeOut(duration: 0.2) : .spring(response: 0.5, dampingFraction: 0.86)) {
+                opened = true
+            }
+        }
         .onDisappear {
             CelebrationManager.shared.setObscured("yearInMiles", false)
             markWatchedIfSeen()
@@ -110,9 +126,12 @@ struct YearInMilesStoryView: View {
         let slide = slides.indices.contains(index) ? slides[index] : .summary
         return YearCard(slide: slide, content: content, layout: layout, guess: guess, onGuess: { answer in
             guess = answer
-            // Let the choice land before the number does.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { go(to: index + 1) }
+            // Long enough to see which one was right before the number lands.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                if slides.indices.contains(index), slides[index] == .guess { go(to: index + 1) }
+            }
         })
+        .environment(\.yearInteract, { interacted = true })
         .id(slide)
         .transition(reduceMotion ? .opacity : .asymmetric(
             insertion: .opacity.combined(with: .scale(scale: 1.05)),
@@ -133,7 +152,7 @@ struct YearInMilesStoryView: View {
                     let wasPaused = paused
                     paused = false
                     if value.translation.height > 110, abs(value.translation.width) < 90 {
-                        dismiss()
+                        close()
                     } else if value.translation.width < -60 {
                         go(to: index + 1)
                     } else if value.translation.width > 60 {
@@ -158,6 +177,7 @@ struct YearInMilesStoryView: View {
         MADHaptics.tap()
         withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.3)) { index = clamped }
         progress = 0
+        interacted = false
         if clamped == slides.count - 1 {
             if let year = shownYear { YearInMilesCenter.shared.markWatched(year) }
             if !reduceMotion {
@@ -171,7 +191,7 @@ struct YearInMilesStoryView: View {
         guard case .ready = phase, slides.indices.contains(index), share == nil else { return }
         if let pressStart, Date().timeIntervalSince(pressStart) > 0.25 { paused = true }
         // VoiceOver reads at its own pace; the guess waits for an answer.
-        guard !paused, !voiceOver, !slides[index].waitsForUser else { return }
+        guard !paused, !interacted, !voiceOver, !slides[index].waitsForUser else { return }
         let step = Self.tick / duration(of: slides[index])
         if progress + step >= 1 {
             if index < slides.count - 1 { go(to: index + 1) } else { progress = 1 }
@@ -219,7 +239,7 @@ struct YearInMilesStoryView: View {
                         .accessibilityLabel(Text("Paused"))
                 }
                 Spacer(minLength: 8)
-                Button { dismiss() } label: {
+                Button { close() } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 13, weight: .heavy))
                         .foregroundColor(.white)
@@ -242,7 +262,7 @@ struct YearInMilesStoryView: View {
            let template = slides[index].shareTemplate {
             Button {
                 MADHaptics.action()
-                shareTemplate = template
+                shareTemplate = slides[index] == .summary ? .yearCard : template
                 share = MADStoryContent(year: content)
             } label: {
                 HStack(spacing: 8) {
@@ -299,6 +319,17 @@ struct YearInMilesStoryView: View {
                 }
             }
             .padding(.horizontal, 36)
+        }
+    }
+
+    /// Fold the story back into the screen, then drop the cover without the
+    /// system's slide-down.
+    private func close() {
+        withAnimation(.easeIn(duration: 0.22)) { opened = false }
+        DispatchQueue.main.asyncAfter(deadline: .now() + (reduceMotion ? 0.05 : 0.22)) {
+            var quiet = Transaction()
+            quiet.disablesAnimations = true
+            withTransaction(quiet) { YearInMilesCenter.shared.pending = nil }
         }
     }
 
