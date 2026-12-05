@@ -228,10 +228,10 @@ struct YearMapRender {
         let options = MKMapSnapshotter.Options()
         options.region = region
         options.size = size
-        options.traitCollection = UITraitCollection(traitsFrom: [
-            UITraitCollection(userInterfaceStyle: .dark),
-            UITraitCollection(displayScale: 3),
-        ])
+        options.traitCollection = UITraitCollection { traits in
+            traits.userInterfaceStyle = .dark
+            traits.displayScale = 3
+        }
         let style = MKStandardMapConfiguration(emphasisStyle: .muted)
         style.pointOfInterestFilter = .excludingAll
         style.showsTraffic = false
