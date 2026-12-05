@@ -510,8 +510,28 @@ struct YearRankSlide: View {
     let content: YearShareContent
     let layout: YearCardLayout
     @State private var on = false
+    /// The friend last tapped (story only): their face hops.
+    @State private var hopped: String?
+    @Environment(\.yearInteract) private var interact
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var shown: Bool { !layout.live || on }
+
+    private typealias Friend = YearInReview.FriendsRank.Friend
+    /// Rows on screen at once (the story scrolls the rest).
+    private static let rowsShown = 5
+    private static let rowHeight: CGFloat = 38
+    private static let rowGap: CGFloat = 6
+
+    private var friends: [Friend] { content.review.friendsRank?.friends ?? [] }
+    /// The list replaces the staircase once the server names the friends.
+    private var hasList: Bool { friends.count >= 2 && friends.contains(where: \.isMe) }
+    /// What a baked card shows: the rows around the user's own.
+    private var window: [Friend] {
+        let all = friends
+        guard all.count > Self.rowsShown, let me = all.firstIndex(where: \.isMe) else { return all }
+        let start = min(max(0, me - Self.rowsShown / 2), all.count - Self.rowsShown)
+        return Array(all[start..<start + Self.rowsShown])
+    }
 
     private var rank: Int { max(1, content.review.friendsRank?.rank ?? 1) }
     private var of: Int { max(rank, content.review.friendsRank?.of ?? 1) }
@@ -536,10 +556,10 @@ struct YearRankSlide: View {
             Spacer(minLength: 0)
             HStack(alignment: .firstTextBaseline, spacing: 2) {
                 Text(verbatim: "#")
-                    .yearFont(70)
+                    .yearFont(hasList ? 44 : 70)
                     .foregroundColor(YearInk.gold.opacity(0.8))
                 Text(YearFormat.whole(rank))
-                    .yearFont(168)
+                    .yearFont(hasList ? 100 : 168)
                     .foregroundColor(YearInk.gold)
             }
             .lineLimit(1)
@@ -553,6 +573,99 @@ struct YearRankSlide: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .yearRise(shown, delay: 0.6)
             Spacer(minLength: 0)
+            if hasList {
+                friendList
+            } else {
+                staircase(risen: risen)
+            }
+            Text(rank == 1
+                 ? String(localized: "Nobody in your crew went further.")
+                 : String(localized: "Further than \(YearFormat.whole(of - rank)) of your friends."))
+                .yearFont(17, .heavy)
+                .foregroundColor(.white.opacity(0.8))
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 16)
+                .yearRise(shown, delay: layout.live ? 1.6 : 0)
+        }
+        .yearReveal(layout, $on)
+    }
+
+    /// Friends in order, the user's own row in gold. No totals: a place and a
+    /// face is all anyone is shown. The story scrolls it; a baked card shows
+    /// the rows around the user's own.
+    @ViewBuilder
+    private var friendList: some View {
+        let height = CGFloat(Self.rowsShown) * (Self.rowHeight + Self.rowGap) - Self.rowGap
+        if layout.live {
+            ScrollViewReader { proxy in
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: Self.rowGap) {
+                        ForEach(Array(friends.enumerated()), id: \.element.id) { i, friend in
+                            row(friend, index: i).id(friend.id)
+                        }
+                    }
+                }
+                .frame(height: min(height, CGFloat(friends.count) * (Self.rowHeight + Self.rowGap) - Self.rowGap))
+                .simultaneousGesture(DragGesture(minimumDistance: 8).onChanged { _ in interact() })
+                .onAppear {
+                    if let me = friends.first(where: \.isMe) { proxy.scrollTo(me.id, anchor: .center) }
+                }
+            }
+            if friends.count > Self.rowsShown {
+                YearTouchHint(text: String(localized: "Scroll to see everyone"))
+                    .yearRise(shown, delay: 1.8)
+            }
+        } else {
+            VStack(spacing: Self.rowGap) {
+                ForEach(Array(window.enumerated()), id: \.element.id) { i, friend in
+                    row(friend, index: i)
+                }
+            }
+        }
+    }
+
+    private func row(_ friend: Friend, index: Int) -> some View {
+        let name = friend.isMe ? String(localized: "You") : friend.person.displayName
+        return HStack(spacing: 10) {
+            Text(verbatim: "\(friend.rank)")
+                .yearFont(15)
+                .foregroundColor(friend.isMe ? YearInk.gold : .white.opacity(0.6))
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .frame(width: 24)
+            YearAvatar(image: friend.isMe ? content.me : content.avatars[friend.person.userId],
+                       name: friend.isMe ? (content.review.firstName ?? name) : name,
+                       size: 28, ring: friend.isMe ? YearInk.gold : YearInk.cream.opacity(0.8))
+                .offset(y: hopped == friend.id ? -6 : 0)
+                .animation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.35), value: hopped)
+            Text(name)
+                .yearFont(16, friend.isMe ? .black : .heavy)
+                .foregroundColor(friend.isMe ? YearInk.gold : YearInk.cream)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10)
+        .frame(height: Self.rowHeight)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
+            .fill(friend.isMe ? YearInk.gold.opacity(0.2) : Color.white.opacity(0.08)))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+            .strokeBorder(friend.isMe ? YearInk.gold.opacity(0.8) : Color.clear, lineWidth: 1.5))
+        .contentShape(Rectangle())
+        .onTapGesture {
+            guard layout.live else { return }
+            interact()
+            MADHaptics.tap()
+            let key = friend.id
+            hopped = key
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { if hopped == key { hopped = nil } }
+        }
+        .yearRise(shown, delay: layout.live ? 0.8 + Double(min(index, 8)) * 0.06 : 0)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: "\(friend.rank). \(name)"))
+    }
+
+    private func staircase(risen: Bool) -> some View {
             HStack(alignment: .bottom, spacing: 6) {
                 ForEach(0..<steps, id: \.self) { i in
                     let tall = 26 + CGFloat(steps - 1 - i) / CGFloat(max(steps - 1, 1)) * 104
@@ -576,16 +689,6 @@ struct YearRankSlide: View {
             }
             .frame(height: 156, alignment: .bottom)
             .accessibilityHidden(true)
-            Text(rank == 1
-                 ? String(localized: "Nobody in your crew went further.")
-                 : String(localized: "Further than \(YearFormat.whole(of - rank)) of your friends."))
-                .yearFont(17, .heavy)
-                .foregroundColor(.white.opacity(0.8))
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 16)
-                .yearRise(shown, delay: layout.live ? 1.6 : 0)
-        }
-        .yearReveal(layout, $on)
     }
 }
 

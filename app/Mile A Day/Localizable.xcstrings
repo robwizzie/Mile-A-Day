@@ -135,6 +135,46 @@
         }
       }
     },
+    "%@ behind. So close." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@ zurück. So knapp."
+          }
+        }
+      }
+    },
+    "Against %@'s ghost" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Gegen den Geist von %@"
+          }
+        }
+      }
+    },
+    "Against a friend's ghost" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Gegen den Geist eines Freundes"
+          }
+        }
+      }
+    },
+    "Against your own ghost" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Gegen deinen eigenen Geist"
+          }
+        }
+      }
+    },
     "Couldn't make the video. Try Photo." : {
       "localizations" : {
         "de" : {
@@ -155,12 +195,52 @@
         }
       }
     },
+    "Nudged you" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Haben dich angestupst"
+          }
+        }
+      }
+    },
+    "Scroll to see everyone" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Scrolle, um alle zu sehen"
+          }
+        }
+      }
+    },
     "Share as" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "Teilen als"
+          }
+        }
+      }
+    },
+    "Tap for the next race." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Tippe für das nächste Rennen."
+          }
+        }
+      }
+    },
+    "The ghost" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Der Geist"
           }
         }
       }
@@ -191,6 +271,46 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "Video"
+          }
+        }
+      }
+    },
+    "Won by %@." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Mit %@ Vorsprung gewonnen."
+          }
+        }
+      }
+    },
+    "Won by a hair." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Um Haaresbreite gewonnen."
+          }
+        }
+      }
+    },
+    "You nudged" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Von dir angestupst"
+          }
+        }
+      }
+    },
+    "Your mile" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Deine Meile"
           }
         }
       }

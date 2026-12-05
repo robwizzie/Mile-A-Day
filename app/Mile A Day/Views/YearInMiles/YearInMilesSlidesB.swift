@@ -1026,15 +1026,127 @@ struct YearGhostSlide: View {
     @State private var on = false
     /// Taps (story only): each one re-runs the race.
     @State private var races = 0
+    /// Which race of the deck is on the track (story only).
+    @State private var index = 0
     @Environment(\.yearInteract) private var interact
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var shown: Bool { !layout.live || on }
 
     private var ghost: YearInReview.Ghost? { content.review.ghost }
 
-    private var margin: String {
-        let seconds = ghost?.bestMarginSeconds ?? 0
-        return seconds >= 60 ? YearFormat.clock(seconds) : String(localized: "\(Int(seconds.rounded())) sec")
+    private typealias Race = YearInReview.Ghost.Race
+    /// The year's races, newest first. Empty from an older server: the slide
+    /// then runs its one unnamed race, as it always has.
+    private var deck: [Race] { ghost?.races ?? [] }
+    /// The race on the track: the story flips through them, a baked card
+    /// stands on the biggest win.
+    private var current: Race? {
+        let all = deck
+        guard !all.isEmpty else { return nil }
+        if layout.live { return all[min(index, all.count - 1)] }
+        return all.filter(\.won).max { $0.marginSeconds < $1.marginSeconds } ?? all[0]
+    }
+
+    private static func gap(_ seconds: Double) -> String {
+        let s = abs(seconds)
+        return s >= 60 ? YearFormat.clock(s) : String(localized: "\(Int(s.rounded())) sec")
+    }
+
+    private var margin: String { Self.gap(ghost?.bestMarginSeconds ?? 0) }
+
+    private func opponent(_ race: Race) -> String {
+        if let friend = race.friend { return String(localized: "Against \(friend.displayName)'s ghost") }
+        if race.friendGhost { return String(localized: "Against a friend's ghost") }
+        return String(localized: "Against your own ghost")
+    }
+
+    private func outcome(_ race: Race) -> String {
+        if race.won {
+            return abs(race.marginSeconds) < 1
+                ? String(localized: "Won by a hair.")
+                : String(localized: "Won by \(Self.gap(race.marginSeconds)).")
+        }
+        return String(localized: "\(Self.gap(race.marginSeconds)) behind. So close.")
+    }
+
+    private func step() {
+        guard layout.live else { return }
+        MADHaptics.tap()
+        interact()
+        let count = deck.count
+        if reduceMotion {
+            if count > 1 { index = (index + 1) % count }
+            return
+        }
+        races += 1
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            if count > 1 { index = (index + 1) % count }
+            races += 1
+        }
+    }
+
+    /// One race of the deck: who it was against, Flamey and the ghost on the
+    /// track (the gap between them is the margin), both times, how it ended.
+    @ViewBuilder
+    private func raceCard(_ race: Race, finished: Bool) -> some View {
+        let spread = 50 + CGFloat(min(abs(race.marginSeconds), 60) / 60) * 84
+        let lead: CGFloat = 214
+        let flameyX = (race.won ? lead : lead - spread) - 19
+        let ghostX = race.won ? lead - spread : lead
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                if let friend = race.friend {
+                    YearAvatar(image: content.avatars[friend.userId], name: friend.displayName, size: 26)
+                }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(opponent(race))
+                        .yearFont(15, .heavy)
+                        .foregroundColor(YearInk.cream)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                    Text(YearFormat.day(race.date))
+                        .yearFont(11, .heavy)
+                        .foregroundColor(.white.opacity(0.55))
+                }
+                Spacer(minLength: 0)
+                if layout.live, deck.count > 1 {
+                    Text(verbatim: "\(min(index, deck.count - 1) + 1)/\(deck.count)")
+                        .yearFont(12, .heavy)
+                        .foregroundColor(.white.opacity(0.55))
+                }
+            }
+            ZStack(alignment: .bottomLeading) {
+                Capsule().fill(Color.white.opacity(0.14)).frame(height: 4)
+                GhostSprite(size: 56, color: YearInk.cream.opacity(0.82), floats: layout.live, glancesBack: !race.won)
+                    .offset(x: finished ? ghostX : -100, y: -10)
+                    .animation(reduceMotion || !layout.live ? nil : .easeOut(duration: 1.5).delay(0.35), value: finished)
+                ShareFlamey(size: 62, mood: .done, maxWidth: 94, maxHeight: 92)
+                    .frame(width: 94)
+                    .offset(x: finished ? flameyX : -120, y: -6)
+                    .animation(reduceMotion || !layout.live ? nil : .spring(response: 1.1, dampingFraction: 0.78).delay(0.35), value: finished)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: 112)
+            .accessibilityHidden(true)
+            HStack(alignment: .top, spacing: 12) {
+                YearFact(value: YearFormat.clock(race.seconds), label: String(localized: "Your mile"), tint: YearInk.gold)
+                YearFact(value: YearFormat.clock(race.ghostSeconds), label: String(localized: "The ghost"))
+            }
+            .padding(.top, 12)
+            Text(outcome(race))
+                .yearFont(17, .heavy)
+                .foregroundColor(race.won ? YearInk.gold : YearInk.cream)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .padding(.top, 8)
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(Color.white.opacity(0.07)))
+        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(Color.white.opacity(0.12), lineWidth: 1.5))
+        .padding(.horizontal, -8)
+        .contentShape(Rectangle())
+        .onTapGesture { step() }
+        .accessibilityElement(children: .combine)
     }
 
     var body: some View {
@@ -1047,12 +1159,23 @@ struct YearGhostSlide: View {
             YearKicker(text: String(localized: "Ghost races"), color: YearInk.blue)
                 .yearRise(shown)
             Text(wins == 1 ? "You outran your ghost." : "You outran your ghost \(wins) times.")
-                .yearFont(34)
+                .yearFont(current == nil ? 34 : 28)
                 .foregroundColor(YearInk.cream)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 10)
                 .yearRise(shown, delay: 0.15)
             Spacer(minLength: 0)
+            if let race = current {
+                raceCard(race, finished: finished)
+                    .yearRise(shown, delay: 0.3)
+                if layout.live, deck.count > 1 {
+                    Text("Tap for the next race.")
+                        .yearFont(12, .heavy)
+                        .foregroundColor(.white.opacity(0.5))
+                        .padding(.top, 8)
+                        .yearRise(shown, delay: 1.9)
+                }
+            } else {
             ZStack(alignment: .bottomLeading) {
                 Capsule().fill(Color.white.opacity(0.14)).frame(height: 4)
                 // The ghost: you, a little behind and see-through.
@@ -1084,6 +1207,7 @@ struct YearGhostSlide: View {
                     .foregroundColor(.white.opacity(0.5))
                     .padding(.top, 8)
                     .yearRise(shown, delay: 1.9)
+            }
             }
             Spacer(minLength: 0)
             HStack(alignment: .top, spacing: 12) {
