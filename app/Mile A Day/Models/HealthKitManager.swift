@@ -3927,31 +3927,34 @@ struct PlanRunWatchGrade: Codable, Equatable {
 /// 1 Hz tick or a recomputed estimate. An exact source (a timed block, the
 /// run's clock) re-anchors whenever it's half a second off. An estimate (a
 /// distance block's time at your pace, which moves with every distance
-/// update) re-anchors only when it's been 4+ s off for 8 s, or 30+ s off
-/// (a real change of speed), so it counts down steadily instead of jumping.
+/// update) jumps only when it's 20+ s off (a real change of speed); off by
+/// 2–20 s it is eased back toward the estimate by up to 0.15 s per second
+/// (a second lasts 0.85–1.15 s, never skipped or held), so it never drifts
+/// away from the estimate and never jumps for distance noise.
 struct PlanRunSteadyClock: Equatable {
     private(set) var date: Date?
     private var key: Int?
-    private var offSince: Date?
+    private var lastUpdate: Date?
 
     mutating func update(key: Int, to estimate: Date?, exact: Bool, now: Date = Date()) {
         guard let estimate else { self = PlanRunSteadyClock(); return }
+        let elapsed = lastUpdate.map { min(max(now.timeIntervalSince($0), 0), 3) } ?? 1
+        lastUpdate = now
         guard let current = date, self.key == key else {
             date = estimate
             self.key = key
-            offSince = nil
             return
         }
-        let off = abs(estimate.timeIntervalSince(current))
+        let gap = estimate.timeIntervalSince(current)
         if exact {
-            if off > 0.5 { date = estimate }
+            if abs(gap) > 0.5 { date = estimate }
             return
         }
-        guard off >= 4 else { offSince = nil; return }
-        if offSince == nil { offSince = now }
-        if off >= 30 || now.timeIntervalSince(offSince ?? now) >= 8 {
+        if abs(gap) >= 20 {
             date = estimate
-            offSince = nil
+        } else if abs(gap) >= 2 {
+            let step = min(abs(gap), 0.15 * elapsed)
+            date = current.addingTimeInterval(gap > 0 ? step : -step)
         }
     }
 
@@ -4090,10 +4093,15 @@ struct PlanRunCoachEngine {
     private var lastPaceCall: PlanRunPaceCall?
 
     /// Slowest a block's eased target goes before the coach calls a walk
-    /// break instead: 4.0 mph (15:00/mi, a slow jog; it was 4.3 until Dec 4
-    /// 2026, which stopped a drifting long run's ease-offs at 4.2), or one
-    /// step past the plan when the plan is that slow.
-    static func walkFloorPace(plan: Double) -> Double { max(900, plan * 1.04) }
+    /// break instead: 3.5 mph (17:09/mi, the slowest jog, David's call Dec 5
+    /// 2026; it was 4.3 until Dec 4, which stopped a drifting long run's
+    /// ease-offs at 4.2), or one step past the plan when the plan is that slow.
+    static func walkFloorPace(plan: Double) -> Double { max(3600 / 3.5, plan * 1.04) }
+
+    /// Where running starts again after a walk break: 4.0 mph, or one step
+    /// past the plan when the plan is that slow (not the 3.5 mph floor: a
+    /// shuffle is no way back into a run).
+    static func runAgainPace(plan: Double) -> Double { max(900, plan * 1.04) }
 
     init(day: PlanRunDay, fewerCues: Bool) {
         self.day = day
@@ -5029,7 +5037,7 @@ struct PlanRunCoachEngine {
         case .runAgain:
             walkResumeUnder = nil
             lowHalfSince = nil
-            next = floorPace
+            next = min(Self.runAgainPace(plan: plan), floorPace)
         case .climbStart, .climbStep:
             // The climb sets its own targets (`climbCall`).
             return
