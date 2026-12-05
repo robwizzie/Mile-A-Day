@@ -56,6 +56,7 @@ function check(label, actual, expected) {
 async function cleanup() {
   const q = (sql, p = [ALL]) => db.query(sql, p).catch((e) => console.warn(`cleanup: ${e.message}`));
   await q(`DELETE FROM flamey_change_log WHERE user_id = ANY($1)`);
+  await q(`DELETE FROM streak_pauses WHERE user_id = ANY($1)`);
   await q(`DELETE FROM h2h_matchups WHERE user_id = ANY($1) OR rival_id = ANY($1)`);
   await q(`DELETE FROM competition_users WHERE user_id = ANY($1)`);
   await q(`DELETE FROM competitions WHERE owner = ANY($1)`);
@@ -236,6 +237,14 @@ async function seed() {
   await nudge(B, A, `${day(9, 3)}T18:00:00Z`, "competition_nudge");
   await nudge(A, B, `${day(9, 4)}T18:00:00Z`, "weekly_challenge_nudge");
 
+  // Injury mode: ten days in April (resumed on the 11th), and one that ended
+  // the year before. B never paused.
+  await db.query(
+    `INSERT INTO streak_pauses (user_id, started_on, resumed_on, frozen_streak) VALUES
+       ($1, $2::date, $3::date, 10), ($1, $4::date, $5::date, 99)`,
+    [A, day(4, 1), day(4, 11), day(8, 1, Y - 1), day(9, 1, Y - 1)],
+  );
+  await workout(D, day(4, 3), 1.0);
   // Duels: a win, a loss and a 0–0 tie with Bea, a win over D (the excluded
   // twin does not score), one against the blocked E, one still open.
   await duel(day(3, 1), B);
@@ -359,6 +368,10 @@ try {
   check("rank among friends by miles (self included)", r.friends_rank, { rank: 1, of: 2 });
   check("last year, when it was a year", r.previous, { year: Y - 1, miles: 7, miles_to_date: 7, active_days: 4, workouts: 4 });
   check("no friends, no rank; no last year, no comparison", [(await getYearInReview(ADMIN, String(Y))).friends_rank, (await getYearInReview(ADMIN, String(Y))).previous], [null, null]);
+
+  check("injury mode: this year's pause only, its days, the streak that waited, the day back",
+    r.comeback, { pauses: 1, days: 10, frozen_streak: 10, first_day: day(4, 1), back_on: day(4, 11), still_paused: false, miles: 0, days_moved: 0 });
+  check("never paused: no comeback block at all", (await getYearInReview(ADMIN, String(Y))).comeback, null);
 
   // ── Streak + calendar ────────────────────────────────────────────────
   check("longest streak is the in-year part of a run that began in December",

@@ -511,3 +511,115 @@ struct YearRankSlide: View {
         .yearReveal(layout, $on)
     }
 }
+
+// MARK: - Injury mode: the comeback
+
+/// Only for someone who used injury mode this year (`review.comeback`); for
+/// everyone else the story never mentions it. Told as what it was: a pause
+/// to heal, and a streak that waited.
+struct YearComebackSlide: View {
+    let content: YearShareContent
+    let layout: YearCardLayout
+    @State private var on = false
+    /// The pause has turned back into play (story only; baked = already has).
+    @State private var resumed = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var shown: Bool { !layout.live || on }
+
+    private var comeback: YearInReview.Comeback? { content.review.comeback }
+    private var healing: Bool { comeback?.stillPaused ?? false }
+    private var playing: Bool { !healing && (!layout.live || resumed || reduceMotion) }
+
+    private var headline: String {
+        healing ? String(localized: "You hit pause to heal.") : String(localized: "You hit pause to heal. Then you came back.")
+    }
+
+    var body: some View {
+        let days = comeback?.days ?? 0
+        let streak = comeback?.frozenStreak ?? 0
+        YearScaffold(layout: layout) {
+            ZStack {
+                YearColorGround(top: Color(red: 0.06, green: 0.5, blue: 0.47), bottom: Color(red: 0.04, green: 0.2, blue: 0.3))
+                YearSunburstField(color: .white, opacity: 0.05, center: UnitPoint(x: 0.5, y: 0.36), live: layout.live)
+            }
+        } content: {
+            YearKicker(text: String(localized: "The comeback"), color: YearInk.cream.opacity(0.85))
+                .yearRise(shown)
+            Text(headline)
+                .yearFont(30)
+                .foregroundColor(YearInk.cream)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 10)
+                .yearRise(shown, delay: 0.15)
+            Spacer(minLength: 0)
+            // A pause button that becomes play.
+            ZStack {
+                Circle()
+                    .fill(Color.white.opacity(0.12))
+                    .frame(width: 168, height: 168)
+                Circle()
+                    .strokeBorder(YearInk.cream.opacity(0.9), lineWidth: 5)
+                    .frame(width: 168, height: 168)
+                Image(systemName: "pause.fill")
+                    .font(.system(size: 76, weight: .black))
+                    .foregroundColor(YearInk.cream)
+                    .scaleEffect(playing ? 0.2 : 1)
+                    .opacity(playing ? 0 : 1)
+                Image(systemName: "play.fill")
+                    .font(.system(size: 76, weight: .black))
+                    .foregroundColor(YearInk.gold)
+                    .offset(x: 6)
+                    .scaleEffect(playing ? 1 : 0.2)
+                    .opacity(playing ? 1 : 0)
+            }
+            .animation(reduceMotion || !layout.live ? nil : .spring(response: 0.5, dampingFraction: 0.55), value: resumed)
+            .scaleEffect(shown || reduceMotion ? 1 : 0.5)
+            .opacity(shown ? 1 : 0)
+            .animation(reduceMotion ? nil : .spring(response: 0.6, dampingFraction: 0.65).delay(0.3), value: shown)
+            .frame(maxWidth: .infinity)
+            .accessibilityHidden(true)
+            Spacer(minLength: 0)
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                YearCount(value: shown ? Double(days) : 0)
+                    .yearFont(84)
+                    .foregroundColor(YearInk.cream)
+                    .animation(reduceMotion || !layout.live ? nil : .easeOut(duration: 1.2).delay(0.5), value: shown)
+                Text(days == 1 ? "day on the mend" : "days on the mend")
+                    .yearFont(20)
+                    .foregroundColor(YearInk.cream.opacity(0.75))
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.5)
+            if streak > 0 {
+                Text(healing
+                     ? "Your \(YearFormat.whole(streak))-day streak is waiting for you."
+                     : "Your \(YearFormat.whole(streak))-day streak waited for you.")
+                    .yearFont(19, .heavy)
+                    .foregroundColor(YearInk.gold)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .yearRise(shown, delay: layout.live ? 1.5 : 0)
+            }
+            HStack(alignment: .top, spacing: 12) {
+                if let back = comeback?.backOn, !back.isEmpty, !healing {
+                    YearFact(value: YearFormat.day(back), label: String(localized: "Back on"), tint: YearInk.gold)
+                }
+                if let moved = comeback?.daysMoved, moved > 0 {
+                    YearFact(value: YearFormat.whole(moved), label: String(localized: "Days you still moved"))
+                }
+                if let miles = comeback?.miles, miles >= 1 {
+                    YearFact(value: YearFormat.distance(miles), label: String(localized: "\(YearFormat.unitWord) while healing"))
+                }
+            }
+            .padding(.top, 16)
+            .yearRise(shown, delay: layout.live ? 1.9 : 0)
+        }
+        .yearReveal(layout, $on)
+        .onChange(of: on) { _, isOn in
+            guard isOn, !healing else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
+                if !reduceMotion { MADHaptics.success() }
+                resumed = true
+            }
+        }
+    }
+}

@@ -1150,6 +1150,16 @@
         }
       }
     },
+    "%@ hours" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@ Stunden"
+          }
+        }
+      }
+    },
     "%@ in progress" : {
       "localizations" : {
         "de" : {
@@ -2402,6 +2412,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "%1$@ usando %2$@"
+          }
+        }
+      }
+    },
+    "%@ while healing" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@ in der Pause"
           }
         }
       }
@@ -10057,6 +10077,16 @@
         }
       }
     },
+    "Among friends" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Unter Freunden"
+          }
+        }
+      }
+    },
     "Among your friends" : {
       "localizations" : {
         "de" : {
@@ -10939,6 +10969,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Voltar"
+          }
+        }
+      }
+    },
+    "Back on" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Zurück am"
           }
         }
       }
@@ -17891,6 +17931,16 @@
         }
       }
     },
+    "Day streak" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Tage-Serie"
+          }
+        }
+      }
+    },
     "Days" : {
       "localizations" : {
         "de" : {
@@ -17914,6 +17964,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "Aktive Tage %@"
+          }
+        }
+      }
+    },
+    "Days you still moved" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Tage trotzdem bewegt"
           }
         }
       }
@@ -19765,6 +19825,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "Vista seu próprio Flamey"
+          }
+        }
+      }
+    },
+    "Duels won" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Duelle gewonnen"
           }
         }
       }
@@ -22383,6 +22453,16 @@
         }
       }
     },
+    "Favourite day" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Lieblingstag"
+          }
+        }
+      }
+    },
     "Feed" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -24686,6 +24766,16 @@
     },
     "Give your coach more to work with" : {
 
+    },
+    "Ghosts outrun" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Geister abgehängt"
+          }
+        }
+      }
     },
     "Gives him a name" : {
       "comment" : "A hint for the user that names give him a name.",
@@ -27559,6 +27649,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "Hypes am %@"
+          }
+        }
+      }
+    },
+    "Hypes received" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Hypes erhalten"
           }
         }
       }
@@ -31790,6 +31890,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "A mais longa — e continua"
+          }
+        }
+      }
+    },
+    "Longest outing" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Längste Einheit"
           }
         }
       }
@@ -38774,6 +38884,16 @@
     },
     "Official club" : {
 
+    },
+    "Official results" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Offizielles Ergebnis"
+          }
+        }
+      }
     },
     "Okay, okay…" : {
       "localizations" : {
@@ -53963,6 +54083,16 @@
     "Tap the number that fits how it felt." : {
 
     },
+    "Tap the bib to flip it" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Tippe auf die Startnummer"
+          }
+        }
+      }
+    },
     "Tap the stack to flip through." : {
       "localizations" : {
         "de" : {
@@ -54186,6 +54316,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Tippe, um es erneut zu versuchen."
+          }
+        }
+      }
+    },
+    "Tap to turn it back" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Tippen zum Zurückdrehen"
           }
         }
       }
@@ -55034,6 +55174,16 @@
     },
     "The coach plans around these. It only saves one when you say yes." : {
 
+    },
+    "The comeback" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Das Comeback"
+          }
+        }
+      }
     },
     "The crew" : {
       "localizations" : {
@@ -56662,6 +56812,16 @@
     },
     "Time available" : {
 
+    },
+    "Time on your feet" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Zeit auf den Beinen"
+          }
+        }
+      }
     },
     "Timeline & Rules" : {
       "localizations" : {
@@ -63886,6 +64046,26 @@
     "You haven't got yours yet today." : {
 
     },
+    "You hit pause to heal." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Du hast pausiert, um zu heilen."
+          }
+        }
+      }
+    },
+    "You hit pause to heal. Then you came back." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Du hast pausiert, um zu heilen. Dann warst du zurück."
+          }
+        }
+      }
+    },
     "You hyped most" : {
       "localizations" : {
         "de" : {
@@ -64798,6 +64978,26 @@
     },
     "Your AI Coach uses Claude" : {
 
+    },
+    "Your %@-day streak is waiting for you." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Deine %@-Tage-Serie wartet auf dich."
+          }
+        }
+      }
+    },
+    "Your %@-day streak waited for you." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Deine %@-Tage-Serie hat auf dich gewartet."
+          }
+        }
+      }
     },
     "Your Journey" : {
       "localizations" : {
@@ -66712,6 +66912,26 @@
     "busy %@" : {
 
     },
+    "buddy session" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Buddy-Session"
+          }
+        }
+      }
+    },
+    "buddy sessions" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Buddy-Sessions"
+          }
+        }
+      }
+    },
     "change in iOS Settings" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -66795,6 +67015,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "dia"
+          }
+        }
+      }
+    },
+    "day on the mend" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Tag Erholung"
           }
         }
       }
@@ -66968,6 +67198,16 @@
           "stringUnit" : {
             "state" : "new",
             "value" : "easy days %1$@–%2$@"
+          }
+        }
+      }
+    },
+    "days on the mend" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Tage Erholung"
           }
         }
       }

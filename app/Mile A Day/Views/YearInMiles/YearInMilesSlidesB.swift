@@ -124,28 +124,21 @@ struct YearIntroSlide: View {
         ZStack(alignment: .bottomTrailing) {
             YearColorGround()
             YearSunburstField(color: .white, opacity: 0.07, center: UnitPoint(x: 1.0, y: 1.0), live: layout.live)
-            // In a frame as wide as his whole outfit (a companion, a cape
-            // reach past his own square), so none of it leaves the card.
-            ShareFlamey(size: 128, mood: .party, maxWidth: 190, maxHeight: 190)
-                .frame(width: 190)
-                .padding(.trailing, 14)
-                .padding(.bottom, layout.bottom + 34)
-                .yearRise(shown, delay: 0.75, from: 70)
             VStack(alignment: .leading, spacing: 0) {
                 YearKicker(text: String(localized: "Mile A Day"), color: YearInk.cream.opacity(0.85))
                     .yearRise(shown)
                 Spacer(minLength: 0)
                 Text(verbatim: digits.0)
-                    .yearFont(172)
+                    .yearFont(150)
                     .tracking(-5)
                     .foregroundColor(YearInk.cream)
                     .offset(x: slide ? 0 : -360)
                     .animation(reduceMotion ? nil : .spring(response: 0.6, dampingFraction: 0.8).delay(0.1), value: shown)
                 Text(verbatim: digits.1)
-                    .yearFont(172)
+                    .yearFont(150)
                     .tracking(-5)
                     .foregroundColor(YearInk.ground)
-                    .padding(.top, -58)
+                    .padding(.top, -50)
                     .offset(x: slide ? 0 : -360)
                     .animation(reduceMotion ? nil : .spring(response: 0.6, dampingFraction: 0.8).delay(0.22), value: shown)
                 Text("Year in Miles")
@@ -153,20 +146,32 @@ struct YearIntroSlide: View {
                     .foregroundColor(YearInk.cream)
                     .padding(.top, -14)
                     .yearRise(shown, delay: 0.45)
-                Text(greeting)
-                    .yearFont(17, .heavy)
-                    .foregroundColor(YearInk.cream.opacity(0.85))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: 190, alignment: .leading)
-                    .padding(.top, 8)
-                    .yearRise(shown, delay: 0.6)
-                Spacer(minLength: 0)
-                if layout.live {
-                    Text("Tap to begin")
-                        .yearFont(13, .heavy)
-                        .foregroundColor(YearInk.cream.opacity(0.7))
-                        .yearRise(shown, delay: 1.1)
+                // Flamey has his own row UNDER the title, beside the greeting:
+                // by construction nothing he wears can sit on the words. His
+                // frame is as wide as his whole outfit (companion, cape).
+                HStack(alignment: .bottom, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(greeting)
+                            .yearFont(17, .heavy)
+                            .foregroundColor(YearInk.cream.opacity(0.85))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .yearRise(shown, delay: 0.6)
+                        Spacer(minLength: 12)
+                        if layout.live {
+                            Text("Tap to begin")
+                                .yearFont(13, .heavy)
+                                .foregroundColor(YearInk.cream.opacity(0.7))
+                                .yearRise(shown, delay: 1.1)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    ShareFlamey(size: 92, mood: .party, maxWidth: 160, maxHeight: 128)
+                        .frame(width: 160, height: 128, alignment: .bottom)
+                        .yearRise(shown, delay: 0.75, from: 70)
                 }
+                .frame(height: 128)
+                .padding(.top, 22)
+                Spacer(minLength: 0)
             }
             .lineLimit(2)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
@@ -843,8 +848,8 @@ struct YearCrewSlide: View {
     var body: some View {
         let sent = crew?.hypesSent ?? 0
         let received = crew?.hypesReceived ?? 0
-        let hyped = Array((crew?.hyped ?? []).prefix(3))
-        let fans = Array((crew?.fans ?? []).filter { $0.count >= 2 }.prefix(3))
+        let hyped = Array((crew?.hyped ?? []).prefix(5))
+        let fans = Array((crew?.fans ?? []).prefix(5))
         YearScaffold(layout: layout) {
             ZStack {
                 YearDarkGround(glow: YearInk.orange, center: UnitPoint(x: 0.1, y: 0.05), strength: 0.45)
@@ -864,7 +869,7 @@ struct YearCrewSlide: View {
                 .yearRise(shown)
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 YearCount(value: shown ? Double(sent) : 0)
-                    .yearFont(96)
+                    .yearFont(76)
                     .foregroundColor(YearInk.cream)
                     .animation(reduceMotion || !layout.live ? nil : .easeOut(duration: 1.4), value: shown)
                 Text("times")
@@ -881,10 +886,10 @@ struct YearCrewSlide: View {
             Spacer(minLength: 12)
             HStack(alignment: .top, spacing: 10) {
                 if !hyped.isEmpty {
-                    column(title: String(localized: "You hyped most"), people: hyped, tint: YearInk.orange, delay: 1.1)
+                    column(title: String(localized: "Hypes sent"), people: hyped, tint: YearInk.orange, delay: 1.1)
                 }
                 if !fans.isEmpty {
-                    column(title: String(localized: "Your biggest fans"), people: fans, tint: YearInk.gold, delay: 1.3)
+                    column(title: String(localized: "Hypes received"), people: fans, tint: YearInk.gold, delay: 1.3)
                 }
             }
             Spacer(minLength: 12)
@@ -945,45 +950,53 @@ struct YearCrewSlide: View {
         .accessibilityElement(children: .combine)
     }
 
-    /// A podium of faces: the first one large, the next two beside their counts.
+    /// A leaderboard: rank, face, name, and a bar as long as their share of
+    /// the leader's count.
     private func column(title: String, people: [YearInReview.Person], tint: Color, delay: Double) -> some View {
-        VStack(spacing: 0) {
+        let most = CGFloat(max(people.map(\.count).max() ?? 1, 1))
+        return VStack(alignment: .leading, spacing: 0) {
             YearKicker(text: title, color: tint)
-            if let first = people.first {
-                face(first, size: 76, ring: tint, delay: delay)
-                    .padding(.top, 12)
-                Text(first.displayName)
-                    .yearFont(18)
-                    .foregroundColor(YearInk.cream)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.6)
-                    .padding(.top, 8)
-                Text(verbatim: "× \(YearFormat.whole(first.count))")
-                    .yearFont(13, .heavy)
-                    .foregroundColor(tint)
-            }
-            ForEach(Array(people.dropFirst().enumerated()), id: \.element.userId) { i, person in
-                HStack(spacing: 8) {
-                    face(person, size: 34, ring: YearInk.cream.opacity(0.7), delay: delay + 0.15 * Double(i + 1))
-                    Text(person.displayName)
-                        .yearFont(13.5, .heavy)
-                        .foregroundColor(YearInk.cream)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                    Spacer(minLength: 2)
-                    Text(verbatim: "× \(YearFormat.whole(person.count))")
-                        .yearFont(12.5, .heavy)
-                        .foregroundColor(.white.opacity(0.65))
-                        .fixedSize()
+                .frame(maxWidth: .infinity, alignment: .leading)
+            ForEach(Array(people.enumerated()), id: \.element.userId) { i, person in
+                HStack(spacing: 7) {
+                    Text(verbatim: "\(i + 1)")
+                        .yearFont(13)
+                        .foregroundColor(i == 0 ? tint : .white.opacity(0.5))
+                        .frame(width: 11)
+                    face(person, size: i == 0 ? 38 : 30, ring: i == 0 ? tint : YearInk.cream.opacity(0.7),
+                         delay: delay + 0.1 * Double(i))
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 4) {
+                            Text(person.displayName)
+                                .yearFont(i == 0 ? 14 : 12.5, .heavy)
+                                .foregroundColor(YearInk.cream)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.6)
+                            Spacer(minLength: 0)
+                            Text(verbatim: YearFormat.whole(person.count))
+                                .yearFont(12.5)
+                                .foregroundColor(i == 0 ? tint : .white.opacity(0.75))
+                                .fixedSize()
+                        }
+                        GeometryReader { geo in
+                            Capsule()
+                                .fill(i == 0 ? tint : Color.white.opacity(0.35))
+                                .frame(width: shown || reduceMotion
+                                       ? max(5, geo.size.width * CGFloat(person.count) / most) : 5)
+                                .animation(reduceMotion || !layout.live ? nil : .spring(response: 0.7, dampingFraction: 0.75)
+                                    .delay(delay + 0.2 + 0.1 * Double(i)), value: shown)
+                        }
+                        .frame(height: 5)
+                    }
                 }
-                .padding(.top, i == 0 ? 12 : 8)
+                .padding(.top, i == 0 ? 12 : 9)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 16)
-        .frame(maxWidth: .infinity)
-        .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(Color.white.opacity(0.08)))
-        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(Color.white.opacity(0.12), lineWidth: 1.5))
+        .padding(.horizontal, 11)
+        .padding(.vertical, 14)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Color.white.opacity(0.08)))
+        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Color.white.opacity(0.12), lineWidth: 1.5))
         .yearRise(shown, delay: layout.live ? delay - 0.1 : 0, from: 30)
         .accessibilityElement(children: .combine)
     }
@@ -1247,6 +1260,10 @@ struct YearSummarySlide: View {
                     .padding(.horizontal, 13)
                     .frame(height: 32)
                     .background(Capsule().fill(YearInk.cream))
+                    // The type is never the thing that gives: the line beside
+                    // it shrinks first.
+                    .fixedSize()
+                    .layoutPriority(2)
                 }
                 Spacer(minLength: 0)
                 if layout.live {
@@ -1254,7 +1271,7 @@ struct YearSummarySlide: View {
                         .yearFont(14, .heavy)
                         .foregroundColor(YearInk.cream.opacity(0.85))
                         .lineLimit(1)
-                        .minimumScaleFactor(0.7)
+                        .minimumScaleFactor(0.5)
                 }
             }
             .yearRise(shown, delay: layout.live ? 1.1 : 0)
@@ -1288,19 +1305,28 @@ struct YearSummarySlide: View {
 
 // MARK: - The collectible card
 
-/// The one made to be posted: the year as a card you would keep. A portrait,
-/// a name, two numbers, and the year down the spine. Never a slide of the
-/// story; it is the first card the Share Studio offers.
+/// The one made to be posted, and the last thing the story hands over: the
+/// year as a RACE BIB, held up by the user's own Flamey. Pin holes, a bib
+/// number (the year's miles), the name, three numbers along the foot, and
+/// their photo slapped on like a sticker. Ours, not anyone else's card.
 struct YearCollectibleSlide: View {
     let content: YearShareContent
     let layout: YearCardLayout
+    /// Baked showing its back (the Share Studio's second card).
+    var startsOnBack = false
     @State private var on = false
-    /// A finger on the card tilts it; a tap spins it (story only).
+    /// Turned over by a tap (story only): the year's small print is on the back.
+    @State private var flipped = false
+    private var showsBack: Bool { startsOnBack != flipped }
+    /// A finger on the bib tilts it; a tap on Flamey makes him hop (story only).
     @State private var tilt: CGSize = .zero
-    @State private var spins = 0.0
+    @State private var hops = 0
+    /// The light that crosses the bib once it has settled (story only).
+    @State private var swept = false
     @Environment(\.yearInteract) private var interact
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var shown: Bool { !layout.live || on }
+    private var moves: Bool { layout.live && !reduceMotion }
 
     private var review: YearInReview { content.review }
 
@@ -1313,173 +1339,437 @@ struct YearCollectibleSlide: View {
         review.clock.map { YearPersona(server: $0.persona).title } ?? String(localized: "Year in Miles")
     }
 
-    /// Sparkles, fixed: (x, y, size, gold?) on the 360-wide poster.
-    private static let sparkles: [(CGFloat, CGFloat, CGFloat, Bool)] = [
-        (46, 118, 30, true), (316, 96, 54, false), (30, 330, 44, false),
-        (334, 356, 22, true), (300, 548, 50, true), (58, 560, 24, false), (182, 70, 16, false),
+    /// The numbers along the foot of the bib: the first three the year has.
+    private var stats: [(String, String)] {
+        var out: [(String, String)] = []
+        if let streak = review.streak, streak.days >= 3 {
+            out.append((YearFormat.whole(streak.days), String(localized: "Day streak")))
+        }
+        if let days = review.calendar?.activeDays, days > 0 {
+            out.append((YearFormat.whole(days), String(localized: "Active days")))
+        }
+        if let pace = review.fastestMile?.paceSeconds, pace > 0 {
+            out.append((YearFormat.clock(pace), String(localized: "Fastest mile")))
+        }
+        if let medals = review.medals?.earned, medals > 0 {
+            out.append((YearFormat.whole(medals), String(localized: "Medals")))
+        }
+        if let workouts = review.miles?.workouts, workouts > 0 {
+            out.append((YearFormat.whole(workouts), String(localized: "Workouts")))
+        }
+        return Array(out.prefix(3))
+    }
+
+    /// Embers, fixed: (x, y, size, gold?) on the 360-wide poster.
+    private static let embers: [(CGFloat, CGFloat, CGFloat, Bool)] = [
+        (38, 150, 26, true), (322, 120, 34, false), (26, 372, 20, false),
+        (336, 330, 18, true), (318, 560, 28, true), (40, 572, 22, false), (70, 64, 16, false), (292, 46, 14, true),
     ]
 
     var body: some View {
+        let up = shown || reduceMotion
         ZStack {
-            YearDarkGround(glow: YearInk.redDeep, center: UnitPoint(x: 0.5, y: 0.46), strength: 0.6)
-            VStack(spacing: 0) {
-                Text(tag)
-                    .yearFont(24)
-                    .italic()
-                    .foregroundColor(YearInk.gold)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.6)
-                    .yearRise(shown, delay: layout.live ? 0.9 : 0)
-                Spacer(minLength: 12)
-                card
-                    // Dealt onto the table: it turns over as it lands, then
-                    // follows a finger like something you can hold.
-                    .rotation3DEffect(.degrees((shown || reduceMotion ? 0 : -180) + spins + Double(tilt.width / 5)),
-                                      axis: (x: 0, y: 1, z: 0), perspective: 0.5)
-                    .rotation3DEffect(.degrees(Double(-tilt.height / 6)), axis: (x: 1, y: 0, z: 0), perspective: 0.5)
-                    .scaleEffect(shown || reduceMotion ? 1 : 0.5)
+            YearDarkGround(glow: YearInk.red, center: UnitPoint(x: 0.5, y: 0.3), strength: 0.62)
+            YearSunburstField(color: YearInk.orange, opacity: 0.1, center: UnitPoint(x: 0.5, y: 0.3), live: layout.live)
+            // Embers drift up from under the bib and stay.
+            ForEach(0..<Self.embers.count, id: \.self) { i in
+                let e = Self.embers[i]
+                Image(systemName: "flame.fill")
+                    .font(.system(size: e.2, weight: .black))
+                    .foregroundColor((e.3 ? YearInk.gold : YearInk.orange).opacity(0.75))
+                    .position(x: e.0, y: up ? e.1 * layout.height / 640 : layout.height + 30)
                     .opacity(shown ? 1 : 0)
-                    .animation(reduceMotion ? nil : .spring(response: 0.9, dampingFraction: 0.68).delay(0.15), value: shown)
-                    .gesture(
-                        DragGesture(minimumDistance: 8)
-                            .onChanged {
-                                interact()
-                                tilt = CGSize(width: max(-90, min(90, $0.translation.width)),
-                                              height: max(-90, min(90, $0.translation.height)))
-                            }
-                            .onEnded { _ in withAnimation(.spring(response: 0.5, dampingFraction: 0.5)) { tilt = .zero } },
-                        including: layout.live && !reduceMotion ? .all : .none
-                    )
-                    .onTapGesture {
-                        guard layout.live, !reduceMotion else { return }
-                        interact()
-                        MADHaptics.tap()
-                        withAnimation(.spring(response: 0.8, dampingFraction: 0.7)) { spins += 360 }
-                    }
-                Spacer(minLength: 12)
-                if !layout.live { ShareLockup() }
-            }
-            .padding(.horizontal, 28)
-            .padding(.top, layout.top + 4)
-            .padding(.bottom, layout.bottom)
-            // Over the card's edges, as if scattered on it.
-            ForEach(0..<Self.sparkles.count, id: \.self) { i in
-                let s = Self.sparkles[i]
-                YearSparkle()
-                    .fill(s.3 ? YearInk.gold : YearInk.cream)
-                    .frame(width: s.2, height: s.2)
-                    .position(x: s.0, y: s.1 * layout.height / 640)
-                    .scaleEffect(shown || reduceMotion ? 1 : 0.01)
-                    .rotationEffect(.degrees(shown || reduceMotion ? 0 : -90))
-                    .animation(reduceMotion || !layout.live ? nil : .spring(response: 0.5, dampingFraction: 0.5)
-                        .delay(0.9 + Double(i) * 0.09), value: shown)
+                    .animation(moves ? .easeOut(duration: 1.3).delay(1.0 + Double(i) * 0.08) : nil, value: shown)
             }
             .accessibilityHidden(true)
+            VStack(spacing: 0) {
+                Spacer(minLength: 0)
+                // Flamey first, the bib over his feet: he is holding it up.
+                ShareFlamey(size: 150, mood: .party, maxWidth: 300, maxHeight: 180)
+                    .frame(width: 300)
+                    .offset(y: (up ? 0 : 170) + (hops % 2 == 1 ? -30 : 0))
+                    .animation(moves ? .spring(response: 0.55, dampingFraction: 0.55).delay(hops == 0 ? 0.75 : 0) : nil, value: shown)
+                    .animation(moves ? .spring(response: 0.28, dampingFraction: 0.4) : nil, value: hops)
+                    .zIndex(0)
+                    .onTapGesture {
+                        guard moves else { return }
+                        interact()
+                        MADHaptics.tap()
+                        hops += 1
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { hops += 1 }
+                    }
+                bib
+                    .modifier(YearFlipFace(angle: showsBack ? 180 : 0, front: true))
+                    .overlay { back.modifier(YearFlipFace(angle: showsBack ? 180 : 0, front: false)) }
+                    .animation(moves ? .spring(response: 0.7, dampingFraction: 0.72) : nil, value: flipped)
+                    .onTapGesture {
+                        guard layout.live else { return }
+                        interact()
+                        MADHaptics.action()
+                        flipped.toggle()
+                    }
+                    .padding(.top, -30)
+                    .zIndex(1)
+                    // Pinned on: it swings in from the top and settles, then
+                    // follows a finger like something you can hold.
+                    .rotationEffect(.degrees(up ? 0 : -16), anchor: .top)
+                    .offset(y: up ? 0 : -layout.height)
+                    .animation(moves ? .spring(response: 0.75, dampingFraction: 0.6).delay(0.1) : nil, value: shown)
+                    .rotation3DEffect(.degrees(Double(tilt.width / 5)), axis: (x: 0, y: 1, z: 0), perspective: 0.5)
+                    .rotation3DEffect(.degrees(Double(-tilt.height / 6)), axis: (x: 1, y: 0, z: 0), perspective: 0.5)
+                if layout.live {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .font(.system(size: 11, weight: .black))
+                            .accessibilityHidden(true)
+                        Text(flipped ? "Tap to turn it back" : "Tap the bib to flip it")
+                            .yearFont(12, .heavy)
+                    }
+                    .foregroundColor(.white.opacity(0.6))
+                    .padding(.top, 12)
+                    .yearRise(shown, delay: 2.6)
+                }
+                Spacer(minLength: 0)
+                if !layout.live {
+                    ShareLockup()
+                        .padding(.top, 10)
+                }
+            }
+            .padding(.horizontal, 28)
+            .padding(.top, layout.top)
+            .padding(.bottom, layout.bottom)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 8)
+                    .onChanged {
+                        interact()
+                        tilt = CGSize(width: max(-90, min(90, $0.translation.width)),
+                                      height: max(-90, min(90, $0.translation.height)))
+                    }
+                    .onEnded { _ in withAnimation(.spring(response: 0.5, dampingFraction: 0.5)) { tilt = .zero } },
+                including: moves ? .all : .none
+            )
         }
         .frame(width: 360, height: layout.height)
         .yearReveal(layout, $on)
+        .onChange(of: on) { _, isOn in
+            guard isOn, moves else { return }
+            // The bib lands, each number is stamped, then the light crosses.
+            let beats: [Double] = [0.55] + stats.indices.map { 1.55 + Double($0) * 0.18 }
+            for beat in beats {
+                DispatchQueue.main.asyncAfter(deadline: .now() + beat) { MADHaptics.tap() }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.3) {
+                withAnimation(.easeInOut(duration: 0.9)) { swept = true }
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 
-    private var card: some View {
-        HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 0) {
-                portrait
-                    .frame(maxWidth: .infinity)
-                Spacer(minLength: 10)
-                Text(name)
-                    .yearFont(42)
-                    .foregroundColor(YearInk.cream)
+    /// A timing strip, as on a real bib. Its bars come from the year's own
+    /// numbers, so no two people's are the same.
+    private var barcode: some View {
+        let seed = YearFormat.displayUnits(review.miles?.total ?? 0) &* 31 &+ review.year &* 7
+            &+ (review.calendar?.activeDays ?? 0) &* 13
+        return HStack(alignment: .bottom, spacing: 2) {
+            ForEach(0..<22, id: \.self) { i in
+                let bit = abs((seed &+ i &* 37) &* (i &+ 11)) % 5
+                Rectangle()
+                    .fill(YearInk.ground.opacity(0.85))
+                    .frame(width: bit == 0 ? 4 : (bit < 3 ? 2.5 : 1.5), height: i % 7 == 0 ? 30 : 24)
+            }
+        }
+        .frame(height: 30, alignment: .bottom)
+        .accessibilityHidden(true)
+    }
+
+    // MARK: The back
+
+    /// Everything the front had no room for, as a results sheet: only the
+    /// lines the year has.
+    private var backRows: [(String, String)] {
+        var out: [(String, String)] = []
+        if let m = review.miles {
+            if m.totalDurationSeconds >= 3600 {
+                out.append((String(localized: "Time on your feet"), String(localized: "\(YearFormat.whole(Int(m.totalDurationSeconds / 3600))) hours")))
+            }
+            if m.workouts > 0 { out.append((String(localized: "Workouts"), YearFormat.whole(m.workouts))) }
+            if let long = m.longestWorkout, long.miles >= 1 {
+                out.append((String(localized: "Longest outing"), "\(YearFormat.distance1(long.miles)) \(DistanceUnits.current.abbreviation)"))
+            }
+            if let month = m.bestMonth { out.append((String(localized: "Best month"), YearFormat.monthName(month.month))) }
+        }
+        if let week = review.weekdays, week.miles.count == 7 {
+            out.append((String(localized: "Favourite day"), YearFormat.weekday(week.top)))
+        }
+        if let medals = review.medals?.earned, medals > 0 { out.append((String(localized: "Medals"), YearFormat.whole(medals))) }
+        if let hypes = review.crew?.hypesSent, hypes > 0 { out.append((String(localized: "Hypes sent"), YearFormat.whole(hypes))) }
+        if let nudges = review.nudges?.sent, nudges > 0 { out.append((String(localized: "Nudges sent"), YearFormat.whole(nudges))) }
+        if let buddy = review.buddy?.total, buddy > 0 { out.append((String(localized: "Buddy sessions"), YearFormat.whole(buddy))) }
+        if let won = review.compete?.duelsWon, won > 0 { out.append((String(localized: "Duels won"), YearFormat.whole(won))) }
+        if let ghost = review.ghost?.wins, ghost > 0 { out.append((String(localized: "Ghosts outrun"), YearFormat.whole(ghost))) }
+        if let rank = review.friendsRank, rank.of >= 3, rank.rank <= max(3, (rank.of + 1) / 2) {
+            out.append((String(localized: "Among friends"), "#\(rank.rank)"))
+        }
+        return Array(out.prefix(9))
+    }
+
+    private var back: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text(verbatim: String(localized: "Official results").uppercased())
+                    .yearFont(13, .heavy)
+                    .tracking(2.2)
+                Spacer(minLength: 4)
+                Text(verbatim: String(review.year))
+                    .yearFont(22)
+            }
+            .foregroundColor(YearInk.ground)
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .padding(.horizontal, 40)
+            .frame(height: 50)
+            .frame(maxWidth: .infinity)
+            .background(YearInk.gold)
+            VStack(spacing: 0) {
+                ForEach(Array(backRows.enumerated()), id: \.offset) { i, row in
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(row.0)
+                            .yearFont(13.5, .heavy)
+                            .foregroundColor(YearInk.cream.opacity(0.75))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                        // A dotted leader, as on a results sheet.
+                        Line()
+                            .stroke(Color.white.opacity(0.25), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, dash: [0.1, 5]))
+                            .frame(height: 2)
+                            .offset(y: -3)
+                        Text(verbatim: row.1)
+                            .yearFont(16)
+                            .foregroundColor(i % 2 == 0 ? YearInk.cream : YearInk.gold)
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
+                    .frame(maxHeight: .infinity)
+                }
+            }
+            .padding(.horizontal, 22)
+            .padding(.vertical, 12)
+            Text(verbatim: "\(name.uppercased()) · \(tag.uppercased())")
+                .yearFont(10.5, .heavy)
+                .tracking(1.6)
+                .foregroundColor(YearInk.cream.opacity(0.6))
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .padding(.horizontal, 30)
+                .padding(.bottom, 20)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(
+            LinearGradient(colors: [Color(red: 0.16, green: 0.09, blue: 0.11), YearInk.groundDeep],
+                           startPoint: .top, endPoint: .bottom)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(YearInk.gold.opacity(0.45), style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
+                .padding(6)
+        )
+        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(YearInk.gold.opacity(0.6), lineWidth: 1.5))
+        .accessibilityElement(children: .combine)
+    }
+
+    private struct Line: Shape {
+        func path(in rect: CGRect) -> Path {
+            var p = Path()
+            p.move(to: CGPoint(x: rect.minX, y: rect.midY))
+            p.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
+            return p
+        }
+    }
+
+    // MARK: The bib
+
+    private var bib: some View {
+        VStack(spacing: 0) {
+            // The event, across the top like a race's name.
+            HStack(spacing: 8) {
+                Text(verbatim: String(localized: "Year in Miles").uppercased())
+                    .yearFont(13, .heavy)
+                    .tracking(2.2)
+                Spacer(minLength: 4)
+                Text(verbatim: String(review.year))
+                    .yearFont(22)
+            }
+            .foregroundColor(YearInk.cream)
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .padding(.horizontal, 40)
+            .frame(height: 50)
+            .frame(maxWidth: .infinity)
+            .background(
+                LinearGradient(colors: [YearInk.red, YearInk.redDeep], startPoint: .leading, endPoint: .trailing)
+            )
+            VStack(spacing: 0) {
+                Text(name.uppercased())
+                    .yearFont(20)
+                    .tracking(3)
+                    .foregroundColor(YearInk.red)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.45)
-                YearRule(color: YearInk.cream.opacity(0.55))
-                    .padding(.top, 12)
-                HStack(alignment: .top, spacing: 10) {
-                    stat(String(localized: "Miles"), YearFormat.distance(review.miles?.total ?? 0))
-                    if let streak = review.streak, streak.days >= 3 {
-                        stat(String(localized: "Longest streak"), YearFormat.whole(streak.days))
-                    } else if let days = review.calendar?.activeDays, days > 0 {
-                        stat(String(localized: "Active days"), YearFormat.whole(days))
+                    .minimumScaleFactor(0.5)
+                    .padding(.top, 14)
+                // The bib number: every mile of the year.
+                YearCount(value: shown ? Double(YearFormat.displayUnits(review.miles?.total ?? 0)) : 0)
+                    .yearFont(112)
+                    .tracking(-3)
+                    .foregroundColor(YearInk.ground)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.35)
+                    .padding(.top, -10)
+                    .animation(moves ? .easeOut(duration: 1.3).delay(0.7) : nil, value: shown)
+                Text(verbatim: YearFormat.unitWord.uppercased())
+                    .yearFont(15)
+                    .tracking(6)
+                    .foregroundColor(YearInk.ground.opacity(0.6))
+                    .padding(.top, -12)
+                // Torn-ticket line.
+                HStack(spacing: 5) {
+                    ForEach(0..<26, id: \.self) { _ in
+                        Capsule().fill(YearInk.ground.opacity(0.22)).frame(height: 2.5)
+                    }
+                }
+                .padding(.top, 14)
+                .padding(.horizontal, 6)
+                .accessibilityHidden(true)
+                HStack(alignment: .top, spacing: 6) {
+                    ForEach(Array(stats.enumerated()), id: \.offset) { i, stat in
+                        VStack(spacing: 2) {
+                            Text(verbatim: stat.0)
+                                .yearFont(27)
+                                .foregroundColor(YearInk.ground)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.5)
+                            Text(stat.1.uppercased())
+                                .yearFont(9.5, .heavy)
+                                .tracking(1)
+                                .foregroundColor(YearInk.ground.opacity(0.6))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.6)
+                        }
+                        .frame(maxWidth: .infinity)
+                        // Stamped on, one after another.
+                        .scaleEffect(shown || reduceMotion ? 1 : 1.8)
+                        .opacity(shown ? 1 : 0)
+                        .animation(moves ? .spring(response: 0.35, dampingFraction: 0.55).delay(1.5 + Double(i) * 0.18) : nil, value: shown)
                     }
                 }
                 .padding(.top, 12)
+                HStack(alignment: .bottom, spacing: 10) {
+                    Text(tag)
+                        .yearFont(15)
+                        .italic()
+                        .foregroundColor(YearInk.cream)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                        .padding(.horizontal, 14)
+                        .frame(height: 30)
+                        .background(Capsule().fill(YearInk.ground))
+                    Spacer(minLength: 0)
+                    barcode
+                }
+                .padding(.top, 14)
+                .padding(.bottom, 20)
+                .padding(.horizontal, 14)
+                .yearRise(shown, delay: layout.live ? 2.1 : 0, from: 10)
             }
-            .padding(.leading, 20)
-            .padding(.trailing, 14)
-            .padding(.vertical, 20)
-            spine
+            .padding(.horizontal, 16)
         }
-        .frame(width: 300, height: 452)
+        .frame(width: 304)
         .background(
-            LinearGradient(
-                colors: [YearInk.gold, YearInk.orange, YearInk.red, Color(red: 0.42, green: 0.14, blue: 0.46)],
-                startPoint: .topLeading, endPoint: .bottomTrailing
-            )
+            // Paper, not a flat fill: a touch warmer toward the foot.
+            LinearGradient(colors: [YearInk.cream, Color(red: 0.94, green: 0.9, blue: 0.85)],
+                           startPoint: .top, endPoint: .bottom)
         )
-        .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
+        // The light that crosses it once, after it lands.
+        .overlay {
+            if layout.live, !reduceMotion {
+                LinearGradient(colors: [.white.opacity(0), .white.opacity(0.55), .white.opacity(0)],
+                               startPoint: .leading, endPoint: .trailing)
+                    .frame(width: 90)
+                    .rotationEffect(.degrees(18))
+                    .scaleEffect(y: 1.6)
+                    .offset(x: swept ? 260 : -260)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        // Stitched edge.
         .overlay(
-            RoundedRectangle(cornerRadius: 30, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.35), lineWidth: 1.5)
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(YearInk.ground.opacity(0.18), style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
+                .padding(6)
+                .accessibilityHidden(true)
         )
-    }
-
-    private var portrait: some View {
-        ZStack {
-            Circle().fill(YearInk.ground.opacity(0.35))
+        // Pin holes in all four corners, as on any bib.
+        .overlay {
+            GeometryReader { geo in
+                ForEach(0..<4, id: \.self) { i in
+                    Circle()
+                        .fill(YearInk.groundDeep)
+                        .overlay(Circle().strokeBorder(YearInk.gold, lineWidth: 2.5))
+                        .frame(width: 15, height: 15)
+                        // The top two are pinned: a safety pin through each.
+                        .overlay {
+                            if i < 2 {
+                                Capsule()
+                                    .fill(YearInk.gold)
+                                    .frame(width: 26, height: 4)
+                                    .overlay(Circle().fill(YearInk.gold).frame(width: 8, height: 8).offset(x: 11))
+                                    .rotationEffect(.degrees(i == 0 ? -38 : 218))
+                            }
+                        }
+                        .position(x: i % 2 == 0 ? 20 : geo.size.width - 20,
+                                  y: i < 2 ? 25 : geo.size.height - 22)
+                }
+            }
+            .accessibilityHidden(true)
+        }
+        // Their photo, slapped on like a sticker.
+        .overlay(alignment: .topTrailing) {
             if let me = content.me {
                 Image(uiImage: me)
                     .resizable()
                     .scaledToFill()
-            } else {
-                ShareFlamey(size: 120, mood: .party, maxWidth: 170, maxHeight: 170)
+                    .frame(width: 70, height: 70)
+                    .clipShape(Circle())
+                    .overlay(Circle().strokeBorder(YearInk.cream, lineWidth: 4))
+                    .overlay(Circle().strokeBorder(YearInk.gold, lineWidth: 1.5).padding(-1))
+                    .rotationEffect(.degrees(shown || reduceMotion ? 9 : 40))
+                    .scaleEffect(shown || reduceMotion ? 1 : 2.4)
+                    .opacity(shown ? 1 : 0)
+                    .animation(moves ? .spring(response: 0.4, dampingFraction: 0.5).delay(1.25) : nil, value: shown)
+                    .offset(x: 14, y: 36)
+                    .accessibilityHidden(true)
             }
         }
-        .frame(width: 206, height: 206)
-        .clipShape(Circle())
-        .overlay(Circle().strokeBorder(YearInk.cream, lineWidth: 4))
-        .accessibilityHidden(true)
+    }
+}
+
+/// One face of a card that turns over. `angle` runs 0 → 180; a face is drawn
+/// only while it is the one toward the viewer, so the two never show through
+/// each other mid-turn.
+struct YearFlipFace: ViewModifier, Animatable {
+    var angle: Double
+    let front: Bool
+    var animatableData: Double {
+        get { angle }
+        set { angle = newValue }
     }
 
-    private func stat(_ label: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(label.uppercased())
-                .yearFont(10.5, .heavy)
-                .tracking(1.2)
-                .foregroundColor(YearInk.cream.opacity(0.85))
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-            Text(value)
-                .yearFont(32)
-                .foregroundColor(YearInk.cream)
-                .lineLimit(1)
-                .minimumScaleFactor(0.5)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
-    }
-
-    /// The year, read down the card's right edge.
-    private var spine: some View {
-        ZStack {
-            Color.black.opacity(0.16)
-            VStack(spacing: 0) {
-                Text(verbatim: "\(review.year) " + String(localized: "Year in Miles").uppercased())
-                    .yearFont(21)
-                    .italic()
-                    .foregroundColor(YearInk.ground)
-                    .fixedSize()
-                    .rotationEffect(.degrees(90))
-                    .frame(width: 46, height: 250)
-                Spacer(minLength: 0)
-                Text(verbatim: "MILE A DAY")
-                    .yearFont(11, .heavy)
-                    .tracking(2)
-                    .foregroundColor(YearInk.cream.opacity(0.9))
-                    .fixedSize()
-                    .rotationEffect(.degrees(90))
-                    .frame(width: 46, height: 110)
-            }
-            .padding(.vertical, 22)
-        }
-        .frame(width: 46)
+    func body(content: Content) -> some View {
+        content
+            .opacity((angle < 90) == front ? 1 : 0)
+            .rotation3DEffect(.degrees(front ? angle : angle - 180), axis: (x: 0, y: 1, z: 0), perspective: 0.5)
     }
 }
