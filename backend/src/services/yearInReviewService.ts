@@ -39,13 +39,22 @@ export const YEAR_IN_REVIEW_MIN_CLOCK_WORKOUTS = 5;
 const MAP_MIN_ROUTES = 3;
 const MAP_MIN_CELLS = 12;
 /** Cells sent to the phone (it draws each as one dot). */
-const MAP_MAX_CELLS = 700;
+const MAP_MAX_CELLS = 1500;
 /** Grid: 0.001° ≈ 110 m of latitude. */
 const MAP_CELL_DEG = 0.001;
 /** The window drawn around home turf, in degrees either side (≈ 13 km). */
 const MAP_HALF_SPAN_DEG = 0.12;
 /** Coarse bucket that counts as one "place" (≈ 28 km). */
 const MAP_PLACE_DEG = 0.25;
+
+/**
+ * A year of nudges, as the INBOX rows they left (recipient = `user_id`,
+ * sender = `data.user_id`). `friend_nudge_log` / `nudge_log` are rate-limit
+ * tables pruned after 7 days (`cleanupNotificationLogs`), so they only ever
+ * hold the last week. Must stay textually in step with the partial index
+ * `idx_in_app_notifications_nudge_sender`.
+ */
+const NUDGE_ROWS = `i.type IN ('friend_nudge', 'competition_nudge')`;
 
 export function yearInReviewDisabled(): boolean {
   const v = process.env.YEAR_IN_REVIEW_DISABLED;
@@ -95,6 +104,13 @@ export interface YearInReview {
     walks: number;
     total_duration_seconds: number;
     longest_workout_miles: number;
+    /** The single longest counted workout (additive; older apps read the number above). */
+    longest_workout: {
+      miles: number;
+      date: string;
+      workout_type: string;
+      duration_seconds: number;
+    } | null;
     biggest_day: { date: string; miles: number } | null;
     best_month: { month: number; miles: number } | null;
     /** January → December. */
@@ -203,8 +219,26 @@ export interface YearInReview {
     routes: number;
     /** Distinct ~28 km areas with a route this year. */
     places: number;
+    /** Aligned with `cells`: the share (0–1) of its workouts that were runs. */
+    run_share: number[];
+    /** Routes on the map by kind (`routes` = both, everywhere). */
+    run_routes: number;
+    walk_routes: number;
+    /** Where most of it happened: the window a map should open on. */
+    focus: { min_lat: number; max_lat: number; min_lng: number; max_lng: number };
   } | null;
   wins: { ghost_wins: number; competition_wins: number };
+  /**
+   * Ghost races WON (the only ones recorded: `ghost_margin_seconds` is written
+   * on a win and nothing else). Null without one.
+   */
+  ghost: {
+    wins: number;
+    best_margin_seconds: number;
+    best_date: string;
+    /** Wins against a FRIEND's ghost rather than the user's own. */
+    friend_wins: number;
+  } | null;
 }
 
 export interface YearInReviewYears {
@@ -270,7 +304,9 @@ export function personaFor(hours: number[], weekendShare: number): YearPersona {
   return windows[0][1] >= 0.4 ? windows[0][0] : "wildcard";
 }
 
-type Cell = { lat: number; lng: number; visits: number };
+type Cell = { lat: number; lng: number; visits: number; runs?: number };
+/** The focus window is never tighter than this either side (≈ 900 m). */
+const MAP_MIN_FOCUS_DEG = 0.008;
 
 /**
  * Home turf from a year of route cells: the busiest ~28 km area, a window
@@ -280,6 +316,7 @@ type Cell = { lat: number; lng: number; visits: number };
 export function buildHeatMap(
   cells: Cell[],
   routes: number,
+  kinds: { runs: number; walks: number } = { runs: 0, walks: 0 },
 ): YearInReview["map"] {
   if (routes < MAP_MIN_ROUTES || cells.length < MAP_MIN_CELLS) return null;
   const placeKey = (c: Cell) =>
@@ -323,6 +360,31 @@ export function buildHeatMap(
     minLng = Math.min(minLng, c.lng);
     maxLng = Math.max(maxLng, c.lng);
   }
+  // Focus: the visit-weighted middle ± 2.5 standard deviations, never
+  // tighter than MAP_MIN_FOCUS_DEG (a straight out-and-back still gets a map). One long outing must not zoom the map out until the daily
+  // loop is a speck.
+  let fw = 0;
+  let mLat = 0;
+  let mLng = 0;
+  for (const c of near) {
+    fw += c.visits;
+    mLat += c.lat * c.visits;
+    mLng += c.lng * c.visits;
+  }
+  mLat /= fw;
+  mLng /= fw;
+  let vLat = 0;
+  let vLng = 0;
+  for (const c of near) {
+    vLat += c.visits * (c.lat - mLat) ** 2;
+    vLng += c.visits * (c.lng - mLng) ** 2;
+  }
+  const hLat = Math.max(MAP_MIN_FOCUS_DEG, 2.5 * Math.sqrt(vLat / fw));
+  const hLng = Math.max(
+    MAP_MIN_FOCUS_DEG / Math.max(0.2, Math.cos((mLat * Math.PI) / 180)),
+    2.5 * Math.sqrt(vLng / fw),
+  );
+  const r5 = (n: number) => Math.round(n * 1e5) / 1e5;
   return {
     cells: near.map((c) => [
       c.lat,
@@ -333,6 +395,15 @@ export function buildHeatMap(
     bounds: { min_lat: minLat, max_lat: maxLat, min_lng: minLng, max_lng: maxLng },
     routes,
     places: places.size,
+    run_share: near.map((c) => Math.round((Math.min(c.runs ?? 0, c.visits) / c.visits) * 100) / 100),
+    run_routes: kinds.runs,
+    walk_routes: kinds.walks,
+    focus: {
+      min_lat: r5(mLat - hLat),
+      max_lat: r5(mLat + hLat),
+      min_lng: r5(mLng - hLng),
+      max_lng: r5(mLng + hLng),
+    },
   };
 }
 
@@ -470,6 +541,7 @@ async function build(
     buddy: null,
     map: null,
     wins: { ghost_wins: 0, competition_wins: 0 },
+    ghost: null,
   };
 
   const [doneDays, dayRows] = await Promise.all([
@@ -646,11 +718,9 @@ async function build(
     // count is about people the user can see today.
     db.query<YearPerson & { sent: number; landed: number; visible: boolean }>(
       `WITH n AS (
-         SELECT target_id, created_at FROM friend_nudge_log
-          WHERE sender_id = $1 AND created_at >= $2::timestamptz AND created_at < $3::timestamptz
-         UNION ALL
-         SELECT target_id, created_at FROM nudge_log
-          WHERE sender_id = $1 AND created_at >= $2::timestamptz AND created_at < $3::timestamptz
+         SELECT i.user_id AS target_id, i.created_at FROM in_app_notifications i
+          WHERE ${NUDGE_ROWS} AND i.data->>'user_id' = $1
+            AND i.created_at >= $2::timestamptz AND i.created_at < $3::timestamptz
        )
        SELECT ${PERSON},
               COUNT(*)::int AS sent,
@@ -672,12 +742,10 @@ async function build(
       [userId, T0, T1, blocked],
     ),
     db.query<{ n: number }>(
-      `SELECT ((SELECT COUNT(*) FROM friend_nudge_log
-                 WHERE target_id = $1 AND sender_id <> $1
-                   AND created_at >= $2::timestamptz AND created_at < $3::timestamptz)
-             + (SELECT COUNT(*) FROM nudge_log
-                 WHERE target_id = $1 AND sender_id <> $1
-                   AND created_at >= $2::timestamptz AND created_at < $3::timestamptz))::int AS n`,
+      `SELECT COUNT(*)::int AS n FROM in_app_notifications i
+        WHERE ${NUDGE_ROWS} AND i.user_id = $1
+          AND COALESCE(i.data->>'user_id', '') <> $1
+          AND i.created_at >= $2::timestamptz AND i.created_at < $3::timestamptz`,
       [userId, T0, T1],
     ),
     db.query<{ badge_id: string; before: boolean }>(
@@ -754,10 +822,11 @@ async function build(
     // Every third point of each route, snapped to a ~110 m grid; a cell's
     // heat is how many DIFFERENT workouts crossed it. Stealth workouts have
     // no route row, so they are never here.
-    db.query<{ lat: number; lng: number; visits: number }>(
+    db.query<{ lat: number; lng: number; visits: number; runs: number }>(
       `SELECT round((e.pt->>0)::numeric, 3)::float AS lat,
               round((e.pt->>1)::numeric, 3)::float AS lng,
-              COUNT(DISTINCT w.workout_id)::int AS visits
+              COUNT(DISTINCT w.workout_id)::int AS visits,
+              (COUNT(DISTINCT w.workout_id) FILTER (WHERE w.workout_type = 'running'))::int AS runs
          FROM workouts w
          JOIN workout_routes r ON r.workout_id = w.workout_id
          CROSS JOIN LATERAL jsonb_array_elements(r.route) WITH ORDINALITY AS e(pt, i)
@@ -767,8 +836,10 @@ async function build(
         LIMIT 8000`,
       [userId, Y0, upTo],
     ),
-    db.query<{ n: number }>(
-      `SELECT COUNT(*)::int AS n FROM workouts w
+    db.query<{ n: number; runs: number }>(
+      `SELECT COUNT(*)::int AS n,
+              (COUNT(*) FILTER (WHERE w.workout_type = 'running'))::int AS runs
+         FROM workouts w
          JOIN workout_routes r ON r.workout_id = w.workout_id
         WHERE ${inYear}`,
       [userId, Y0, upTo],
@@ -786,6 +857,26 @@ async function build(
   // ── Miles ─────────────────────────────────────────────────────────────
   const t = totals[0];
   const byMonth = new Array<number>(12).fill(0);
+  const ghostRows = await db.query<{ wins: number; friend_wins: number; best: number; d: string | null }>(
+    `SELECT COUNT(*)::int AS wins,
+            (COUNT(*) FILTER (WHERE w.ghost_friend_user_id IS NOT NULL))::int AS friend_wins,
+            COALESCE(MAX(w.ghost_margin_seconds), 0)::float AS best,
+            (SELECT to_char(b.local_date, 'YYYY-MM-DD') FROM workouts b
+              WHERE b.user_id = $1 AND b.local_date BETWEEN $2::date AND $3::date
+                AND ${countedWorkoutSql("b")} AND b.ghost_margin_seconds > 0
+              ORDER BY b.ghost_margin_seconds DESC, b.local_date LIMIT 1) AS d
+       FROM workouts w
+      WHERE ${inYear} AND w.ghost_margin_seconds > 0`,
+    [userId, Y0, upTo],
+  );
+  const longestRows = await db.query<{ miles: number; d: string; workout_type: string; secs: number }>(
+    `SELECT w.distance::float AS miles, to_char(w.local_date, 'YYYY-MM-DD') AS d,
+            w.workout_type, COALESCE(w.total_duration, 0)::float AS secs
+       FROM workouts w
+      WHERE ${inYear}
+      ORDER BY w.distance DESC, w.local_date LIMIT 1`,
+    [userId, Y0, upTo],
+  );
   let biggest: { date: string; miles: number } | null = null;
   for (const row of dayRows) {
     const miles = Number(row.miles);
@@ -805,6 +896,14 @@ async function build(
     walks: Number(t.workouts) - Number(t.runs),
     total_duration_seconds: Math.round(Number(t.secs)),
     longest_workout_miles: r2(Number(t.longest)),
+    longest_workout: longestRows[0]
+      ? {
+          miles: r2(Number(longestRows[0].miles)),
+          date: longestRows[0].d,
+          workout_type: longestRows[0].workout_type,
+          duration_seconds: Math.round(Number(longestRows[0].secs ?? 0)),
+        }
+      : null,
     biggest_day: biggest ? { date: (biggest as any).date, miles: r2((biggest as any).miles) } : null,
     best_month: bestMonth,
     by_month: byMonth.map(r2),
@@ -1026,9 +1125,27 @@ async function build(
     photos,
     buddy,
     map: buildHeatMap(
-      mapRows.map((c) => ({ lat: Number(c.lat), lng: Number(c.lng), visits: Number(c.visits) })),
+      mapRows.map((c) => ({
+        lat: Number(c.lat),
+        lng: Number(c.lng),
+        visits: Number(c.visits),
+        runs: Number(c.runs),
+      })),
       Number(mapRoutes[0]?.n ?? 0),
+      {
+        runs: Number(mapRoutes[0]?.runs ?? 0),
+        walks: Number(mapRoutes[0]?.n ?? 0) - Number(mapRoutes[0]?.runs ?? 0),
+      },
     ),
+    ghost:
+      Number(ghostRows[0]?.wins ?? 0) > 0 && ghostRows[0].d
+        ? {
+            wins: Number(ghostRows[0].wins),
+            best_margin_seconds: Math.round(Number(ghostRows[0].best)),
+            best_date: ghostRows[0].d,
+            friend_wins: Number(ghostRows[0].friend_wins),
+          }
+        : null,
     wins: {
       ghost_wins: Number(wins[0]?.ghost ?? 0),
       competition_wins: Number(wins[0]?.comps ?? 0),

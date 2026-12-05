@@ -1,0 +1,1 @@
+CREATE INDEX "idx_in_app_notifications_nudge_sender" ON "in_app_notifications" USING btree ((data ->> 'user_id'),"created_at") WHERE (type = ANY (ARRAY['friend_nudge'::text, 'competition_nudge'::text]));
