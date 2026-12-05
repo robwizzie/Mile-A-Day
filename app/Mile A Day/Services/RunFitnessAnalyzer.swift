@@ -44,8 +44,9 @@ final class RunFitnessAnalyzer: ObservableObject {
     private let maxAge: TimeInterval = 12 * 3600
     /// Bump when the analysis itself changes, so a new build recomputes the
     /// cached profile at once instead of up to 12 h later (2 = uneven
-    /// stretches are never all-out, Dec 2 2026).
-    static let analysisVersion = 2
+    /// stretches are never all-out, Dec 2 2026; 3 = first-mile zone-2 start
+    /// speed, Dec 4 2026).
+    static let analysisVersion = 3
     private static let analysisVersionKey = "runFitnessAnalysisVersion"
     private var invalidated = false
     /// One profile upload at a time (refreshes can overlap).
@@ -868,6 +869,32 @@ struct RunFitnessComputation: Sendable {
             let recentZ2 = runs.filter { now.timeIntervalSince($0.start) <= 56 * day }.compactMap(z2Speed)
             let z2Speeds = recentZ2.count >= 3 ? recentZ2 : runs.compactMap(z2Speed)
             p.zone2_speed_mps = median(z2Speeds).map(round2)
+
+            // Zone-2 START speed (Dec 4 2026): what this runner runs in the
+            // first mile of a zone-2 run, minutes 3–15 with the heart rate not
+            // over zone 2, on runs that stayed easy (median HR from minute 5
+            // to 30 no higher than zone 2's top + 1). Heart rate lags and then
+            // drifts up, so it's well above `zone2_speed_mps` (minutes 10–30).
+            // The upper quartile over runs: plan runs held at the plan's
+            // slower start pull a median down. Seeds the plan run's start
+            // (`PlanRunClimb`). (Dec 3's "climb speed", minute 1 until the
+            // floor, read the slow first minutes and came out too low.)
+            func startSpeed(_ r: RunFitnessTimeline) -> Double? {
+                let b = RunFitnessTimeline.bucket
+                guard r.fine, r.meters.count >= Int(900 / b), r.hr.count >= Int(900 / b) else { return nil }
+                let settled = (Int(300 / b)..<min(r.hr.count, Int(1800 / b))).compactMap { r.hr[$0] }
+                guard settled.count >= 30, let mid = median(settled), mid <= Double(hi) + 1 else { return nil }
+                var speeds: [Double] = []
+                for i in Int(180 / b)..<Int(900 / b) {
+                    guard let h = r.hr[i], h <= Double(hi) else { continue }
+                    let v = r.meters[i] / b
+                    if v >= walkSpeed { speeds.append(v) }
+                }
+                return speeds.count >= 24 ? median(speeds) : nil
+            }
+            let recentStarts = runs.filter { now.timeIntervalSince($0.start) <= 56 * day }.compactMap(startSpeed)
+            let starts = (recentStarts.count >= 3 ? recentStarts : runs.compactMap(startSpeed)).sorted()
+            p.zone2_start_speed_mps = starts.count >= 2 ? round2(starts[Int((Double(starts.count - 1) * 0.75).rounded())]) : nil
         }
 
         // LTHR estimate (audit #37; Friel's 30-min test reads the last 20

@@ -602,6 +602,10 @@ struct RunPlanV2FitnessProfile: Codable, Equatable, Hashable, Sendable {
     @RunPlanV2Int var cadence_running_spm: Int? = nil
     /// Median speed with HR in zone 2, minutes 10-30 of a run.
     @RunPlanV2Number var zone2_speed_mps: Double? = nil
+    /// Running speed in the FIRST MILE of a zone-2 run (minutes 3–15, HR not
+    /// over zone 2, upper quartile over easy runs): seeds the plan run's
+    /// start (`PlanRunClimb`). Phone-side.
+    @RunPlanV2Number var zone2_start_speed_mps: Double? = nil
     /// Oldest first, one per night (nil = no data).
     var sleep_7d_h: [Double?]? = nil
     var respiratory_rate_7d: [Double?]? = nil
@@ -2166,6 +2170,17 @@ struct RunPlanV2FlexChange: Codable, Equatable, Hashable, Sendable {
     var local_date: String?
     var before_title: String?
     var after: RunPlanV2Day?
+    /// Why this day changes, in plain words (server, Dec 5 2026); nil from an
+    /// older server.
+    var why: String?
+}
+
+/// A week an option touches: its planned miles before and after (server,
+/// Dec 5 2026).
+struct RunPlanV2FlexWeek: Codable, Equatable, Hashable, Sendable {
+    var monday: String?
+    @RunPlanV2Number var before_mi: Double? = nil
+    @RunPlanV2Number var after_mi: Double? = nil
 }
 
 /// A session an option leaves out of the week.
@@ -2173,6 +2188,7 @@ struct RunPlanV2FlexDropped: Codable, Equatable, Hashable, Sendable {
     var local_date: String?
     var title: String?
     @RunPlanV2Number var distance_mi: Double? = nil
+    var why: String?
 }
 
 /// One of today's options (`GET /run-plans/flex/options`).
@@ -2187,6 +2203,7 @@ struct RunPlanV2FlexOption: Codable, Equatable, Hashable, Sendable, Identifiable
     var day: RunPlanV2Day?
     @RunPlanV2List var changes: [RunPlanV2FlexChange] = []
     @RunPlanV2List var dropped: [RunPlanV2FlexDropped] = []
+    @RunPlanV2List var weeks: [RunPlanV2FlexWeek] = []
     @RunPlanV2List var warnings: [String] = []
     @RunPlanV2Bool var recommended: Bool? = nil
     /// What today holds now (the runner's pick, or the plan's day). Server-told,

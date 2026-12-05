@@ -30543,6 +30543,9 @@
         }
       }
     },
+    "Let the plan decide" : {
+
+    },
     "Let them know you finished" : {
       "localizations" : {
         "de" : {
@@ -34939,6 +34942,9 @@
     "next checkpoint %@" : {
 
     },
+    "Next few days" : {
+
+    },
     "NEXT IN" : {
 
     },
@@ -37013,6 +37019,9 @@
           }
         }
       }
+    },
+    "No Watch heart rate. Cues use pace and feel." : {
+
     },
     "No weekly challenge yet" : {
       "localizations" : {
@@ -45491,6 +45500,9 @@
         }
       }
     },
+    "Rest" : {
+
+    },
     "Rest day" : {
 
     },
@@ -53514,6 +53526,9 @@
           }
         }
       }
+    },
+    "tap a day to plan it" : {
+
     },
     "Tap a day to plan it" : {
 
