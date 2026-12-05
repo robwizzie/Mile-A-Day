@@ -56,6 +56,9 @@ function check(label, actual, expected) {
 async function cleanup() {
   const q = (sql, p = [ALL]) => db.query(sql, p).catch((e) => console.warn(`cleanup: ${e.message}`));
   await q(`DELETE FROM flamey_change_log WHERE user_id = ANY($1)`);
+  await q(`DELETE FROM h2h_matchups WHERE user_id = ANY($1) OR rival_id = ANY($1)`);
+  await q(`DELETE FROM competition_users WHERE user_id = ANY($1)`);
+  await q(`DELETE FROM competitions WHERE owner = ANY($1)`);
   await q(`DELETE FROM hype_log WHERE sender_id = ANY($1) OR target_id = ANY($1)`);
   await q(`DELETE FROM friend_nudge_log WHERE sender_id = ANY($1) OR target_id = ANY($1)`);
   await q(`DELETE FROM in_app_notifications WHERE user_id = ANY($1)`);
@@ -142,6 +145,25 @@ async function buddySession(date, others, { activity = "walking" } = {}) {
   }
 }
 
+const duel = (date, rival, resolved = true) =>
+  db.query(
+    `INSERT INTO h2h_matchups (local_date, user_id, rival_id, mutual, resolved_at)
+     VALUES ($1::date, $2, $3, TRUE, CASE WHEN $4 THEN NOW() ELSE NULL END)`,
+    [date, A, rival, resolved],
+  );
+
+async function competition(end, { winner = null, placement = null, status = "accepted", ended = true } = {}) {
+  const rows = await db.query(
+    `INSERT INTO competitions (competition_name, start_date, end_date, workouts, type, options, ended, winner, owner)
+     VALUES ('yir', $1::date - 7, $1::date, '[]'::jsonb, 'streaks', '{}'::jsonb, $2, $3, $4) RETURNING id`,
+    [end, ended, winner, A],
+  );
+  await db.query(
+    `INSERT INTO competition_users (competition_id, user_id, invite_status, placement) VALUES ($1, $2, $3, $4)`,
+    [rows[0].id, A, status, placement],
+  );
+}
+
 // A straight line of `n` points ~110 m apart heading east from (lat, lng).
 const line = (lat, lng, n) => Array.from({ length: n }, (_, i) => [lat, +(lng + i * 0.001).toFixed(5)]);
 
@@ -153,6 +175,8 @@ async function seed() {
   // December 31 of the year before: not this year's mile, but the streak it
   // starts runs into January.
   await workout(A, day(12, 31, Y - 1), 1.0);
+  // Three June days the year before: with December 31, enough to be a year.
+  for (let d = 1; d <= 3; d++) await workout(A, day(6, d, Y - 1), 2.0);
   // January 1–10: ten walking miles (the streak). 11th missed. 12th covered.
   for (let d = 1; d <= 10; d++) await workout(A, day(1, d), 1.0);
   await db.query(
@@ -211,6 +235,23 @@ async function seed() {
   await nudge(A, B, `${day(9, 2)}T18:00:00Z`, "competition_nudge");
   await nudge(B, A, `${day(9, 3)}T18:00:00Z`, "competition_nudge");
   await nudge(A, B, `${day(9, 4)}T18:00:00Z`, "weekly_challenge_nudge");
+
+  // Duels: a win, a loss and a 0–0 tie with Bea, a win over D (the excluded
+  // twin does not score), one against the blocked E, one still open.
+  await duel(day(3, 1), B);
+  await duel(day(7, 4), B);
+  await duel(day(1, 11), B);
+  await duel(day(2, 2), D);
+  await duel(day(2, 1), E);
+  await duel(day(11, 1), B, false);
+  // Competitions: won one, second in one, one last year, an invite never
+  // answered, one still running.
+  await competition(day(3, 10), { winner: A, placement: 1 });
+  await competition(day(4, 10), { winner: B, placement: 2 });
+  await competition(day(5, 10), { winner: B, placement: 5 });
+  await competition(day(3, 10, Y - 1), { winner: A, placement: 1 });
+  await competition(day(6, 10), { winner: B, status: "pending" });
+  await competition(day(6, 20), { ended: false });
 
   await db.query(
     `INSERT INTO referrals (referee_id, referrer_id, created_at) VALUES ($1, $2, $3::timestamptz)`,
@@ -296,6 +337,27 @@ try {
   check("longest single workout", [r.miles.longest_workout.miles, r.miles.longest_workout.date, r.miles.longest_workout.workout_type], [3.1, day(3, 1), "running"]);
   check("best month is January", r.miles.best_month, { month: 1, miles: 10 });
   check("by_month Jan/Feb/Mar", r.miles.by_month.slice(0, 4), [10, 6, 3.6, 0]);
+
+  check("best seven days in a row (the first of equals)", r.miles.best_week, { start_date: day(1, 1), end_date: day(1, 7), miles: 7, days: 7 });
+  const dow = (m, d) => new Date(Date.UTC(Y, m - 1, d)).getUTCDay();
+  const wantMiles = new Array(7).fill(0);
+  const wantDays = new Array(7).fill(0);
+  for (const [m, d, mi] of [...Array.from({ length: 10 }, (_, i) => [1, i + 1, 1]), [2, 1, 2], [2, 2, 2], [2, 3, 2], [3, 1, 3.1], [3, 2, 0.5]]) {
+    wantMiles[dow(m, d)] = Math.round((wantMiles[dow(m, d)] + mi) * 100) / 100;
+    wantDays[dow(m, d)]++;
+  }
+  check("miles by day of the week, Sunday first", r.weekdays.miles, wantMiles);
+  check("days out by day of the week", r.weekdays.days, wantDays);
+  check("favourite day is the one with the most miles", r.weekdays.top, wantMiles.indexOf(Math.max(...wantMiles)));
+
+  // ── Compete, rank, last year ─────────────────────────────────────────
+  check("competitions finished this year as a member: entered, won, podiums",
+    [r.compete.competitions, r.compete.competition_wins, r.compete.podiums], [3, 1, 2]);
+  check("duels: re-scored from miles, blocked and open ones left out", r.compete.duels, { won: 2, lost: 1, tied: 1 });
+  check("rival is whoever was duelled most", [r.compete.rival.user_id, r.compete.rival.won, r.compete.rival.lost, r.compete.rival.tied], [B, 1, 1, 1]);
+  check("rank among friends by miles (self included)", r.friends_rank, { rank: 1, of: 2 });
+  check("last year, when it was a year", r.previous, { year: Y - 1, miles: 7, miles_to_date: 7, active_days: 4, workouts: 4 });
+  check("no friends, no rank; no last year, no comparison", [(await getYearInReview(ADMIN, String(Y))).friends_rank, (await getYearInReview(ADMIN, String(Y))).previous], [null, null]);
 
   // ── Streak + calendar ────────────────────────────────────────────────
   check("longest streak is the in-year part of a run that began in December",
@@ -386,7 +448,7 @@ try {
   check("default year is last year", (await getYearInReview(A)).year, Y);
 
   const years = await getYearInReviewYears(A);
-  check("years: last year listed, the running one is not", years.years.map((y) => [y.year, y.is_complete]), [[Y, true]]);
+  check("years: last year listed, the running one is not", years.years.map((y) => [y.year, y.is_complete]), [[Y, true], [Y - 1, true]]);
   check("years: featured only in January", years.featured_year, LOCAL_NOW.getUTCMonth() === 0 ? Y : null);
   check("years: nothing to list for two days", (await getYearInReviewYears(NEW)).years, []);
   const adminYears = await getYearInReviewYears(ADMIN);
