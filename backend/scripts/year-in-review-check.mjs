@@ -333,7 +333,8 @@ try {
   check("total = counted miles of this year only (no twin, no Dec 31)", r.miles.total, 19.6);
   check("ran / walked", [r.miles.ran, r.miles.walked], [9.1, 10.5]);
   check("workouts, runs, walks", [r.miles.workouts, r.miles.runs, r.miles.walks], [15, 4, 11]);
-  check("biggest day", r.miles.biggest_day, { date: day(3, 1), miles: 3.1 });
+  check("biggest day, and what it was made of", r.miles.biggest_day, { date: day(3, 1), miles: 3.1, workouts: 1, duration_seconds: 900, ran: 3.1, walked: 0 });
+  check("longest workout carries its calories", r.miles.longest_workout.calories, 100);
   check("longest single workout", [r.miles.longest_workout.miles, r.miles.longest_workout.date, r.miles.longest_workout.workout_type], [3.1, day(3, 1), "running"]);
   check("best month is January", r.miles.best_month, { month: 1, miles: 10 });
   check("by_month Jan/Feb/Mar", r.miles.by_month.slice(0, 4), [10, 6, 3.6, 0]);
@@ -396,6 +397,10 @@ try {
   check("hypes received", r.crew.hypes_received, 4);
   check("most hyped is Bea, never the blocked account", [r.crew.top_hyped.user_id, r.crew.top_hyped.count, r.crew.top_hyped.first_name], [B, 3, "Bea"]);
   check("biggest fan is Bea, never the blocked account", [r.crew.top_fan.user_id, r.crew.top_fan.count], [B, 2]);
+  check("the people hyped, most first, never the blocked account", r.crew.hyped.map((p) => [p.user_id, p.count]), [[B, 3]]);
+  check("the people who hyped back", r.crew.fans.map((p) => [p.user_id, p.count]), [[B, 2]]);
+  check("different people hyped / who hyped", [r.crew.people_hyped, r.crew.people_who_hyped], [2, 2]);
+  check("the day with the most hypes sent (first of equals)", r.crew.biggest_day, { date: day(4, 1), count: 1 });
   check("friends made, brought in", [r.crew.friends_made, r.crew.brought_in, r.crew.brought_in_all_time], [1, 1, 1]);
   check("a person is four fields, no email", Object.keys(r.crew.top_hyped).sort(), ["count", "first_name", "profile_image_url", "user_id", "username"]);
 
