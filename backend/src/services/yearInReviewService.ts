@@ -391,9 +391,13 @@ export async function getYearInReviewYears(userId: string): Promise<YearInReview
   // January is launch month: last year's review is the new one.
   const january = base.today.slice(5, 7) === "01";
   const featured = years.find((y) => y.year === thisYear - 1);
+  // Outside January an admin is shown the RUNNING year on the Dashboard too,
+  // so the launch tile can be tested before launch. Nobody else has that year
+  // in `years` at all.
+  const preview = admin ? years.find((y) => y.year === thisYear) : undefined;
   return {
     years,
-    featured_year: january && featured ? featured.year : null,
+    featured_year: january ? (featured?.year ?? null) : (preview?.year ?? null),
   };
 }
 
