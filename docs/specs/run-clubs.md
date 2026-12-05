@@ -338,6 +338,7 @@ Phase 1 iOS, on `claude/run-clubs-ios` (`Views/Clubs/`, `Services/ClubService.sw
 | Report a club, per-club notification settings, leave | Built |
 | Pushes and inbox rows open the club | Built (`run_clubs_v1`) |
 | Club links | `mileaday://c/<slug>` works. `https://mileaday.run/c/<slug>` needs the website page and universal link path |
+| Updates: messages, announcements (run cancelled / changed), polls, photos, replies, pin, report, block | Built. Needs the backend on `claude/run-clubs-updates-backend` deployed first |
 | QR poster | Not built |
 | German copy | Not translated yet |
 

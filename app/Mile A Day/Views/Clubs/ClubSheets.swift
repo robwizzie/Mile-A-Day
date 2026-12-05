@@ -1,9 +1,15 @@
 import SwiftUI
 
-/// Report a club (App Store Guideline 1.2). Reasons mirror the backend's
-/// `REPORT_REASONS`, the same list a post report uses.
+/// Report a club, or one message or reply in its Updates (App Store Guideline
+/// 1.2). Reasons mirror the backend's `REPORT_REASONS`, the same list a post
+/// report uses.
 struct ClubReportSheet: View {
     let club: RunClub
+    /// nil = the club itself.
+    var target: ClubReportTarget? = nil
+    /// Called once a message or reply report went through: the server stops
+    /// showing it to the reporter, so the host takes it off screen too.
+    var onReported: () -> Void = {}
 
     @Environment(\.dismiss) private var dismiss
     @State private var reason = "spam"
@@ -25,11 +31,14 @@ struct ClubReportSheet: View {
             Form {
                 if submitted {
                     Section {
-                        Label("Thanks. Our team will review this club within 24 hours.", systemImage: "checkmark.seal.fill")
+                        Label(target == nil
+                              ? String(localized: "Thanks. Our team will review this club within 24 hours.")
+                              : String(localized: "Thanks. Our team will review this within 24 hours. You won't see it again."),
+                              systemImage: "checkmark.seal.fill")
                             .foregroundColor(MADTheme.Colors.success)
                     }
                 } else {
-                    Section("Why are you reporting this club?") {
+                    Section(target == nil ? String(localized: "Why are you reporting this club?") : String(localized: "Why are you reporting this?")) {
                         ForEach(reasons, id: \.key) { item in
                             Button { reason = item.key } label: {
                                 HStack {
@@ -48,14 +57,16 @@ struct ClubReportSheet: View {
                     Section("Anything else we should know? (optional)") {
                         TextField("Details", text: $details, axis: .vertical).lineLimit(3...6)
                     }
-                    Section {
-                        Text("To report one post or person, use the menu on that post or profile.")
-                            .font(.footnote)
-                            .foregroundColor(.secondary)
+                    if target == nil {
+                        Section {
+                            Text("To report one post, message or person, use the menu on it.")
+                                .font(.footnote)
+                                .foregroundColor(.secondary)
+                        }
                     }
                 }
             }
-            .navigationTitle("Report club")
+            .navigationTitle(target == nil ? String(localized: "Report club") : String(localized: "Report"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -77,9 +88,15 @@ struct ClubReportSheet: View {
         submitting = true
         defer { submitting = false }
         do {
-            try await ClubService.report(
-                clubId: club.club_id, reason: reason,
-                details: details.trimmingCharacters(in: .whitespacesAndNewlines))
+            let note = details.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let target {
+                try await ClubService.reportMessage(
+                    clubId: target.clubId, messageId: target.messageId, replyId: target.replyId,
+                    reason: reason, details: note)
+                onReported()
+            } else {
+                try await ClubService.report(clubId: club.club_id, reason: reason, details: note)
+            }
             submitted = true
         } catch {
             failure = ClubFailure(error)
