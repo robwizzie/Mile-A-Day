@@ -169,6 +169,12 @@ enum ClientFeatures {
     /// sends those pushes only to devices that declare it.
     static let runPlansV2 = "run_plans_v2"
 
+    /// This build has Run Clubs: it routes `club_invite`, `club_join_request`,
+    /// `club_request_approved` and `club_post` pushes to the club's page
+    /// (`NotificationDestination.club`). The server sends those only to
+    /// devices that declare this.
+    static let runClubsV1 = "run_clubs_v1"
+
     static let supported: [String] = [
         friendRequestV2, collabTagV1, ghostFriendRaceV1, postWindowV1, buddyWalksV1,
         weeklyChallengeV1, communityGoalV1, referralsV1, buddyGroupPostV1, buddyJoinRequestV1, activityDigestV1,
@@ -182,5 +188,7 @@ enum ClientFeatures {
         specialEventsV1,
         buddyOutAlertV1,
         runPlansV2,
+
+        runClubsV1,
     ]
 }

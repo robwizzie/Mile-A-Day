@@ -558,6 +558,17 @@ Run Plans coach and score on heart rate, which only the Watch's mirrored session
 - A run with a saved sensor connects with no timeout and rescans after a drop, so a band that starts sharing a minute in is picked up.
 - Sensor heart rate is NOT written to Health. `RunFitnessAnalyzer` builds zones from Health history, so a runner with no Watch history at all still has `has_hr == false` and pace-scored days; saving the samples with the workout would need the heart-rate SHARE type and its purpose string.
 
+## Run Clubs
+Phase 1 of `docs/specs/run-clubs.md` on iOS (Dec 2026). Backend: `/clubs` (PR #560).
+- **Where it lives.** The Friends tab was relabelled Community and got a third mode, Clubs. The tab index (3), the `friends.header` tour anchor and `FriendsListView` itself kept their names so nothing else moved. The Duo spread already shows Friends and the Leaderboard side by side, so its picker (`duoModePicker`) only chooses between that spread and Clubs.
+- **One store.** `ClubStore.shared` holds the viewer's clubs and limits. Every screen that changes a membership calls `apply(_:)` with the club the server returned, so the Clubs page never shows a stale Join button. It is reset on sign-out so the next account doesn't see the last one's clubs.
+- **Refusals.** The server answers with `{error: code}` (`plus_required`, `join_limit`, `club_full`, `banned`, `removed_by_club` …). `ClubFailure` turns a code into a sentence and into two flags the UI acts on: `needsPlus` and `isJoinLimit` offer the paywall instead of a dead-end alert. Showing `APIError`'s own text would print the code.
+- **Strings, not enums.** `style`, `activity`, `join_policy`, `viewer.status` and `viewer.role` are decoded as `String` so a value a later server adds (phase 2 run types, partner roles) can't fail the whole decode on a shipped build. `ClubCopy` has a fallback for every lookup.
+- **Feed.** `ClubFeedSection` reuses the feed's cards. It does not mark `HypeLedger`: the club feed's `sort_ts` is when the post was shared, not the day it's about, so "hyped today" would be wrong. A post reaches a club only when its author shares it (`ClubSharePostSheet`, from the club page); the composer was left alone.
+- **App Review (1.2).** Members who aren't your friends can see what you share and you can see theirs, so every club post keeps Report and Block, staff can remove a post or a member, and the club itself can be reported (`ClubReportSheet`, non-owners). Creating a club shows the community rules line. Starting a club is a Mile A Day+ perk sold only through the existing paywall (3.1.1).
+- **Pushes and links.** The server sends club pushes only to devices declaring `run_clubs_v1`. All four types open the club page through `NotificationDestination.club`. `ClubDeepLink` accepts `mileaday://c/<slug>` and `https://mileaday.run/c/<slug>`; the https form needs the website page and associated-domains path before it opens the app (not built).
+- **Upload.** The club photo is multipart, so it bypasses `fancyFetch`; it takes its token from `TokenStore.accessToken` like the shoe photo (`APIClient.baseURL`/`getAccessToken` are private).
+
 ## Auth / Session
 
 ### Notification switches off, pushes still arriving (Nov 2026)

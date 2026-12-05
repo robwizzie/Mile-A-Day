@@ -1,6 +1,6 @@
 # Run Clubs
 
-Status: phase 1 backend is partly built on `claude/run-clubs-backend` (see Build status). No iOS yet. The remaining open questions affect phases 2 and 4.
+Status: phase 1 backend is partly built on `claude/run-clubs-backend` (see Build status). Phase 1 iOS is on `claude/run-clubs-ios` (see Build status). The remaining open questions affect phases 2 and 4.
 
 ## Why
 
@@ -324,6 +324,22 @@ Phase 1 backend, on `claude/run-clubs-backend` (migration 0119, `clubService.ts`
 | Push when someone posts in your club | Built, opt-in per club (`post_alerts`) |
 | Pushes (join request, invite, approval) | Built. Sent only to builds that declare `run_clubs_v1`, so nothing goes out until the iOS app ships |
 | Public club page for the website | Not built (phase 4) |
+
+Phase 1 iOS, on `claude/run-clubs-ios` (`Views/Clubs/`, `Services/ClubService.swift`). Type-checked; not yet run on a device:
+
+| Piece | State |
+|---|---|
+| Community tab with a Clubs mode (invites, your clubs, find a club, start a club) | Built |
+| Find a club: search and filters | Built |
+| Club page: join states, Feed, Board, Stats | Built |
+| Create and edit a club, photo, close a club | Built. Creating needs Mile A Day+ |
+| Members, roles, requests, invites, bans | Built |
+| Share your posts into a club | Built, from the club page. Not offered in the post composer yet |
+| Report a club, per-club notification settings, leave | Built |
+| Pushes and inbox rows open the club | Built (`run_clubs_v1`) |
+| Club links | `mileaday://c/<slug>` works. `https://mileaday.run/c/<slug>` needs the website page and universal link path |
+| QR poster | Not built |
+| German copy | Not translated yet |
 
 Three things differ from the plan above. A post is shared into a club in addition to the author's feed; it can't be club-only. `requirePlus` was left where it is: `createClub` checks Plus itself, so every door is gated without moving run-plans code. And club miles count from the day each member joined, not their whole history.
 

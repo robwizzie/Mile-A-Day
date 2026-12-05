@@ -307,6 +307,9 @@ class AppStateManager: ObservableObject {
             await MADNotificationService.shared.setAppBadge(0)
         }
 
+        // The next account must not see this one's clubs.
+        Task { @MainActor in ClubStore.shared.reset() }
+
         userDefaults.set(false, forKey: isAuthenticatedKey)
         userDefaults.set(false, forKey: hasCompletedFullSetupKey)
         isAuthenticated = false

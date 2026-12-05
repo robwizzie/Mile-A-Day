@@ -249,6 +249,15 @@ Details: docs/conventions/ios.md § Run Plans v2
 - Flexible plan page layout: road (`RunPlanRoadStrip`) → today's tile (`RunPlanFlexHero`, the page's ONE Flamey; "Ask Flamey" lives in it, so `askBar` shows only when `flexHeroShown` is false) → small option tiles → `RunPlanFlexWeekCard`. On this page a small tile only swaps into the big tile (`RunPlanFlexTodayOptions.show`); the big tile's button is the one `pickFlexOption`.
 - Flex coach (`AppleCoach`, flexible plans only): `day_options` → `propose_option` (pending `flex_pick`, only an id that turn's `day_options` returned, `FlexTurnBox`); `suggest_pattern`/`suggest_day_note` write nothing, they queue in `AppleCoach.shared.pendingSuggestions` and `RunPlanChatView` saves only on the runner's Save (`RunPlanCoach.save`).
 
+## Run Clubs
+Details: docs/conventions/ios.md § Run Clubs
+- Clubs live in `Views/Clubs/` + `Services/ClubService.swift`; the way in is the Community tab's Clubs mode (`FriendsTabMode.clubs` → `ClubsHomeView`), on the Duo spread via `duoModePicker`; build screens from `ClubComponents.swift` (`clubCard()`, `ClubRow`, `ClubPrimaryButton`).
+- The viewer's clubs are ONE `ClubStore.shared` (`apply(_:)` after any change, `reset()` on sign-out); refusals surface only as `ClubFailure` (server `{error}` code → copy; `needsPlus`/`isJoinLimit` open `PlusPaywallView`), never raw `APIError` text.
+- Wire strings (`style`, `activity`, `join_policy`, `viewer.status`/`role`) stay `String`, read through `RunClub` computed flags and `ClubCopy`; unknown values must still draw.
+- Starting a club is Plus (`PlusStore.shared.isPlus`, the server decides); never sell club perks outside the paywall.
+- The club feed reuses `PostCardView`/`ActivityCardView` (`ClubFeedSection`), never marks `HypeLedger`, and keeps report + block on every post, "Remove from club" for staff and `ClubReportSheet` on the club (1.2).
+- Club pushes (`club_invite`, `club_join_request`, `club_request_approved`, `club_post`) route via `NotificationDestination.club`; declare `ClientFeatures.runClubsV1`; club links (`/c/<slug>`, `mileaday://c/<slug>`) go through `ClubDeepLink` then `MAD_SwitchTab` 3.
+
 ## Auth / Session
 Details: docs/conventions/ios.md § Auth / Session
 - "Who am I" = the token's `sub` (`TokenUtils.subject`); `SessionIdentity.enforce()` catches drift; never blanket-sign-out on 403.

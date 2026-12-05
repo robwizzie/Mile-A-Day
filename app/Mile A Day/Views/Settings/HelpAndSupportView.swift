@@ -31,7 +31,7 @@ struct HelpAndSupportView: View {
                         SettingsDivider(inset: 0)
                         faqItem(
                             question: "How do I add friends?",
-                            answer: "Go to the Friends tab and tap the search icon. You can search for other users by username. Send a friend request and once they accept, you'll be able to see each other's stats and compete together."
+                            answer: "Go to the Community tab and tap the search icon. You can search for other users by username. Send a friend request and once they accept, you'll be able to see each other's stats and compete together."
                         )
                         SettingsDivider(inset: 0)
                         faqItem(

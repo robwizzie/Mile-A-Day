@@ -159,7 +159,7 @@ struct MainTabView: View {
                     .duoPageMargins()
             }
             .tabItem {
-                Label("Friends", systemImage: "person.2.fill")
+                Label("Community", systemImage: "person.2.fill")
             }
             .tag(3)
             .badge(friendService.friendRequests.count)
