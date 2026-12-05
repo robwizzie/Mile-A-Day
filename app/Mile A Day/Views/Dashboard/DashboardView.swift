@@ -716,6 +716,10 @@ struct DashboardView: View {
                     // of independently-styled banners.
                     attentionSection
 
+                    // Year in Miles, in January only: a full tile until it has
+                    // been watched, then a slim row. Draws nothing otherwise.
+                    YearInMilesHomeTile()
+
                     // Sibling of the attention slot, not an item in it: a
                     // privacy state must not be evicted by a friend request.
                     StealthAttentionRow()

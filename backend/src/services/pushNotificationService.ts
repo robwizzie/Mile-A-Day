@@ -212,6 +212,9 @@ export type NotificationType =
   // Saturday-evening "your week" (weeklyRecapService). Gated per device on
   // weekly_recap_v1 at the candidate query — no shipped build routes it.
   | "weekly_recap"
+  // "Your Year in Miles is here" (yearInMilesPushService): once per user per
+  // year, claimed in year_in_miles_push_log, only to year_in_miles_v1 devices.
+  | "year_in_miles"
   // Streak tokens (gated by per-user enrollment + the STREAK_FEATURES_DISABLED
   // kill switch; none are high-priority, so quiet hours apply automatically).
   | "streak_double_down"
@@ -254,6 +257,11 @@ export type NotificationType =
   // "Alex is out walking": a friend you asked to hear about started a walk
   // (`buddyOutAlertService`). Gated per device on buddy_out_alert_v1.
   | "buddy_friend_out"
+  // Run Clubs (`clubNotifications.ts`). Gated per device on run_clubs_v1.
+  | "club_invite"
+  | "club_join_request"
+  | "club_request_approved"
+  | "club_post"
   // A friend beat YOUR mile as their ghost. Deliberately not high-priority and
   // not cap-exempt: it's a flourish about someone else's workout, so quiet
   // hours and the daily cap both apply.
@@ -549,6 +557,11 @@ const CAP_EXEMPT_TYPES: NotificationType[] = [
   "buddy_started",
   // Asked for, per friend, and at most once a day per friend.
   "buddy_friend_out",
+  // Addressed to you: an invite, a request you must answer, your approval.
+  // (club_post is chatter and stays capped.)
+  "club_invite",
+  "club_join_request",
+  "club_request_approved",
   "buddy_finished",
   "buddy_join_refused",
   "crew_photo",
@@ -558,6 +571,9 @@ const CAP_EXEMPT_TYPES: NotificationType[] = [
   // yours. A capped one would be parked for the next morning's digest — i.e.
   // delivered in a week it isn't about.
   "weekly_recap",
+  // Your own year, once a year (claimed per user+year): bounded by
+  // construction, and a capped one would arrive as a line in a digest.
+  "year_in_miles",
   // What today's challenge is, once each morning (claimed per user+day). Folded
   // into a digest it says nothing: the whole point is knowing before you go out.
   "daily_challenge",
@@ -1209,6 +1225,7 @@ const DIGEST_LABELS: Partial<Record<NotificationType, [string, string]>> = {
   streak_lost: ["streak update", "streak updates"],
   streak_broken: ["streak update", "streak updates"],
   weekly_recap: ["weekly recap", "weekly recaps"],
+  year_in_miles: ["Year in Miles", "Year in Miles"],
 };
 
 /**

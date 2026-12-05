@@ -35,7 +35,7 @@
 	     Deliberately NOT a guessed bundle id: Instagram accepts the open and
 	     then shows an empty composer, which reads as broken. -->
 	<key>MADFacebookAppID</key>
-	<string></string>
+	<string>2222440688705944</string>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
 		<string>com.mileaday.background-refresh</string>

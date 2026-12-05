@@ -73,6 +73,9 @@ struct MainTabView: View {
     /// inbox row and the dashboard's week card. Presented HERE, at root, so a
     /// request from any tab (or before the Dashboard exists) still lands.
     @StateObject private var weeklyRecapLink = WeeklyRecapLink.shared
+    /// Year in Miles: the one node the story is presented from (Dashboard
+    /// tile, Profile archive, the `year_in_miles` push, `mileaday://year`).
+    @StateObject private var yearInMiles = YearInMilesCenter.shared
     /// One-shot: stamped by the sheet's own Save (never on display), so a
     /// crash mid-sheet re-asks instead of silently applying nothing.
     @State private var showPrivacyOnboarding =
@@ -156,7 +159,7 @@ struct MainTabView: View {
                     .duoPageMargins()
             }
             .tabItem {
-                Label("Friends", systemImage: "person.2.fill")
+                Label("Community", systemImage: "person.2.fill")
             }
             .tag(3)
             .badge(friendService.friendRequests.count)
@@ -272,6 +275,12 @@ struct MainTabView: View {
             // The Saturday "your week" recap opens the week it names.
             if type == "weekly_recap" {
                 weeklyRecapLink.open(weekStart: data["week_start"])
+                Task { await refreshUnreadCount() }
+                return
+            }
+            // "Your Year in Miles is here" opens the year it names.
+            if type == "year_in_miles" {
+                yearInMiles.open(year: data["year"].flatMap { Int($0) })
                 Task { await refreshUnreadCount() }
                 return
             }
@@ -600,6 +609,9 @@ struct MainTabView: View {
         .sheet(item: $weeklyRecapLink.pending) { request in
             WeeklyRecapView(weekStart: request.weekStart)
         }
+        .fullScreenCover(item: $yearInMiles.pending) { request in
+            YearInMilesStoryView(year: request.year)
+        }
         .sheet(
             isPresented: Binding(
                 get: { postDeepLink.pendingPostId != nil },
@@ -764,6 +776,10 @@ struct MainTabView: View {
                 let week = notificationService.pendingNotificationData["week_start"]
                 notificationService.pendingNotificationType = nil
                 weeklyRecapLink.open(weekStart: week)
+            case "year_in_miles":
+                let year = notificationService.pendingNotificationData["year"].flatMap { Int($0) }
+                notificationService.pendingNotificationType = nil
+                yearInMiles.open(year: year)
             default:
                 notificationService.pendingNotificationType = nil
             }

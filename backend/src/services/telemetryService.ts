@@ -39,9 +39,12 @@ export const SHARE_FAMILY_FEATURES = [
   "share_family_medal",
   "share_family_record",
   "share_family_month",
+  "share_family_year",
 ] as const;
 export const WEEKLY_RECAP_OPENED_FEATURE = "weekly_recap_opened";
 export const WEEKLY_RECAP_SHARED_FEATURE = "weekly_recap_shared";
+/// Year in Miles: opened the story (shares ride `share_family_year`).
+export const YEAR_IN_MILES_OPENED_FEATURE = "year_in_miles_opened";
 
 /// Mile A Day+ conversion, mirrored by iOS `PlusTelemetry`. New accounts are
 /// split between two onboarding paywalls (`paywallVariantFor` in
@@ -74,6 +77,7 @@ export const TRACKED_FEATURES = new Set<string>([
   ...SHARE_FAMILY_FEATURES,
   WEEKLY_RECAP_OPENED_FEATURE,
   WEEKLY_RECAP_SHARED_FEATURE,
+  YEAR_IN_MILES_OPENED_FEATURE,
   ...PLUS_FEATURES,
 ]);
 

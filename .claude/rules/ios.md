@@ -107,6 +107,7 @@ Details: docs/conventions/ios.md § Key Patterns
 - Every UI change must look right at EVERY iPhone width, 320pt (SE/mini under Display Zoom) to 440pt (Pro Max) plus iPhone Duo (outer 466×678pt with a right-side inset, inner 669×951pt): no fixed widths summing past 320; flex + `lineLimit`/`minimumScaleFactor`/`ViewThatFits`; mockups show 320, 375 and 440 frames.
 - Sharing is one surface, `ShareStudioView`; preview == render (`ShareCardView.render`); cards ImageRenderer-safe; `ShareTemplate.available` decides; empty `MADFacebookAppID` ⇒ system share sheet; mock new cards as HTML first; carousel geometry never depends on `selection` (options reserve the tallest set); a buddy-post share = the on-screen slide + the sharer's own numbers/route (`crewStoryContent`, `coauthors[].workout_id`).
 - Weekly recap: Sunday→Saturday; route `weekly_recap` in all four places via `WeeklyRecapLink`; declare `weeklyRecapV1`; reuse `weeklyRecapEnabled`.
+- Year in Miles: one `YearCard(slide:content:layout:)` per slide is BOTH the story frame (`layout.live`) and the baked share card (`ShareTemplate.year…`, `MADStoryContent.year`): fixed type on a 360pt poster the story scales, final values when not live, every face/photo pre-downloaded in `YearShareContent.load`; a slide with nothing true to say is dropped in `YearSlide.slides(for:)`; the story is presented ONLY from `MainTabView` via `YearInMilesCenter.pending` (tile, archive, `year_in_miles` push in all four places, `mileaday://year`); declare `yearInMilesV1`. A slide the user plays with calls `\.yearInteract` (the story then stops auto-advancing until they move on); the street map is pre-rendered by `YearMapRender.make` (`MKMapSnapshotter`) and drawn with streets ONLY in the story, never on a baked card; the story is presented unanimated (`YearInMilesCenter.open`) and opens/closes itself (`opened`, `close()`), never `dismiss()`.
 - Feature views live in `Views/<FeatureName>/` subdirectories.
 - Shared UI components in `Views/Components/`.
 - Watch app is a separate target at `Mile A Day Watch Watch App/`, a synchronized folder: files added there join it (no pbxproj). Dual-member files reach Watch-only types only inside `#if os(watchOS)`.
@@ -248,6 +249,15 @@ Details: docs/conventions/ios.md § Run Plans v2
 - Show a plan's week with `plan.weekNumber` (server `week_index` is 0-based), never `week_index` itself.
 - Flexible plan page layout: road (`RunPlanRoadStrip`) → today's tile (`RunPlanFlexHero`, the page's ONE Flamey; "Ask Flamey" lives in it, so `askBar` shows only when `flexHeroShown` is false) → small option tiles → `RunPlanFlexWeekCard`. On this page a small tile only swaps into the big tile (`RunPlanFlexTodayOptions.show`); the big tile's button is the one `pickFlexOption`.
 - Flex coach (`AppleCoach`, flexible plans only): `day_options` → `propose_option` (pending `flex_pick`, only an id that turn's `day_options` returned, `FlexTurnBox`); `suggest_pattern`/`suggest_day_note` write nothing, they queue in `AppleCoach.shared.pendingSuggestions` and `RunPlanChatView` saves only on the runner's Save (`RunPlanCoach.save`).
+
+## Run Clubs
+Details: docs/conventions/ios.md § Run Clubs
+- Clubs live in `Views/Clubs/` + `Services/ClubService.swift`; the way in is the Community tab's Clubs mode (`FriendsTabMode.clubs` → `ClubsHomeView`), on the Duo spread via `duoModePicker`; build screens from `ClubComponents.swift` (`clubCard()`, `ClubRow`, `ClubPrimaryButton`).
+- The viewer's clubs are ONE `ClubStore.shared` (`apply(_:)` after any change, `reset()` on sign-out); refusals surface only as `ClubFailure` (server `{error}` code → copy; `needsPlus`/`isJoinLimit` open `PlusPaywallView`), never raw `APIError` text.
+- Wire strings (`style`, `activity`, `join_policy`, `viewer.status`/`role`) stay `String`, read through `RunClub` computed flags and `ClubCopy`; unknown values must still draw.
+- Starting a club is Plus (`PlusStore.shared.isPlus`, the server decides); never sell club perks outside the paywall.
+- The club feed reuses `PostCardView`/`ActivityCardView` (`ClubFeedSection`), never marks `HypeLedger`, and keeps report + block on every post, "Remove from club" for staff and `ClubReportSheet` on the club (1.2).
+- Club pushes (`club_invite`, `club_join_request`, `club_request_approved`, `club_post`) route via `NotificationDestination.club`; declare `ClientFeatures.runClubsV1`; club links (`/c/<slug>`, `mileaday://c/<slug>`) go through `ClubDeepLink` then `MAD_SwitchTab` 3.
 
 ## Auth / Session
 Details: docs/conventions/ios.md § Auth / Session

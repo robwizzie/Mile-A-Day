@@ -111,6 +111,16 @@ struct Mile_A_DayApp: App {
                         return
                     }
 
+                    // A club link: the Clubs page (Community tab) resolves it.
+                    if ClubDeepLink.shared.handle(url) {
+                        NotificationCenter.default.post(
+                            name: NSNotification.Name("MAD_SwitchTab"),
+                            object: nil,
+                            userInfo: ["tab": 3]
+                        )
+                        return
+                    }
+
                     if DeepLinkRouter.shared.handleProfileLink(url) {
                         NotificationCenter.default.post(
                             name: NSNotification.Name("MAD_SwitchTab"),
@@ -130,6 +140,12 @@ struct Mile_A_DayApp: App {
                             object: nil,
                             userInfo: ["tab": 0]
                         )
+                    case "year":
+                        // mileaday://year or mileaday://year/2026 — Year in
+                        // Miles. Parked on its center, which the tab view
+                        // presents from once it is mounted (cold launch too).
+                        let year = url.pathComponents.first { $0 != "/" }.flatMap { Int($0) }
+                        Task { @MainActor in YearInMilesCenter.shared.open(year: year) }
                     case "workout":
                         // Covers mileaday://workout (Live Activity tap) and
                         // mileaday://workout/start (widget Start Mile button).

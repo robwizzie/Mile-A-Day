@@ -232,6 +232,12 @@ export const CLIENT_FEATURES = {
    */
   specialEventsV1: "special_events_v1",
   /**
+   * The build plays Year in Miles (`GET /users/:id/year-in-review`) and
+   * routes the `year_in_miles` push to the year in `data.year`. The push goes
+   * ONLY to devices declaring this: an older build has no story to open.
+   */
+  yearInMilesV1: "year_in_miles_v1",
+  /**
    * The build routes `buddy_friend_out` ("Alex is out walking — join?") to
    * that friend, and offers the per-friend "Tell me when they're out"
    * switch. Gated on the SUBSCRIBER's device: an older build has no route
@@ -244,6 +250,11 @@ export const CLIENT_FEATURES = {
    * An older build has no screen for it, so the push is sent only here.
    */
   runPlansV2: "run_plans_v2",
+  /**
+   * The build has Run Clubs and routes the `club_*` pushes to the club. No
+   * older build has a screen for them, so they are sent only here.
+   */
+  runClubsV1: "run_clubs_v1",
 } as const;
 
 export type ClientFeature =
