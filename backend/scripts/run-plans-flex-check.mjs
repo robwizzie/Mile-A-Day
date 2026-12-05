@@ -218,6 +218,22 @@ console.log("\n— flexOptions: drop order and key sessions that can't fit");
   check("…the other key session stays (Sunday)", rest.changes.length === 0 || rest.changes.every((c) => c.after.is_hard || c.after.kind === "walk"), true);
 }
 
+console.log("\n— a pick never turns a run day into a walk (Dec 4 2026)");
+{
+  // 7 runs a week. Fri long 4.5 done, Sat time trial (key), Sun recovery + strides, next Mon tempo (hard).
+  // Picking Sunday's recovery run for Saturday: the time trial can't go to Sunday (beside Monday's tempo).
+  const days = weekOf([{ kind: "easy", distance_mi: 1.5 }, { kind: "easy", distance_mi: 1.5 }, { kind: "easy", distance_mi: 1.5 }, { kind: "easy", distance_mi: 1.5 }, { kind: "long", distance_mi: 4.5 }, { kind: "calibration", distance_mi: 3.11 }, { kind: "easy", distance_mi: 1, strides: true, recovery: true }]);
+  days.set(E.addDays(D0, 7), mk({ kind: "tempo", work_mi: 2, distance_mi: 4 }));
+  const SAT = E.addDays(D0, 5), SUN = E.addDays(D0, 6);
+  const runs = [0, 1, 2, 3].map((i) => run(E.addDays(D0, i), 1.5)).concat([run(E.addDays(D0, 4), 4.5)]);
+  const { options } = flex({ date: SAT, days, runs });
+  const pick = options.find((o) => o.kind === "session" && o.day.kind === "easy");
+  const sun = pick?.changes.find((c) => c.local_date === SUN)?.after ?? days.get(SUN);
+  check("Sunday stays a run, not a walk", [Boolean(pick), sun?.kind], [true, "easy"]);
+  check("…carrying the dropped time trial's miles as easy running (capped at half the long run)", sun?.distance_mi, 2.25);
+  check("…and the time trial is still named as not fitting", pick?.warnings.some((w) => /doesn't fit this week\.$/.test(w)), true);
+}
+
 console.log("\n— make-up: zone 2 owed, a good day and an easy pick → a little more, capped");
 {
   // Fri: easy 3 stored, Sat long 8, Sun easy 2 (long run 8 → easy cap 4 mi).

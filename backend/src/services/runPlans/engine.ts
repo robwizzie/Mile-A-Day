@@ -4107,6 +4107,26 @@ export function flexOptions(input: FlexInput): FlexOption[] {
     const arrs = arrange(remaining, c.day);
     for (const arr of arrs.slice(0, MAX_FLEX_ATTEMPTS)) {
       const assign = new Map(arr.assign);
+      // A run day never becomes a walk because its session moved or didn't fit (Dec 4 2026: picking
+      // Saturday's recovery run dropped the time trial and turned Sunday, a run day on a 7-run plan,
+      // into a walk, losing its miles). It gets an easy run instead: a dropped session's miles first
+      // (largest first), else what was planned there, under the easy cap and the spike limit. Only an
+      // explicit rest pick or a rest-constraint day leaves a run day without a run.
+      const pool = [...arr.dropped].sort((a, b) => b.day.distance_mi - a.day.distance_mi);
+      const kept = new Set<FlexItem>();
+      for (const d of slots) {
+        if (assign.get(d)) continue;
+        const before = days.get(d);
+        if (!before || !isRun(before.kind) || constraintFor(sch, d) === "rest") continue;
+        const take = pool[0];
+        const cap = Math.min(weekLong > 0 ? round025(weekLong * EASY_MAX) : Infinity, spikeLimit(d, histWith(c.day, assign)));
+        const mi = Math.floor(Math.min(take ? take.day.distance_mi : before.distance_mi, cap) * 4 + 1e-9) / 4;
+        if (mi < MIN_RUN_MI) continue;
+        const easy = fit(d, buildDay({ kind: "easy", distance_mi: mi }, bctx, meta(before)));
+        if (!allows(d, easy)) continue;
+        assign.set(d, easy);
+        if (take) (kept.add(take), pool.shift());
+      }
       // Easy days take the recovery role when they follow a hard day (and lose it when they don't).
       for (const [d, x] of assign) {
         if (!x || x.kind !== "easy" || x.spec.own_run) continue;
@@ -4114,7 +4134,7 @@ export function flexOptions(input: FlexInput): FlexOption[] {
         if (Boolean(x.spec.recovery) !== want) assign.set(d, buildDay({ ...x.spec, recovery: want ? true : null, note: null }, bctx, meta(x)));
       }
       // Dropped easy miles: onto the remaining easy days, each under its cap and spike limit.
-      let carry = round025(arr.dropped.filter((i) => !i.day.is_key).reduce((a, i) => a + i.day.distance_mi, 0));
+      let carry = round025(arr.dropped.filter((i) => !i.day.is_key && !kept.has(i)).reduce((a, i) => a + i.day.distance_mi, 0));
       for (const d of slots) {
         if (carry < 0.25) break;
         const x = assign.get(d);
