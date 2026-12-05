@@ -512,6 +512,11 @@ jobs:
       # insert-only official club seed.
       - name: Run Clubs check
         run: node scripts/clubs-check.mjs
+      # Club Updates (clubUpdatesService.ts): who may post a message, an
+      # announcement or a poll, votes, replies, pins, what blocks, bans and a
+      # viewer's own reports hide, and the three pushes.
+      - name: Club Updates check
+        run: node scripts/club-updates-check.mjs
 
   website:
     name: Website (lint + build)

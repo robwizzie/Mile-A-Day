@@ -841,6 +841,13 @@
       "when": 1796499479671,
       "tag": "0119_run_clubs",
       "breakpoints": true
+    },
+    {
+      "idx": 120,
+      "version": "7",
+      "when": 1796507695949,
+      "tag": "0120_club_updates",
+      "breakpoints": true
     }
   ]
 }
