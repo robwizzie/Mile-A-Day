@@ -143,7 +143,7 @@ struct PlanRunLivePager: View {
                 TabView(selection: $page) {
                     PlanRunGlancePage(miles: miles, time: time, paused: paused)
                         .tag(0)
-                    PlanRunDetailsPage(miles: miles, time: time)
+                    PlanRunDetailsPage(miles: miles, time: time, paused: paused)
                         .tag(1)
                 }
                 .tabViewStyle(.page(indexDisplayMode: .never))
@@ -274,6 +274,9 @@ struct PlanRunLiveRead {
             }
             return String(localized: "MAIN SET\(suffix)")
         default:
+            // Zone 1 = a recovery block (the bottom of zone 2), so its lower
+            // heart-rate range never reads as zone 2 (Dec 4 2026).
+            if segment.zone == 1 { return String(localized: "RECOVERY RUN\(suffix)") }
             return segment.quotedPace == nil || coach.day?.isEasyDay == true
                 ? String(localized: "EASY RUN\(suffix)") : String(localized: "STEADY\(suffix)")
         }
@@ -293,8 +296,21 @@ struct PlanRunLiveRead {
 
     /// The glance page's huge number, always counting DOWN: time left, or
     /// distance left (in `chosen`'s unit). Only an open-ended block counts up.
-    func bigNumber(_ chosen: PlanRunLeftUnit?) -> (value: String, caption: String) {
+    func bigNumber(_ chosen: PlanRunLeftUnit?, at now: Date? = nil) -> (value: String, caption: String) {
         if status.finished { return ("Done", String(localized: "nice work")) }
+        // A clock reading, from the wall clock when the run is moving.
+        if let now {
+            if status.remainingSeconds != nil || (status.remainingMiles != nil && leftUnit(chosen) == .time),
+               let end = coach.blockEndsAt {
+                let caption = status.remainingSeconds != nil
+                    ? (segment.isWork ? String(localized: "left in this rep") : String(localized: "left"))
+                    : String(localized: "left at your pace")
+                return (PlanRunFormat.clock(PlanRunSteadyClock.seconds(from: now, to: end)), caption)
+            }
+            if status.remainingSeconds == nil, status.remainingMiles == nil, let start = coach.blockStartedAt {
+                return (PlanRunFormat.clock(PlanRunSteadyClock.seconds(from: start, to: now)), String(localized: "so far"))
+            }
+        }
         if let seconds = status.remainingSeconds {
             return (PlanRunFormat.clock(seconds), segment.isWork ? String(localized: "left in this rep") : String(localized: "left"))
         }
@@ -315,6 +331,14 @@ struct PlanRunLiveRead {
             }
         }
         return (PlanRunFormat.clock(status.segmentSeconds), String(localized: "so far"))
+    }
+
+    /// The run's clock ("12:34", like the tracker's) from its wall-clock
+    /// start; nil = not known (the tracker's own string is shown).
+    func runClockText(at now: Date) -> String? {
+        guard let start = coach.runStartedAt else { return nil }
+        let total = Int(PlanRunSteadyClock.seconds(from: start, to: now))
+        return String(format: "%02d:%02d", total / 60, total % 60)
     }
 
     /// "Interval 3", "Jog", "Cool down".
@@ -472,7 +496,8 @@ struct PlanRunLiveRead {
         let title: String
         let target: String
         if let floor, let ceiling, ceiling > floor {
-            title = String(localized: "HR TARGET · BPM")
+            title = segment.zone == 1 ? String(localized: "HR RECOVERY · BPM")
+                : segment.zone.map { String(localized: "HR ZONE \($0) · BPM") } ?? String(localized: "HR TARGET · BPM")
             target = "\(Int(floor))–\(Int(ceiling))"
         } else if let ceiling {
             title = String(localized: "HR · STAY UNDER")
@@ -587,12 +612,16 @@ struct PlanRunGlancePage: View {
                         .background(Capsule().fill(Color.orange))
                         .fixedSize()
                 } else {
-                    Text(verbatim: "\(miles.distanceFormatted) · \(time)")
-                        .madFont(size: 13, weight: .bold, design: .rounded, maxScale: 1.2)
-                        .monospacedDigit()
-                        .foregroundColor(.white.opacity(0.65))
-                        .lineLimit(1)
-                        .fixedSize()
+                    // The run's clock from its wall-clock start, so it steps
+                    // once a second like every other plan timer.
+                    TimelineView(.periodic(from: .now, by: 0.25)) { context in
+                        Text(verbatim: "\(miles.distanceFormatted) · \(read.runClockText(at: context.date) ?? time)")
+                            .madFont(size: 13, weight: .bold, design: .rounded, maxScale: 1.2)
+                            .monospacedDigit()
+                            .foregroundColor(.white.opacity(0.65))
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
                 }
             }
             progress(read)
@@ -636,13 +665,17 @@ struct PlanRunGlancePage: View {
         let big = read.bigNumber(chosen)
         return GeometryReader { box in
             VStack(spacing: 2) {
-                Text(big.value)
-                    .font(.system(size: max(40, min(box.size.width * 0.4, (box.size.height - 26) * 0.8)),
-                                  weight: .black, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundColor(.white)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.4)
+                // Timers redraw from the wall clock (`PlanRunSteadyClock`):
+                // a steady second a second, never the tick's jumps.
+                TimelineView(.periodic(from: .now, by: 0.25)) { context in
+                    Text(read.bigNumber(chosen, at: paused ? nil : context.date).value)
+                        .font(.system(size: max(40, min(box.size.width * 0.4, (box.size.height - 26) * 0.8)),
+                                      weight: .black, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.4)
+                }
                 Text(big.caption)
                     .madFont(size: 17, weight: .heavy, design: .rounded, maxScale: 1.3)
                     .foregroundColor(.white.opacity(0.75))
@@ -882,6 +915,7 @@ struct PlanRunUpNextPanel: View {
 struct PlanRunDetailsPage: View {
     let miles: Double
     let time: String
+    var paused = false
 
     private let coach = PlanRunCoachV2.shared
     @AppStorage(PlanRunCoachV2.fewerCuesKey) private var fewerCues = false
@@ -897,7 +931,10 @@ struct PlanRunDetailsPage: View {
                         .lineLimit(2)
                     HStack(spacing: 8) {
                         tile(String(localized: "DISTANCE"), miles.distanceText, DistanceUnits.current.abbreviation)
-                        tile(String(localized: "TIME"), time, "")
+                        // From the run's wall-clock start: a steady second a second.
+                        TimelineView(.periodic(from: .now, by: 0.25)) { context in
+                            tile(String(localized: "TIME"), runClock(at: context.date), "")
+                        }
                         if let day = coach.day {
                             tile(String(localized: "BLOCK"), "\(min(status.index + 1, day.segments.count))", String(localized: "of \(day.segments.count)"))
                         }
@@ -941,6 +978,12 @@ struct PlanRunDetailsPage: View {
             .scrollIndicators(.hidden)
             .scrollBounceBehavior(.basedOnSize)
         }
+    }
+
+    private func runClock(at now: Date) -> String {
+        guard !paused, let start = coach.runStartedAt else { return time }
+        let total = Int(PlanRunSteadyClock.seconds(from: start, to: now))
+        return String(format: "%02d:%02d", total / 60, total % 60)
     }
 
     private func tile(_ title: String, _ value: String, _ unit: String) -> some View {

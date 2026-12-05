@@ -574,9 +574,13 @@ struct WatchPlanPage: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
                 Spacer(minLength: 2)
-                Text(time)
-                    .foregroundColor(WatchTheme.textSecondary)
-                    .monospacedDigit()
+                // Every plan timer redraws from a wall-clock date
+                // (`PlanRunSteadyClock`), a steady second a second.
+                TimelineView(.periodic(from: .now, by: 0.25)) { context in
+                    Text(runClock(at: context.date))
+                        .foregroundColor(WatchTheme.textSecondary)
+                        .monospacedDigit()
+                }
             }
             .font(.system(size: 11, weight: .heavy, design: .rounded))
 
@@ -588,12 +592,14 @@ struct WatchPlanPage: View {
                         .map { PlanRunCountdownClock.seconds(until: $0, now: context.date) } ?? soon.seconds)
                 }
             } else {
-                Text(planBig)
-                    .font(.system(size: 36, weight: .heavy, design: .rounded))
-                    .foregroundColor(WatchTheme.textPrimary)
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.6)
+                TimelineView(.periodic(from: .now, by: 0.25)) { context in
+                    Text(planBig(at: context.date))
+                        .font(.system(size: 36, weight: .heavy, design: .rounded))
+                        .foregroundColor(WatchTheme.textPrimary)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                     .onTapGesture { cycleLeftUnit() }
@@ -740,7 +746,7 @@ struct WatchPlanPage: View {
             call = WatchTheme.success
         }
         if let floor, ceiling > floor {
-            return TargetRow(title: "HR ZONE", target: "\(Int(floor))–\(Int(ceiling))", you: you, call: call)
+            return TargetRow(title: segment.zone == 1 ? "HR RECOVERY" : "HR ZONE", target: "\(Int(floor))–\(Int(ceiling))", you: you, call: call)
         }
         return TargetRow(title: "HR UNDER", target: "\(Int(ceiling))", you: you, call: call)
     }
@@ -902,12 +908,37 @@ struct WatchPlanPage: View {
         if segment.isWarmup { return "WARM UP" }
         if segment.isCooldown { return "COOL DOWN" }
         if segment.isWalk { return "WALK" }
+        if segment.zone == 1 { return "RECOVERY" }
         return segment.quotedPace == nil ? "EASY" : "STEADY"
     }
 
     /// Always counting down: time left, or distance left in meters, miles or
     /// time at the current pace (`leftUnit`). Only an open-ended block counts up.
-    private var planBig: String {
+    private func planBig(at now: Date) -> String {
+        if status.finished { return "Done" }
+        if !workoutManager.isPaused {
+            if status.remainingSeconds != nil || (status.remainingMiles != nil && shownLeftUnit == "time"),
+               let end = workoutManager.planBlockEndsAt {
+                return Self.clock(PlanRunSteadyClock.seconds(from: now, to: end))
+            }
+            if status.remainingSeconds == nil, status.remainingMiles == nil, let start = workoutManager.planBlockStartedAt {
+                return Self.clock(PlanRunSteadyClock.seconds(from: start, to: now))
+            }
+        }
+        return planBigTicked
+    }
+
+    /// The run's clock from its wall-clock start (else the passed string).
+    private func runClock(at now: Date) -> String {
+        guard !workoutManager.isPaused, let start = workoutManager.planRunStartedAt else { return time }
+        let total = Int(PlanRunSteadyClock.seconds(from: start, to: now))
+        return total >= 3600
+            ? String(format: "%d:%02d:%02d", total / 3600, total % 3600 / 60, total % 60)
+            : String(format: "%d:%02d", total / 60, total % 60)
+    }
+
+    /// The tick's reading (paused, or no clock yet).
+    private var planBigTicked: String {
         if status.finished { return "Done" }
         if let seconds = status.remainingSeconds { return Self.clock(seconds) }
         if let miles = status.remainingMiles {
