@@ -106,6 +106,16 @@ struct Mile_A_DayApp: App {
                         return
                     }
 
+                    // A club link: the Clubs page (Community tab) resolves it.
+                    if ClubDeepLink.shared.handle(url) {
+                        NotificationCenter.default.post(
+                            name: NSNotification.Name("MAD_SwitchTab"),
+                            object: nil,
+                            userInfo: ["tab": 3]
+                        )
+                        return
+                    }
+
                     if DeepLinkRouter.shared.handleProfileLink(url) {
                         NotificationCenter.default.post(
                             name: NSNotification.Name("MAD_SwitchTab"),

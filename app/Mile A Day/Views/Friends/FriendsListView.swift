@@ -1,14 +1,15 @@
 import SwiftUI
 
-/// Top-level mode for the Friends tab: either the existing friends/requests
-/// management UI, or the new global/friends leaderboard.
+/// Top-level mode for the Community tab: friends and requests, the friends
+/// leaderboard, or Run Clubs.
 private enum FriendsTabMode: String, CaseIterable, Identifiable {
-    case friends, leaderboard
+    case friends, leaderboard, clubs
     var id: String { rawValue }
     var displayName: String {
         switch self {
         case .friends: return String(localized: "Friends")
         case .leaderboard: return String(localized: "Leaderboard")
+        case .clubs: return String(localized: "Clubs")
         }
     }
 }
@@ -63,10 +64,17 @@ struct FriendsListView: View {
                 friendsHeader
                     .tourAnchor("friends.header")
                 if usesTwoPages {
-                    DuoTwoPages(leftTitle: "Today", rightTitle: "Leaderboard") {
-                        friendsHome
-                    } right: {
-                        leaderboard
+                    // The spread shows friends and the leaderboard side by
+                    // side, so its picker only chooses between that and Clubs.
+                    duoModePicker
+                    if topMode == .clubs {
+                        ClubsHomeView()
+                    } else {
+                        DuoTwoPages(leftTitle: "Today", rightTitle: "Leaderboard") {
+                            friendsHome
+                        } right: {
+                            leaderboard
+                        }
                     }
                 } else {
                     modePicker
@@ -76,6 +84,8 @@ struct FriendsListView: View {
                         leaderboard
                     case .friends:
                         friendsHome
+                    case .clubs:
+                        ClubsHomeView()
                     }
                 }
             }
@@ -95,6 +105,10 @@ struct FriendsListView: View {
         .background(MADTheme.Colors.appBackgroundGradient)
         .madTypeCap(.madCardCap)
         .toolbar(.hidden, for: .navigationBar)
+        // A club link opens on the Clubs page, which resolves it.
+        .onReceive(ClubDeepLink.shared.$pendingSlug) { slug in
+            if slug != nil { topMode = .clubs }
+        }
         // Pushed, not presented as a sheet — keeps Find Friends inside the
         // tab's NavigationStack so there's no slide-down gesture involved
         // (the tab bar's stack is set up in MainTabView).
@@ -288,7 +302,7 @@ struct FriendsListView: View {
         // Matches MADTabHeader: center-aligned with a 26pt title so the icon
         // buttons sit level with the text on every tab.
         HStack(alignment: .center) {
-            Text("Friends")
+            Text("Community")
                 .madFont(size: 26, weight: .heavy, design: .rounded)
                 .foregroundColor(.white)
                 .lineLimit(1)
@@ -399,7 +413,25 @@ struct FriendsListView: View {
             selection: $topMode,
             options: [
                 .init(id: .friends, title: String(localized: "Friends"), systemImage: "person.2.fill"),
-                .init(id: .leaderboard, title: String(localized: "Leaderboard"), systemImage: "trophy.fill")
+                .init(id: .leaderboard, title: String(localized: "Leaderboard"), systemImage: "trophy.fill"),
+                .init(id: .clubs, title: String(localized: "Clubs"), systemImage: "person.3.fill")
+            ]
+        )
+        .padding(.horizontal, MADTheme.Spacing.md)
+        .padding(.top, MADTheme.Spacing.sm)
+        .padding(.bottom, MADTheme.Spacing.xs)
+    }
+
+    /// The spread's picker: friends (with the leaderboard beside them) or Clubs.
+    private var duoModePicker: some View {
+        MADPillPicker(
+            selection: Binding(
+                get: { topMode == .clubs ? FriendsTabMode.clubs : .friends },
+                set: { topMode = $0 }
+            ),
+            options: [
+                .init(id: FriendsTabMode.friends, title: String(localized: "Friends"), systemImage: "person.2.fill"),
+                .init(id: FriendsTabMode.clubs, title: String(localized: "Clubs"), systemImage: "person.3.fill")
             ]
         )
         .padding(.horizontal, MADTheme.Spacing.md)

@@ -26,6 +26,8 @@ enum NotificationDestination: Identifiable, Equatable {
     /// A friend you asked to hear about is out: THEIR live sheet (Hype,
     /// Join), the one their walking tile opens.
     case friendOut(userId: String)
+    /// A Run Club's page: an invite, a join request, an approval, a new post.
+    case club(id: String)
 
     var id: String {
         switch self {
@@ -35,6 +37,7 @@ enum NotificationDestination: Identifiable, Equatable {
         case .referrals: return "referrals"
         case .specialEvent(let id): return "special-event-\(id ?? "")"
         case .friendOut(let userId): return "friend-out-\(userId)"
+        case .club(let id): return "club-\(id)"
         case .friendMedal(let ref): return "friend-medal-\(ref.userId)-\(ref.badgeId)"
         case .friendChallenge(let ref): return "friend-challenge-\(ref.userId)-\(ref.localDate ?? "")"
         }
@@ -61,6 +64,9 @@ enum NotificationDestination: Identifiable, Equatable {
         case "buddy_friend_out":
             guard let userId = data["friend_id"], !userId.isEmpty else { return nil }
             return .friendOut(userId: userId)
+        case "club_invite", "club_join_request", "club_request_approved", "club_post":
+            guard let clubId = data["club_id"], !clubId.isEmpty else { return nil }
+            return .club(id: clubId)
         case "daily_reminder":
             // Only the reminder that NAMES today's challenge; a plain, duel or
             // win-back reminder keeps going to the Dashboard.
@@ -155,6 +161,8 @@ private struct NotificationDestinationScreen: View {
                     SpecialEventView(eventId: id)
                 case .friendOut(let userId):
                     FriendOutDestination(userId: userId) { dismiss() }
+                case .club(let id):
+                    ClubDetailView(clubId: id)
                 case .friendMedal(let ref):
                     FriendMedalView(ref: ref)
                 case .friendChallenge(let ref):

@@ -378,7 +378,7 @@ private struct GuidedTourStep {
                        title: "Show off your walk",
                        body: "Post a photo after your mile. Tap the clap on a friend's post to hype it.",
                        accent: MADTheme.Colors.walkBlue),
-        GuidedTourStep(tabName: "Friends", icon: "person.2.fill", tabIndex: 3, anchor: "friends.header",
+        GuidedTourStep(tabName: "Community", icon: "person.2.fill", tabIndex: 3, anchor: "friends.header",
                        title: "Bring your friends",
                        body: "Tap Add friends to find people. Streaks are better together.",
                        accent: .cyan),
