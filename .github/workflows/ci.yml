@@ -495,6 +495,13 @@ jobs:
       # (source user_claude), and neither connector accepting the other's tokens.
       - name: Coach MCP check
         run: node scripts/coach-mcp-check.mjs
+      # Run Clubs (clubService.ts): Plus to create, the join and owned limits
+      # (official and partner clubs exempt), every join policy, the role table,
+      # bans and blocks, the member-scoped leaderboard and stats, one report per
+      # person, a successor owner before an account is deleted, and the
+      # insert-only official club seed.
+      - name: Run Clubs check
+        run: node scripts/clubs-check.mjs
 
   website:
     name: Website (lint + build)

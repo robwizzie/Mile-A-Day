@@ -254,6 +254,11 @@ export type NotificationType =
   // "Alex is out walking": a friend you asked to hear about started a walk
   // (`buddyOutAlertService`). Gated per device on buddy_out_alert_v1.
   | "buddy_friend_out"
+  // Run Clubs (`clubNotifications.ts`). Gated per device on run_clubs_v1.
+  | "club_invite"
+  | "club_join_request"
+  | "club_request_approved"
+  | "club_post"
   // A friend beat YOUR mile as their ghost. Deliberately not high-priority and
   // not cap-exempt: it's a flourish about someone else's workout, so quiet
   // hours and the daily cap both apply.
@@ -549,6 +554,11 @@ const CAP_EXEMPT_TYPES: NotificationType[] = [
   "buddy_started",
   // Asked for, per friend, and at most once a day per friend.
   "buddy_friend_out",
+  // Addressed to you: an invite, a request you must answer, your approval.
+  // (club_post is chatter and stays capped.)
+  "club_invite",
+  "club_join_request",
+  "club_request_approved",
   "buddy_finished",
   "buddy_join_refused",
   "crew_photo",

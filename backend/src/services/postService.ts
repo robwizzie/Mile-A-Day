@@ -17,6 +17,7 @@ export type {
 } from "./posts/postTypes.js";
 export {
   CIRCLE_CTE,
+  clubPostLiveSql,
   postCommentMatchSql,
 } from "./posts/postSql.js";
 export {
@@ -91,6 +92,7 @@ export {
   getFeed,
   UNIFIED_FEED_SQL,
   getUnifiedFeed,
+  getClubFeed,
   getFeedEntryForPost,
   getPublicPostPreview,
 } from "./posts/feed.js";
