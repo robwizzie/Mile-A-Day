@@ -5,8 +5,8 @@ import SwiftUI
 // treadmill chips, Flamey's note), walk-day suggestion cards, Start today's
 // run, and Ask Flamey (AI tiers) or the formula-tier note. Flexible plans
 // swap the strip and today's card for the plan-ahead page
-// (`RunPlanFlexViews.swift`): week header, the next few days as tiles (tap
-// one to plan it), and today's locked pick or today's options.
+// (`RunPlanFlexViews.swift`): today's locked pick or today's options, then
+// the week card (seven days, paged; tap a day to plan it or look at it).
 
 struct RunPlanHomeView: View {
     @ObservedObject private var store = RunPlanV2Store.shared
@@ -113,8 +113,12 @@ struct RunPlanHomeView: View {
                 RPV2Notice(icon: "exclamationmark.triangle.fill", text: error, tint: RPV2Colors.orange)
             }
             flexToday(current, ai: tier.isAI)
-            RunPlanFlexWeekCard(plan: current.plan) { flexDay = RunPlanFlexDayTarget(date: $0) }
+            flexWeek(current.plan)
                 .rpv2Rise(1)
+            if selectedKey != todayKey {
+                // A day tapped to look at (past, done, or too far ahead to plan).
+                otherDay(selectedKey, flexible: true)
+            }
         } else {
             weekPager(current.plan)
                 .rpv2Rise(0)
@@ -193,6 +197,21 @@ struct RunPlanHomeView: View {
             RunPlanFlexTodayPicker(date: todayKey, onAsk: ask, onStart: start)
                 .rpv2Rise(0)
         }
+    }
+
+    /// The week card: one week at a time (all seven days), paged by its
+    /// arrows or a sideways swipe within the plan's range. Days that can't
+    /// be planned open below it; tapping the shown day again puts it away.
+    private func flexWeek(_ plan: RunPlanV2Plan) -> some View {
+        RunPlanFlexWeekCard(plan: plan,
+                            week: shownWeek,
+                            selected: selectedKey == todayKey ? nil : selectedKey,
+                            forward: pageForward,
+                            canPage: { delta in RunPlanV2Date.addingDays(7 * delta, to: weekKey).map(canShow) ?? false },
+                            onPage: { page($0) },
+                            onThisWeek: { MADHaptics.tap(); backToToday() },
+                            onSelect: { flexDay = RunPlanFlexDayTarget(date: $0) },
+                            onView: { key in select(selectedKey == key ? todayKey : key) })
     }
 
     // MARK: Week strip + selected day
@@ -306,9 +325,10 @@ struct RunPlanHomeView: View {
     }
 
     /// A day other than today: its card (no Start), how it went when it
-    /// was run, and the way back to today.
+    /// was run, and the way back to today (flexible plans keep today on the
+    /// page, so there it only puts the day away).
     @ViewBuilder
-    private func otherDay(_ key: String) -> some View {
+    private func otherDay(_ key: String, flexible: Bool = false) -> some View {
         let week = store.days(weekOf: RunPlanV2Store.weekStart(of: key))
         if let day = week?.first(where: { $0.dateKey == key }) {
             RPV2TodayCard(day: day, treadmill: treadmill, today: todayKey)
@@ -322,8 +342,8 @@ struct RunPlanHomeView: View {
                 ProgressView().tint(.white).frame(maxWidth: .infinity, minHeight: 120)
             }
         }
-        Button { MADHaptics.tap(); backToToday() } label: {
-            RPV2SecondaryButtonLabel(title: String(localized: "Back to today"))
+        Button { MADHaptics.tap(); if flexible { selectedDate = nil } else { backToToday() } } label: {
+            RPV2SecondaryButtonLabel(title: flexible ? String(localized: "Hide this day") : String(localized: "Back to today"))
         }
         .buttonStyle(.plain)
     }

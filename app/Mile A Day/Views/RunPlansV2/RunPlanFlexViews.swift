@@ -2,7 +2,7 @@ import SwiftUI
 
 // Flexible plan page (contract `mad-run-plans-flex-contract` §9, mockup
 // /m/mad-run-plan-flex-page "B v2" + "B v3", Dec 2 2026): the week header
-// (`RunPlanFlexWeekHeader`), the next few days as tiles (`RunPlanFlexNextDays`,
+// (`RunPlanFlexWeekHeader`), the week's days as tiles (`RunPlanFlexNextDays`,
 // tap one to plan it in `RunPlanFlexDaySheet`), and today: the runner's
 // locked pick (`RunPlanFlexLockedTodayCard`) or today's options inline
 // (`RunPlanFlexPickList`). Every number is the server's; a tap on an option
@@ -49,7 +49,7 @@ enum RunPlanFlexCopy {
     /// server's label.
     static func optionTitle(_ option: RunPlanV2FlexOption) -> String {
         if option.isRest { return String(localized: "Rest day") }
-        if option.isAuto { return String(localized: "Let the plan decide") }
+        if option.isAuto { return String(localized: "Remove my pick") }
         if option.kind == "session", let t = option.day?.title, !t.isEmpty { return t }
         if let l = option.label, !l.isEmpty { return l }
         if option.isOwn { return String(localized: "Your own run") }
@@ -245,30 +245,48 @@ struct RunPlanRoadStrip: View {
 // MARK: - Week header
 
 /// "This week · 0 / 13 mi", the miles bar, and "Zone 2 0 / 120 min" with
-/// "1 rest day banked" across from it.
+/// "1 rest day banked" across from it. Another week (`otherWeek`, paged to)
+/// reads "Week of Mon Dec 7" with that week's own miles, summed from its
+/// days; the zone 2 and rest lines are this week's only.
 struct RunPlanFlexWeekHeader: View {
     let plan: RunPlanV2Plan
+    /// The Monday of a week other than this one; nil = this week.
+    var otherWeek: String? = nil
+    /// That week's days (nil while they load).
+    var otherDays: [RunPlanV2Day]? = nil
 
-    private var done: Double { max(plan.week_budget?.miles_done ?? 0, 0) }
-    private var planned: Double { max(plan.week_budget?.miles_planned ?? 0, 0) }
+    private var counted: [RunPlanV2Day] { (otherDays ?? []).filter { !$0.isWalk } }
+    private var done: Double {
+        guard otherWeek != nil else { return max(plan.week_budget?.miles_done ?? 0, 0) }
+        return counted.reduce(0) { $0 + max(0, $1.completed?.distance_mi ?? 0) }
+    }
+    private var planned: Double {
+        guard otherWeek != nil else { return max(plan.week_budget?.miles_planned ?? 0, 0) }
+        return counted.reduce(0) { $0 + $1.miles }
+    }
     private var fraction: Double { planned > 0 ? min(done / planned, 1) : 0 }
+    private var showsMiles: Bool { otherWeek == nil || otherDays != nil }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(String(localized: "This week"))
+                Text(otherWeek.map { String(localized: "Week of \(RPV2Format.dayHeader($0))") }
+                     ?? String(localized: "This week"))
                     .foregroundStyle(.white)
                     .lineLimit(1)
-                    .fixedSize()
+                    .minimumScaleFactor(0.7)
+                    .layoutPriority(1)
                 Spacer(minLength: 6)
-                HStack(alignment: .firstTextBaseline, spacing: 5) {
-                    Text(RPV2Format.number(done))
-                        .foregroundStyle(.white)
-                    Text(verbatim: "/ \(RPV2Format.number(planned)) \(RPV2Format.unit)")
-                        .foregroundStyle(.white.opacity(0.5))
+                if showsMiles {
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        Text(RPV2Format.number(done))
+                            .foregroundStyle(.white)
+                        Text(verbatim: "/ \(RPV2Format.number(planned)) \(RPV2Format.unit)")
+                            .foregroundStyle(.white.opacity(0.5))
+                    }
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
                 }
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
             }
             .madFont(size: 15, weight: .black, design: .rounded, maxScale: 1.4)
             GeometryReader { bar in
@@ -280,7 +298,7 @@ struct RunPlanFlexWeekHeader: View {
             .frame(height: 5)
             .padding(.top, 10)
             .accessibilityHidden(true)
-            if zoneLine != nil || restLine != nil {
+            if otherWeek == nil, zoneLine != nil || restLine != nil {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 8) {
                         if let zoneLine { Text(zoneLine).lineLimit(1) }
@@ -311,19 +329,107 @@ struct RunPlanFlexWeekHeader: View {
     }
 }
 
-/// The week in one card: the header, then the next few days.
+/// The week in one card: the header, the week's seven days, then the pager
+/// row (previous / next week either side of the hint, or of "Back to this
+/// week" on another week). A sideways swipe on the days pages too.
 struct RunPlanFlexWeekCard: View {
+    @ObservedObject private var store = RunPlanV2Store.shared
     let plan: RunPlanV2Plan
+    /// The shown week's Monday; nil = this week.
+    var week: String? = nil
+    /// The day shown below the card (not today), ringed.
+    var selected: String? = nil
+    /// Direction of the last page turn (the days slide that way).
+    var forward = true
     /// Fixed days in place of the store's (previews).
     var days: [RunPlanV2Day]? = nil
+    /// Whether the week `delta` weeks away can be shown; nil = no paging.
+    var canPage: ((Int) -> Bool)? = nil
+    var onPage: (Int) -> Void = { _ in }
+    var onThisWeek: () -> Void = {}
     let onSelect: (String) -> Void
+    var onView: (String) -> Void = { _ in }
+
+    private var thisWeek: String { RunPlanV2Store.weekStart(of: RunPlanV2Date.todayKey()) }
+    private var shown: String { week ?? thisWeek }
+    private var isThisWeek: Bool { shown == thisWeek }
 
     var body: some View {
         RPV2Card(radius: 22, padding: 16) {
-            RunPlanFlexWeekHeader(plan: plan)
-            RunPlanFlexNextDays(days: days, onSelect: onSelect)
-                .padding(.top, 16)
+            RunPlanFlexWeekHeader(plan: plan,
+                                  otherWeek: isThisWeek ? nil : shown,
+                                  otherDays: isThisWeek ? nil : (days ?? store.days(weekOf: shown)))
+            ZStack {
+                RunPlanFlexNextDays(week: shown, selected: selected, days: days,
+                                    onSelect: onSelect, onView: onView)
+                    .id(shown)
+                    .transition(.asymmetric(
+                        insertion: .move(edge: forward ? .trailing : .leading).combined(with: .opacity),
+                        removal: .move(edge: forward ? .leading : .trailing).combined(with: .opacity)))
+            }
+            .clipped()
+            .contentShape(Rectangle())
+            // Simultaneous, horizontal only: the page's vertical scroll and
+            // the tiles' taps keep working.
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 24)
+                    .onEnded { value in
+                        let dx = value.translation.width
+                        guard abs(dx) > 50, abs(dx) > abs(value.translation.height) * 1.5 else { return }
+                        onPage(dx < 0 ? 1 : -1)
+                    }
+            )
+            .padding(.top, 16)
+            pager
+                .padding(.top, 8)
         }
+    }
+
+    private var pager: some View {
+        HStack(spacing: 8) {
+            if canPage != nil {
+                pageButton(icon: "chevron.left", label: String(localized: "Previous week"), delta: -1)
+            }
+            Group {
+                if isThisWeek {
+                    Text(String(localized: "Tap a day to plan it"))
+                        .madFont(size: 12, weight: .bold, design: .rounded, maxScale: 1.3)
+                        .foregroundStyle(.white.opacity(0.5))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                } else {
+                    Button { onThisWeek() } label: {
+                        Text(String(localized: "Back to this week"))
+                            .madFont(size: 13, weight: .black, design: .rounded, maxScale: 1.3)
+                            .foregroundStyle(RPV2Colors.orange)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                            .frame(minHeight: 36)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            if canPage != nil {
+                pageButton(icon: "chevron.right", label: String(localized: "Next week"), delta: 1)
+            }
+        }
+    }
+
+    private func pageButton(icon: String, label: String, delta: Int) -> some View {
+        let enabled = canPage?(delta) ?? false
+        return Button { onPage(delta) } label: {
+            Image(systemName: icon)
+                .font(.system(size: 13, weight: .black))
+                .foregroundStyle(.white.opacity(enabled ? 0.85 : 0.2))
+                .frame(width: 44, height: 36)
+                .background(Capsule().fill(Color.white.opacity(enabled ? 0.07 : 0.03)))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .accessibilityLabel(label)
     }
 }
 
@@ -335,34 +441,36 @@ struct RunPlanFlexDayTarget: Identifiable, Hashable {
     var id: String { date }
 }
 
-/// Five tiles from today (into next week when needed): weekday, date, a ring
-/// in the run type's colour with the miles, a short label, a lock on the
-/// runner's picks and an orange dot on days the last pick moved. A tap
-/// plans that day.
+/// One week, Monday to Sunday, always all seven days (a plan that started
+/// mid-week shows its earlier days as blanks): weekday, date, a dot in the
+/// run type's colour, a short label, the miles, a lock on the runner's picks
+/// and an orange dot on days the last pick moved. A tap on a day that can
+/// still be planned (today … today + 6, not done) opens its plan sheet
+/// (`onSelect`); any other plan day is shown below the card (`onView`,
+/// ringed in orange), and tapping it again puts it away.
 struct RunPlanFlexNextDays: View {
     @ObservedObject private var store = RunPlanV2Store.shared
-    var count = 5
+    /// The week's Monday (`RunPlanV2Store.weekStart`).
+    let week: String
+    /// The day shown below the card (not today).
+    var selected: String? = nil
     /// Fixed days in place of the store's (previews).
     var days: [RunPlanV2Day]? = nil
     let onSelect: (String) -> Void
+    var onView: (String) -> Void = { _ in }
 
     private var today: String { RunPlanV2Date.todayKey() }
-    private var dates: [String] { (0..<count).compactMap { RunPlanV2Date.addingDays($0, to: today) } }
+    private var dates: [String] { (0..<7).compactMap { RunPlanV2Date.addingDays($0, to: week) } }
+    private var weekDays: [RunPlanV2Day]? { days ?? store.days(weekOf: week) }
 
-    /// Weeks other than this one that the tiles reach.
-    private var laterWeeks: [String] {
-        let thisWeek = RunPlanV2Store.weekStart(of: today)
-        var weeks: [String] = []
-        for key in dates {
-            let monday = RunPlanV2Store.weekStart(of: key)
-            if monday != thisWeek, !weeks.contains(monday) { weeks.append(monday) }
-        }
-        return weeks
+    /// Days the flexible picker accepts (server: today … today + 6).
+    private func plannable(_ key: String) -> Bool {
+        guard let last = RunPlanV2Date.addingDays(6, to: today) else { return false }
+        return key >= today && key <= last
     }
 
     private func day(_ key: String) -> RunPlanV2Day? {
-        if let days { return days.first { $0.dateKey == key } }
-        return store.days(weekOf: RunPlanV2Store.weekStart(of: key))?.first { $0.dateKey == key }
+        weekDays?.first { $0.dateKey == key }
     }
 
     var body: some View {
@@ -371,7 +479,7 @@ struct RunPlanFlexNextDays: View {
         let anyLocked = keys.contains { day($0)?.isFlexLocked == true }
         let anyMoved = !moved.isDisjoint(with: keys)
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .top, spacing: 2) {
+            HStack(alignment: .top, spacing: 0) {
                 ForEach(keys, id: \.self) { key in
                     tile(key, day: day(key), moved: moved.contains(key))
                 }
@@ -400,28 +508,17 @@ struct RunPlanFlexNextDays: View {
                 .minimumScaleFactor(0.8)
                 .frame(maxWidth: .infinity)
             }
-            Text(String(localized: "Tap a day to plan it"))
-                .madFont(size: 12, weight: .bold, design: .rounded, maxScale: 1.4)
-                .foregroundStyle(.white.opacity(0.45))
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-                .frame(maxWidth: .infinity)
         }
-        // Next week's days, when the tiles reach past Sunday (reloads when
-        // the store drops its other weeks after a fresh plan).
-        .task(id: weekTaskId) {
-            for monday in laterWeeks { await store.loadWeek(monday) }
+        // Reloads when the store drops its other weeks (a fresh plan landed).
+        .task(id: "\(week)|\(weekDays == nil)") {
+            if days == nil { await store.loadWeek(week) }
         }
-    }
-
-    private var weekTaskId: String {
-        today + "|" + laterWeeks.map { "\($0):\(store.days(weekOf: $0) == nil)" }.joined(separator: ",")
     }
 
     @ViewBuilder
     private func tile(_ key: String, day: RunPlanV2Day?, moved: Bool) -> some View {
         let label = accessibility(key, day: day, moved: moved)
-        if let day, !day.dayStatus.isComplete {
+        if let day, !day.dayStatus.isComplete, plannable(key) {
             Button {
                 MADHaptics.tap()
                 onSelect(key)
@@ -431,23 +528,43 @@ struct RunPlanFlexNextDays: View {
             .buttonStyle(.plain)
             .accessibilityLabel(label)
             .accessibilityHint(String(localized: "Plans this day"))
-        } else if day == nil {
+        } else if let day, key != today {
+            // Past, done, or too far ahead to plan: shown below; again = put away.
             Button {
-                Task { await store.loadWeek(RunPlanV2Store.weekStart(of: key)) }
+                MADHaptics.tap()
+                onView(key)
+            } label: {
+                face(key, day: day, moved: moved)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(label)
+            .accessibilityHint(selected == key ? String(localized: "Hides this day") : String(localized: "Shows this day"))
+            .accessibilityAddTraits(selected == key ? .isSelected : [])
+        } else if day != nil {
+            // Today, done: its tile is already at the top of the page.
+            face(key, day: day, moved: moved)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(label)
+        } else if weekDays != nil {
+            // Loaded, no plan day (before the plan started): a blank.
+            face(key, day: nil, moved: false, blank: true)
+                .opacity(0.45)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(label)
+        } else {
+            Button {
+                Task { await store.loadWeek(week) }
             } label: {
                 face(key, day: nil, moved: false)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(label)
-        } else {
-            face(key, day: day, moved: moved)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(label)
         }
     }
 
-    private func face(_ key: String, day: RunPlanV2Day?, moved: Bool) -> some View {
+    private func face(_ key: String, day: RunPlanV2Day?, moved: Bool, blank: Bool = false) -> some View {
         let isToday = key == today
+        let isShown = selected == key
         let tint = RunPlanFlexCopy.tint(day)
         return VStack(spacing: 3) {
             Text(RPV2Format.weekdayShort(key))
@@ -455,7 +572,8 @@ struct RunPlanFlexNextDays: View {
                 .foregroundStyle(isToday ? Color.white : Color.white.opacity(0.45))
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
-            // Today is the white circle: no boxes, like a calendar.
+            // Today is the white circle, the day shown below an orange ring:
+            // no boxes, like a calendar.
             Text(RPV2Format.dayOfMonth(key))
                 .madFont(size: 16, weight: .black, design: .rounded, maxScale: 1.2)
                 .foregroundStyle(isToday ? Color.black : Color.white)
@@ -463,17 +581,18 @@ struct RunPlanFlexNextDays: View {
                 .minimumScaleFactor(0.7)
                 .frame(width: 34, height: 34)
                 .background(Circle().fill(isToday ? Color.white : Color.clear))
+                .overlay(Circle().strokeBorder(RPV2Colors.orange, lineWidth: isShown ? 2 : 0))
             ZStack {
                 if let day, day.dayStatus.isComplete {
                     Image(systemName: "checkmark.circle.fill")
                         .font(.system(size: 11, weight: .black))
                         .foregroundStyle(RPV2Colors.green)
-                } else {
+                } else if !blank {
                     Circle().fill(day == nil ? Color.white.opacity(0.2) : tint).frame(width: 6, height: 6)
                 }
             }
             .frame(height: 12)
-            Text(day.map(RunPlanFlexCopy.shortLabel) ?? "–")
+            Text(day.map(RunPlanFlexCopy.shortLabel) ?? (blank ? " " : "–"))
                 .madFont(size: 11, weight: .heavy, design: .rounded, maxScale: 1.2)
                 .foregroundStyle(isToday ? Color.white : Color.white.opacity(0.7))
                 .lineLimit(1)
@@ -506,7 +625,7 @@ struct RunPlanFlexNextDays: View {
             if day.dayStatus.isComplete { parts.append(String(localized: "done")) }
             if day.isFlexLocked { parts.append(String(localized: "your pick")) }
         } else {
-            parts.append(String(localized: "not loaded"))
+            parts.append(weekDays == nil ? String(localized: "not loaded") : String(localized: "nothing planned"))
         }
         if moved { parts.append(String(localized: "moved to fit")) }
         return parts.joined(separator: ", ")
@@ -1141,8 +1260,9 @@ struct RunPlanFlexPickList: View {
 
 /// "Plan Friday": that date's options (its own read, any date today … today
 /// + 6) in the row style, each with the first thing it moves, then Rest day,
-/// then "Let the plan decide" (the `auto` option, only when offered). A tap
-/// picks, refreshes the plan and closes the sheet.
+/// then "Remove my pick" (the `auto` option, only when offered: an outlined
+/// button that unlocks the day so the plan picks it again). A tap picks,
+/// refreshes the plan and closes the sheet.
 struct RunPlanFlexDaySheet: View {
     let date: String
     @ObservedObject private var store = RunPlanV2Store.shared
@@ -1225,14 +1345,27 @@ struct RunPlanFlexDaySheet: View {
                         if busyId == auto.id {
                             ProgressView().tint(.white)
                         } else {
-                            Text(String(localized: "Let the plan decide"))
-                                .madFont(size: 13, weight: .black, design: .rounded)
-                                .foregroundStyle(.white.opacity(0.6))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.8)
+                            VStack(spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "lock.open.fill")
+                                        .font(.system(size: 12, weight: .black))
+                                        .accessibilityHidden(true)
+                                    Text(String(localized: "Remove my pick"))
+                                        .madFont(size: 14, weight: .black, design: .rounded, maxScale: 1.3)
+                                }
+                                .foregroundStyle(.white)
+                                Text(String(localized: "The plan picks this day again"))
+                                    .madFont(size: 11, weight: .bold, design: .rounded, maxScale: 1.3)
+                                    .foregroundStyle(.white.opacity(0.55))
+                            }
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
                         }
                     }
-                    .frame(maxWidth: .infinity, minHeight: 40)
+                    .padding(.horizontal, 12)
+                    .frame(maxWidth: .infinity, minHeight: 54)
+                    .background(RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.25), lineWidth: 1))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
