@@ -169,6 +169,9 @@ struct MADStoryContent: Identifiable {
     var medal: ShareMedal? = nil
     /// A race PR — its presence turns the studio into the RECORD studio.
     var record: ShareRecord? = nil
+    /// A whole year (Year in Miles), with its downloaded faces and photos — its
+    /// presence turns the studio into the YEAR studio.
+    var year: YearShareContent? = nil
     /// The dark map snapshot behind the "On the map" route card, resolved by
     /// the studio BEFORE rendering (ImageRenderer can't await a snapshotter).
     /// Generated at exactly `MapRouteShareCard.artSize`.

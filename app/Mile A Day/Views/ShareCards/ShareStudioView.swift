@@ -301,6 +301,7 @@ struct ShareStudioView: View {
         if content.medal != nil { return "Share your medal" }
         if content.record != nil { return "Share your record" }
         if content.week != nil { return "Share your week" }
+        if content.year != nil { return "Share your year" }
         if content.month != nil { return "Share your month" }
         return "Share"
     }
@@ -887,7 +888,9 @@ enum ShareTelemetry {
     static let familyMedal = "share_family_medal"
     static let familyRecord = "share_family_record"
     static let familyMonth = "share_family_month"
+    static let familyYear = "share_family_year"
 
     static let weeklyRecapOpened = "weekly_recap_opened"
     static let weeklyRecapShared = "weekly_recap_shared"
+    static let yearInMilesOpened = "year_in_miles_opened"
 }
