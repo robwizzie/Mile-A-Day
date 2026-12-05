@@ -89,7 +89,8 @@ def big_machine(b, cx, y0, key, s, now):
     hot = key == "d" and s == "dry"
     ring = FL_ORANGE if hot and int(now * 6) % 3 else (WATER_LIGHT if key == "d" and s == "cool" else
                                                         (MAROON if off else WHITE if run else FAR))
-    for dx, dy in RING3[::2]:                                   # the door
+    for i in range(0, 16, 2):                                   # the door (tuples can't
+        dx, dy = RING3[i]                                       # be sliced with a step here)
         _px(b, dcx + dx, dcy + dy, ring)
     for dx, dy in ((1, -3), (3, 1), (-1, 3), (-3, -1)):
         _px(b, dcx + dx, dcy + dy, ring)
