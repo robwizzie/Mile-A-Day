@@ -216,26 +216,45 @@ struct RunPlanRoadStrip: View {
         var flag = false
     }
 
+    /// Today, then every stop in DATE order (David, Dec 5 2026: the second
+    /// goal always sat before the flag, so a 5K goal ~Nov 2027 showed before
+    /// a half ~Mar 10). The main goal keeps the flag wherever its date falls;
+    /// a stop without a date goes last.
     private var stops: [Stop] {
-        var list = [Stop(id: 0, title: String(localized: "Today"))]
-        if let s = plan.secondaryGoal {
-            if let e = s.estimate, !e.isAchieved, let label = e.nextCheckpoint?.label, !label.isEmpty {
-                list.append(Stop(id: 1, title: label, detail: String(localized: "next"), tint: RPV2Colors.green))
-            }
-            list.append(Stop(id: 2, title: RPV2Format.goalTitle(s),
-                             detail: s.estimate.flatMap { RPV2Format.estimateChip($0)?.text }, tint: RPV2Colors.long))
-        } else if let e = plan.primaryGoal?.estimate, !e.isAchieved, let label = e.nextCheckpoint?.label, !label.isEmpty {
-            list.append(Stop(id: 1, title: label, detail: String(localized: "next"), tint: RPV2Colors.green))
+        var dated: [(date: String?, stop: Stop)] = []
+        func checkpoint(_ e: RunPlanV2GoalEstimate?) {
+            guard let e, !e.isAchieved, let c = e.nextCheckpoint, let label = c.label, !label.isEmpty else { return }
+            dated.append((c.eta_date, Stop(id: 1, title: label,
+                                           detail: c.eta_date.map { "~\(RPV2Format.projected($0))" } ?? String(localized: "next"),
+                                           tint: RPV2Colors.green)))
         }
-        list.append(Stop(id: 3, title: String(localized: "Goal"), flag: true))
-        return list
+        if let s = plan.secondaryGoal {
+            checkpoint(s.estimate)
+            dated.append((s.estimate?.projected_date, Stop(id: 2, title: RPV2Format.goalTitle(s),
+                                                            detail: s.estimate.flatMap { RPV2Format.estimateChip($0)?.text },
+                                                            tint: RPV2Colors.long)))
+        } else {
+            checkpoint(plan.primaryGoal?.estimate)
+        }
+        let main = plan.primaryGoal?.estimate
+        dated.append((main?.projected_date, Stop(id: 3, title: String(localized: "Goal"),
+                                                 detail: main.flatMap { RPV2Format.estimateChip($0)?.text }, flag: true)))
+        let ordered = dated.enumerated().sorted { a, b in
+            switch (a.element.date, b.element.date) {
+            case let (x?, y?): return x == y ? a.offset < b.offset : x < y
+            case (_?, nil): return true
+            case (nil, _?): return false
+            case (nil, nil): return a.offset < b.offset
+            }
+        }.map(\.element.stop)
+        return [Stop(id: 0, title: String(localized: "Today"))] + ordered
     }
 
     var body: some View {
         let list = stops
         HStack(alignment: .top, spacing: 4) {
             ForEach(list) { stop in
-                let edge: HorizontalAlignment = stop.id == 0 ? .leading : (stop.flag ? .trailing : .center)
+                let edge: HorizontalAlignment = stop.id == 0 ? .leading : (stop.id == list.last?.id ? .trailing : .center)
                 VStack(alignment: edge, spacing: 2) {
                     marker(stop).frame(height: 22)
                     Text(stop.title)
@@ -605,38 +624,36 @@ struct RunPlanFlexNextDays: View {
                 .foregroundStyle(isToday ? Color.white : Color.white.opacity(0.45))
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
-            // Today is the white circle, the day shown below an orange ring:
-            // no boxes, like a calendar.
+            // The run's colour is a RING around the date, every circle the
+            // same size and stroke; no run-type word (a tap on the day says
+            // which run). Done = filled with its colour, the number near-black;
+            // today = a soft wash, the number white; the day shown below = a
+            // thin outer ring (David, Dec 5 2026, style C of
+            // /m/mad-run-plan-week-rings).
+            let done = day?.dayStatus.isComplete == true
+            let ring = day == nil || blank ? Color.clear : tint
             Text(RPV2Format.dayOfMonth(key))
                 .madFont(size: 16, weight: .black, design: .rounded, maxScale: 1.2)
-                .foregroundStyle(isToday ? Color.black : Color.white)
+                .foregroundStyle(done ? Color(white: 0.043) : (blank ? Color.white.opacity(0.35) : Color.white))
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
                 .frame(width: 34, height: 34)
-                .background(Circle().fill(isToday ? Color.white : Color.clear))
-                .overlay(Circle().strokeBorder(RPV2Colors.orange, lineWidth: isShown ? 2 : 0))
-            ZStack {
-                if let day, day.dayStatus.isComplete {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 11, weight: .black))
-                        .foregroundStyle(RPV2Colors.green)
-                } else if !blank {
-                    Circle().fill(day == nil ? Color.white.opacity(0.2) : tint).frame(width: 6, height: 6)
-                }
-            }
-            .frame(height: 12)
-            Text(day.map(RunPlanFlexCopy.shortLabel) ?? (blank ? " " : "–"))
-                .madFont(size: 11, weight: .heavy, design: .rounded, maxScale: 1.2)
-                .foregroundStyle(isToday ? Color.white : Color.white.opacity(0.7))
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
+                .background(Circle().fill(done ? tint : (isToday ? tint.opacity(0.2) : Color.clear)))
+                .overlay(Circle().strokeBorder(ring, lineWidth: 2.5))
+                .padding(3)
+                .overlay(Circle().strokeBorder(Color.white.opacity(isShown ? 0.7 : 0), lineWidth: 1.5))
             Text(day.map { $0.isWalk || $0.miles <= 0 ? " " : RPV2Format.distance($0.miles) } ?? " ")
                 .madFont(size: 11, weight: .bold, design: .rounded, maxScale: 1.2)
-                .foregroundStyle(.white.opacity(0.45))
+                .foregroundStyle(.white.opacity(0.55))
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
             ZStack {
-                if day?.isFlexLocked == true {
+                if done {
+                    // Done: the check only (no lock).
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 10, weight: .black))
+                        .foregroundStyle(tint)
+                } else if day?.isFlexLocked == true {
                     Image(systemName: "lock.fill")
                         .font(.system(size: 9, weight: .black))
                         .foregroundStyle(.white.opacity(0.75))
