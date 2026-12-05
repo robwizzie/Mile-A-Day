@@ -1275,6 +1275,16 @@
         }
       }
     },
+    "%@ given" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@ gegeben"
+          }
+        }
+      }
+    },
     "%@ got the most: %lld" : {
       "localizations" : {
         "en" : {
@@ -2208,6 +2218,16 @@
         }
       }
     },
+    "%@ off your best." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@ hinter deiner Bestzeit."
+          }
+        }
+      }
+    },
     "%@ of tempo work" : {
 
     },
@@ -2296,6 +2316,46 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "%@ pausou"
+          }
+        }
+      }
+    },
+    "%@ places" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@ Orte"
+          }
+        }
+      }
+    },
+    "%@ received" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@ erhalten"
+          }
+        }
+      }
+    },
+    "%@ routes" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@ Routen"
+          }
+        }
+      }
+    },
+    "%@ runs" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@ Läufe"
           }
         }
       }
@@ -2609,6 +2669,16 @@
         }
       }
     },
+    "%@ walks" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@ Spaziergänge"
+          }
+        }
+      }
+    },
     "%@ wants to be friends — tap to respond" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -2864,6 +2934,16 @@
           "stringUnit" : {
             "state" : "new",
             "value" : "%1$@, or %2$@. %3$@"
+          }
+        }
+      }
+    },
+    "%@, this was your year." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@, das war dein Jahr."
           }
         }
       }
@@ -5814,6 +5894,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%lld Serienretter"
+          }
+        }
+      }
+    },
+    "%lld sec" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%lld Sek."
           }
         }
       }
@@ -9719,6 +9809,16 @@
         }
       }
     },
+    "All in one go." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Alles am Stück."
+          }
+        }
+      }
+    },
     "All in" : {
 
     },
@@ -10097,6 +10197,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "Um look salva o visual inteiro — cor, chapéu, capa, tudo — para você colocar de novo com um toque. Até %lld."
+          }
+        }
+      }
+    },
+    "And %@ came back your way." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Und %@ kamen zu dir zurück."
           }
         }
       }
@@ -11481,6 +11591,16 @@
         }
       }
     },
+    "Best mile in %@" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Beste Meile im %@"
+          }
+        }
+      }
+    },
     "Best mile, month by month" : {
       "localizations" : {
         "de" : {
@@ -11601,12 +11721,22 @@
         }
       }
     },
-    "Biggest fan: %@" : {
+    "Biggest day" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "needs_review",
-            "value" : "Größter Fan: %@"
+            "value" : "Größter Tag"
+          }
+        }
+      }
+    },
+    "Biggest fan" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Größter Fan"
           }
         }
       }
@@ -11617,6 +11747,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "Stärkster Monat"
+          }
+        }
+      }
+    },
+    "Biggest win" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Größter Sieg"
           }
         }
       }
@@ -12057,16 +12197,6 @@
         }
       }
     },
-    "Brighter where you went most." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "Heller, wo du am häufigsten warst."
-          }
-        }
-      }
-    },
     "Bring in history from a Strava or Garmin export" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -12182,6 +12312,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "Caminhada em grupo"
+          }
+        }
+      }
+    },
+    "Buddy sessions" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Buddy-Einheiten"
           }
         }
       }
@@ -18832,16 +18972,6 @@
         }
       }
     },
-    "Different places" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "Verschiedene Orte"
-          }
-        }
-      }
-    },
     "Details, page 2 of 2" : {
       "comment" : "A label for the second page of the plan run screen.",
       "isCommentAutoGenerated" : true
@@ -24336,6 +24466,16 @@
         }
       }
     },
+    "Friends' ghosts beaten" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Geister von Freunden besiegt"
+          }
+        }
+      }
+    },
     "Friends' streaks you saved" : {
       "localizations" : {
         "de" : {
@@ -24845,6 +24985,16 @@
         }
       }
     },
+    "Ghost races" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Geisterrennen"
+          }
+        }
+      }
+    },
     "Give your coach more to work with" : {
 
     },
@@ -25282,6 +25432,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "Vai direto para o guarda-roupa"
+          }
+        }
+      }
+    },
+    "Going the distance" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Die volle Distanz"
           }
         }
       }
@@ -27789,16 +27949,6 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "Hypes"
-          }
-        }
-      }
-    },
-    "Hypes received" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "Erhaltene Hypes"
           }
         }
       }
@@ -32128,6 +32278,16 @@
         }
       }
     },
+    "Longest walk" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Längster Spaziergang"
+          }
+        }
+      }
+    },
     "Longest run" : {
 
     },
@@ -32821,16 +32981,6 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "Conheça o Mile A Day+"
-          }
-        }
-      }
-    },
-    "Member since %@" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "Mitglied seit %@"
           }
         }
       }
@@ -34290,12 +34440,12 @@
         }
       }
     },
-    "Most hyped: %@" : {
+    "Most hyped" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "needs_review",
-            "value" : "Am meisten gehypt: %@"
+            "value" : "Am meisten gehypt"
           }
         }
       }
@@ -34776,6 +34926,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "Meu %@ mais rápido até agora."
+          }
+        }
+      }
+    },
+    "My year" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Mein Jahr"
           }
         }
       }
@@ -39740,6 +39900,16 @@
         }
       }
     },
+    "One of these is your real total." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Eine davon ist deine echte Gesamtzahl."
+          }
+        }
+      }
+    },
     "One of those shoes is retired. Pick another." : {
 
     },
@@ -42530,16 +42700,6 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "Escolha um horário — eles vão receber um convite"
-          }
-        }
-      }
-    },
-    "Pick one to see the real number." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "Wähle eine Antwort, um die echte Zahl zu sehen."
           }
         }
       }
@@ -46904,16 +47064,6 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "As rotas são compartilhadas conforme seus ajustes"
-          }
-        }
-      }
-    },
-    "Routes mapped" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "Aufgezeichnete Routen"
           }
         }
       }
@@ -51448,6 +51598,16 @@
         }
       }
     },
+    "So close." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Knapp daneben."
+          }
+        }
+      }
+    },
     "so far" : {
       "comment" : "The number of seconds left in the current",
       "isCommentAutoGenerated" : true
@@ -54541,6 +54701,16 @@
         }
       }
     },
+    "Tap to race it again." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Tippe für ein neues Rennen."
+          }
+        }
+      }
+    },
     "Tap to respond" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -55289,12 +55459,12 @@
         }
       }
     },
-    "That was your year. Share it." : {
+    "That was your year." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "needs_review",
-            "value" : "Das war dein Jahr. Teile es."
+            "value" : "Das war dein Jahr."
           }
         }
       }
@@ -56783,6 +56953,16 @@
         }
       }
     },
+    "This was your year." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Das war dein Jahr."
+          }
+        }
+      }
+    },
     "this week" : {
       "localizations" : {
         "de" : {
@@ -58161,6 +58341,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "Total de milhas percorridas"
+          }
+        }
+      }
+    },
+    "Touch a month to see its best mile" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Tippe auf einen Monat für seine beste Meile"
           }
         }
       }
@@ -64608,6 +64798,26 @@
         }
       }
     },
+    "You outran your ghost %lld times." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Du hast deinen Geist %lld Mal abgehängt."
+          }
+        }
+      }
+    },
+    "You outran your ghost." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Du hast deinen Geist abgehängt."
+          }
+        }
+      }
+    },
     "You showed up" : {
       "localizations" : {
         "de" : {
@@ -65693,6 +65903,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "Deine schnellste Meile"
+          }
+        }
+      }
+    },
+    "Your fastest of the year." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Deine schnellste des Jahres."
           }
         }
       }
@@ -67304,16 +67524,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "YouTube"
-          }
-        }
-      }
-    },
-    "Your" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "Dein"
           }
         }
       }

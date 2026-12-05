@@ -97,6 +97,7 @@ enum ShareTemplate: String, CaseIterable, Identifiable {
     // Year in Miles: one card per slide of the story
     case yearSummary, yearMiles, yearSplit, yearStreak, yearCalendar, yearFastest, yearPersona
     case yearMedals, yearCrew, yearNudges, yearBuddy, yearMap, yearFlamey, yearPhotos
+    case yearCard, yearLongest, yearGhost
 
     var id: String { rawValue }
 
@@ -112,7 +113,8 @@ enum ShareTemplate: String, CaseIterable, Identifiable {
         case .medalStory: return .medal
         case .recordStory: return .record
         case .yearSummary, .yearMiles, .yearSplit, .yearStreak, .yearCalendar, .yearFastest, .yearPersona,
-             .yearMedals, .yearCrew, .yearNudges, .yearBuddy, .yearMap, .yearFlamey, .yearPhotos:
+             .yearMedals, .yearCrew, .yearNudges, .yearBuddy, .yearMap, .yearFlamey, .yearPhotos,
+             .yearCard, .yearLongest, .yearGhost:
             return .year
         }
     }
@@ -159,6 +161,9 @@ enum ShareTemplate: String, CaseIterable, Identifiable {
         case .yearMap: return "Your turf"
         case .yearFlamey: return "Flamey"
         case .yearPhotos: return "Photos"
+        case .yearCard: return "Your card"
+        case .yearLongest: return "Longest day"
+        case .yearGhost: return "Ghost races"
         }
     }
 
@@ -178,7 +183,8 @@ enum ShareTemplate: String, CaseIterable, Identifiable {
              .monthStory, .monthRing, .monthFlamey,
              .medalStory, .recordStory,
              .yearSummary, .yearMiles, .yearSplit, .yearStreak, .yearCalendar, .yearFastest, .yearPersona,
-             .yearMedals, .yearCrew, .yearNudges, .yearBuddy, .yearMap, .yearFlamey, .yearPhotos:
+             .yearMedals, .yearCrew, .yearNudges, .yearBuddy, .yearMap, .yearFlamey, .yearPhotos,
+             .yearCard, .yearLongest, .yearGhost:
             return false
         default:
             return true
@@ -204,10 +210,11 @@ enum ShareTemplate: String, CaseIterable, Identifiable {
         // An achievement is its own studio: a medal or a PR has no walk under
         // it, so none of the walk families could draw anything true.
         // A year is its own studio too: one card per slide the story played,
-        // the summary first (it is the one made to be posted).
+        // the collectible card and the summary first (the two made to be
+        // posted).
         if let year = content.year {
             let cards = YearSlide.slides(for: year).compactMap(\.shareTemplate)
-            return [.yearSummary] + cards.filter { $0 != .yearSummary }
+            return [.yearCard, .yearSummary] + cards.filter { $0 != .yearSummary }
         }
         if content.medal != nil { return [.medalStory] }
         if content.record != nil { return [.recordStory] }
@@ -387,7 +394,8 @@ struct ShareCardView: View {
             case .recordStory:
                 RecordShareCard(content: content, format: format)
             case .yearSummary, .yearMiles, .yearSplit, .yearStreak, .yearCalendar, .yearFastest, .yearPersona,
-                 .yearMedals, .yearCrew, .yearNudges, .yearBuddy, .yearMap, .yearFlamey, .yearPhotos:
+                 .yearMedals, .yearCrew, .yearNudges, .yearBuddy, .yearMap, .yearFlamey, .yearPhotos,
+                 .yearCard, .yearLongest, .yearGhost:
                 if let year = content.year, let slide = template.yearSlide {
                     YearCard(slide: slide, content: year)
                 }

@@ -136,6 +136,9 @@ struct YearInMilesArchiveCard: View {
                     }
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            // Same inset as every other card on the Stats tab (`ProfileStatsCard`).
+            .padding(DashboardCardSurface.padding)
             .profileCard()
         }
     }

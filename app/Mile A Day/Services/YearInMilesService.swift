@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import MapKit
 
 /// Year in Miles: loads a year (`GET /users/:id/year-in-review`) and the list
 /// of years that have one (`…/year-in-review/years`).
@@ -78,8 +79,12 @@ final class YearInMilesCenter: ObservableObject {
     private var loadedAt: Date?
     private var loadedFor: String?
 
+    /// Presented WITHOUT the system's slide-up: the story opens itself, out
+    /// of the screen (`YearInMilesStoryView.opened`).
     func open(year: Int? = nil) {
-        pending = Request(year: year)
+        var quiet = Transaction()
+        quiet.disablesAnimations = true
+        withTransaction(quiet) { pending = Request(year: year) }
     }
 
     /// For callers dismissing their own sheet first (the notification inbox).
@@ -128,9 +133,15 @@ struct YearShareContent: Equatable {
     var avatars: [String: UIImage] = [:]
     /// The year's top photos, in the server's order (missing ones dropped).
     var photos: [UIImage] = []
+    /// The user's own profile picture, for the collectible card.
+    var me: UIImage? = nil
+    /// The home-turf map: every dot placed, over a street map when one could
+    /// be drawn.
+    var map: YearMapRender? = nil
 
     static func == (lhs: YearShareContent, rhs: YearShareContent) -> Bool {
         lhs.review == rhs.review && lhs.avatars.count == rhs.avatars.count && lhs.photos.count == rhs.photos.count
+            && (lhs.me == nil) == (rhs.me == nil) && (lhs.map?.image == nil) == (rhs.map?.image == nil)
     }
 
     /// The people any slide names.
@@ -160,6 +171,92 @@ struct YearShareContent: Equatable {
             }
             content.photos = photos.keys.sorted().compactMap { photos[$0] }
         }
+        if let path = await MainActor.run(body: { UserManager.shared.currentUser.profileImageUrl }), !path.isEmpty {
+            content.me = await RouteAvatarImageLoader.loadImage(for: path)
+        }
+        if let map = review.map {
+            content.map = await YearMapRender.make(map)
+        }
         return content
+    }
+}
+
+/// The home-turf map, ready to draw: each ~110 m cell as a point in the map's
+/// own 0…1 space, and (when MapKit could draw one) the street map under them.
+/// Built once by the story, because a card can never await.
+struct YearMapRender {
+    struct Dot {
+        var x: CGFloat
+        var y: CGFloat
+        var heat: Double
+        /// More of this cell's workouts were runs than walks.
+        var run: Bool
+    }
+
+    /// Width over height of the map space (and of `image`).
+    static let size = CGSize(width: 304, height: 380)
+
+    var image: UIImage?
+    /// Hottest first.
+    var dots: [Dot]
+    /// Points per ~110 m cell at `size`, to size the dots.
+    var cellPoints: CGFloat
+
+    static func make(_ map: YearInReview.HeatMap) async -> YearMapRender? {
+        guard !map.cells.isEmpty else { return nil }
+        let midLat = (map.focusMinLat + map.focusMaxLat) / 2
+        let midLng = (map.focusMinLng + map.focusMaxLng) / 2
+        let squeeze = max(0.2, cos(midLat * .pi / 180))
+        // Grow the focus window to the map's shape, with a margin.
+        var latSpan = max(map.focusMaxLat - map.focusMinLat, 0.012) * 1.18
+        var lngSpan = max(map.focusMaxLng - map.focusMinLng, 0.012 / squeeze) * 1.18
+        let aspect = Double(size.width / size.height)
+        if (lngSpan * squeeze) / latSpan > aspect {
+            latSpan = (lngSpan * squeeze) / aspect
+        } else {
+            lngSpan = (latSpan * aspect) / squeeze
+        }
+        let region = MKCoordinateRegion(
+            center: CLLocationCoordinate2D(latitude: midLat, longitude: midLng),
+            span: MKCoordinateSpan(latitudeDelta: latSpan, longitudeDelta: lngSpan)
+        )
+        let run: (Int) -> Bool = { index in
+            index < map.runShare.count ? map.runShare[index] >= 0.5 : true
+        }
+
+        let options = MKMapSnapshotter.Options()
+        options.region = region
+        options.size = size
+        options.traitCollection = UITraitCollection(traitsFrom: [
+            UITraitCollection(userInterfaceStyle: .dark),
+            UITraitCollection(displayScale: 3),
+        ])
+        let style = MKStandardMapConfiguration(emphasisStyle: .muted)
+        style.pointOfInterestFilter = .excludingAll
+        style.showsTraffic = false
+        options.preferredConfiguration = style
+
+        if let snapshot = try? await MKMapSnapshotter(options: options).start() {
+            var dots: [Dot] = []
+            for (index, cell) in map.cells.enumerated() {
+                let p = snapshot.point(for: CLLocationCoordinate2D(latitude: cell[0], longitude: cell[1]))
+                let x = p.x / size.width
+                let y = p.y / size.height
+                guard x > -0.02, x < 1.02, y > -0.02, y < 1.02 else { continue }
+                dots.append(Dot(x: x, y: y, heat: cell[2], run: run(index)))
+            }
+            let a = snapshot.point(for: CLLocationCoordinate2D(latitude: midLat, longitude: midLng))
+            let b = snapshot.point(for: CLLocationCoordinate2D(latitude: midLat + 0.001, longitude: midLng))
+            return YearMapRender(image: snapshot.image, dots: dots, cellPoints: max(abs(a.y - b.y), 1))
+        }
+        // Offline: the same dots, placed by hand, on no map at all.
+        var dots: [Dot] = []
+        for (index, cell) in map.cells.enumerated() {
+            let x = 0.5 + (cell[1] - midLng) / lngSpan
+            let y = 0.5 - (cell[0] - midLat) / latSpan
+            guard x > -0.02, x < 1.02, y > -0.02, y < 1.02 else { continue }
+            dots.append(Dot(x: CGFloat(x), y: CGFloat(y), heat: cell[2], run: run(index)))
+        }
+        return YearMapRender(image: nil, dots: dots, cellPoints: max(size.height * CGFloat(0.001 / latSpan), 1))
     }
 }
