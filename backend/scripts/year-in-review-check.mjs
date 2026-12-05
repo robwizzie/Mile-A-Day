@@ -367,6 +367,11 @@ try {
   check("years: nothing to list for two days", (await getYearInReviewYears(NEW)).years, []);
   const adminYears = await getYearInReviewYears(ADMIN);
   check("years: an admin also sees the running year", adminYears.years.map((y) => y.year), RUNNING_OK ? [THIS, Y] : [Y]);
+  check(
+    "years: outside January an admin's Dashboard features the running year",
+    adminYears.featured_year,
+    LOCAL_NOW.getUTCMonth() === 0 ? Y : RUNNING_OK ? THIS : null,
+  );
 
   // ── Admin preview + the change log ───────────────────────────────────
   await saveFlameyLook(ADMIN, { head: null });
