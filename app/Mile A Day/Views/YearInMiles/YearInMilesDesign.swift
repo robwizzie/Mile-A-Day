@@ -26,6 +26,10 @@ struct YearCardLayout: Equatable {
     var top: CGFloat = 30
     var bottom: CGFloat = 26
     var live = false
+    /// Seconds since the slide came on, for one frame of its share video:
+    /// drawn baked (lockup, no chrome) but partway through its entrance
+    /// (`YearMotion`). nil everywhere else.
+    var clock: Double? = nil
 
     static let share = YearCardLayout()
 }
@@ -138,8 +142,10 @@ extension View {
     }
 
     /// Fade and rise in when `shown` flips. No motion when Reduce Motion is on.
-    func yearRise(_ shown: Bool, delay: Double = 0, from offset: CGFloat = 18) -> some View {
-        modifier(YearRise(shown: shown, delay: delay, offset: offset))
+    /// With a `clock` (a share-video frame) it stands where that spring would
+    /// be at that moment instead of animating.
+    func yearRise(_ shown: Bool, delay: Double = 0, from offset: CGFloat = 18, clock: Double? = nil) -> some View {
+        modifier(YearRise(shown: shown, delay: delay, offset: offset, clock: clock))
     }
 }
 
@@ -147,9 +153,22 @@ private struct YearRise: ViewModifier {
     let shown: Bool
     let delay: Double
     let offset: CGFloat
+    var clock: Double? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @ViewBuilder
     func body(content: Content) -> some View {
+        if let clock {
+            let p = YearMotion.spring(clock, delay: delay, response: 0.6, damping: 0.82)
+            content
+                .opacity(YearMotion.unit(p))
+                .offset(y: offset * (1 - p))
+        } else {
+            live(content)
+        }
+    }
+
+    private func live(_ content: Content) -> some View {
         content
             .opacity(shown ? 1 : 0)
             .offset(y: shown || reduceMotion ? 0 : offset)
@@ -216,6 +235,8 @@ struct YearSunburstField: View {
     var opacity: Double = 0.16
     var center: UnitPoint = UnitPoint(x: 0.5, y: 0.42)
     var live = false
+    /// A share-video frame: how far it has turned, at the story's own speed.
+    var clock: Double? = nil
 
     @State private var turning = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -226,7 +247,7 @@ struct YearSunburstField: View {
             YearSunburst()
                 .fill(color.opacity(opacity))
                 .frame(width: side, height: side)
-                .rotationEffect(.degrees(turning ? 360 : 0))
+                .rotationEffect(.degrees(clock.map { $0 * 4 } ?? (turning ? 360 : 0)))
                 .position(x: geo.size.width * center.x, y: geo.size.height * center.y)
         }
         .onAppear {

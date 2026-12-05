@@ -86,6 +86,16 @@ struct ShareStudioView: View {
     /// a bake landing mid-swipe is a dropped frame the finger feels.
     @State private var isScrolling = false
 
+    // A card that moves can go out as a short video instead of a picture.
+    @State private var asVideo = false
+    /// When the focused card's preview started playing.
+    @State private var videoStart = Date()
+    /// Finished videos, by `videoKey`.
+    @State private var videoCache: [String: URL] = [:]
+    /// 0…1 while a video is being made; nil otherwise.
+    @State private var videoProgress: Double?
+    @State private var videoTask: Task<Void, Never>?
+
     init(content: MADStoryContent, link: URL? = nil, initialTemplate: ShareTemplate? = nil) {
         // Hide start & end: a share card publishes the user's OWN route to
         // the open web, so it is cut exactly as friends see it (and a walk
@@ -120,6 +130,15 @@ struct ShareStudioView: View {
     }
 
     private var availableStats: [ShareStatKind] { ShareStatKind.available(in: content) }
+
+    /// The card's video, when it has one and motion is welcome: under Reduce
+    /// Motion only the still is offered.
+    private func video(for template: ShareTemplate) -> YearSlideVideo? {
+        reduceMotion ? nil : template.video
+    }
+
+    /// The focused card goes out as a video.
+    private var sharesVideo: Bool { asVideo && video(for: current) != nil }
 
     private var families: [ShareTemplateFamily] {
         var seen: [ShareTemplateFamily] = []
@@ -157,6 +176,29 @@ struct ShareStudioView: View {
                 }
             }
 
+            if let videoProgress {
+                VStack {
+                    VStack(spacing: 8) {
+                        Text("Making your video…")
+                            .font(.system(size: 14, weight: .bold, design: .rounded))
+                            .foregroundColor(.white)
+                        ProgressView(value: videoProgress)
+                            .tint(.white)
+                            .frame(width: 150)
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 12)
+                    .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.black.opacity(0.85)))
+                    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.14), lineWidth: 1))
+                    .padding(.top, 54)
+                    .accessibilityElement(children: .combine)
+                    Spacer()
+                }
+                .transition(.opacity)
+                .allowsHitTesting(false)
+            }
+
             if let toast {
                 VStack {
                     Text(toast)
@@ -184,8 +226,10 @@ struct ShareStudioView: View {
         .task { await resolveAssets() }
         .onChange(of: selection) { _, newValue in
             MADHaptics.tap()
+            videoStart = Date()
             if let newValue { cacheRender(of: newValue) }
         }
+        .onDisappear { videoTask?.cancel() }
         .onChange(of: isScrolling) { _, scrolling in
             if !scrolling { cacheRender(of: current) }
         }
@@ -222,6 +266,9 @@ struct ShareStudioView: View {
                                            showsStats: false,
                                            showsExplainer: effectiveFormat(current) == .sticker)
                             }
+                        }
+                        if video(for: current) != nil {
+                            twoPageSection("Share as") { motionRow }
                         }
                         if current.usesStatToggle, availableStats.count > 1 {
                             twoPageSection("On the card") {
@@ -264,7 +311,7 @@ struct ShareStudioView: View {
     private var destinationsNode: some View {
         destinations
             .sheet(item: $messageItem) { item in
-                MessageComposeSheet(image: item.image, link: link) { messageItem = nil }
+                MessageComposeSheet(image: item.image, video: item.video, link: link) { messageItem = nil }
                     .ignoresSafeArea()
             }
     }
@@ -433,10 +480,21 @@ struct ShareStudioView: View {
         let scale = target / card.width
         return ZStack {
             if format == .sticker { stickerBackdrop(for: template) }
-            ShareCardView(template: template, content: cardContent, format: format, stats: statKinds)
-                .frame(width: card.width, height: card.height)
-                .scaleEffect(scale)
-                .frame(width: card.width * scale, height: card.height * scale)
+            Group {
+                if template == current, asVideo, let video = video(for: template) {
+                    // The video, playing: the same frames the export bakes.
+                    TimelineView(.animation) { timeline in
+                        let elapsed = max(0, timeline.date.timeIntervalSince(videoStart))
+                        ShareCardView(template: template, content: cardContent, format: format, stats: statKinds,
+                                      clock: video.clock(at: elapsed.truncatingRemainder(dividingBy: video.duration)))
+                    }
+                } else {
+                    ShareCardView(template: template, content: cardContent, format: format, stats: statKinds)
+                }
+            }
+            .frame(width: card.width, height: card.height)
+            .scaleEffect(scale)
+            .frame(width: card.width * scale, height: card.height * scale)
         }
         .frame(width: width, height: width * 16.0 / 9.0)
         // A format or stat change SWAPS the card rather than cross-fading two
@@ -502,25 +560,43 @@ struct ShareStudioView: View {
         let shapeSample = templates.first { $0.formats.count > 1 }
         let anyStats = availableStats.count > 1 && templates.contains { $0.usesStatToggle }
         let anySticker = templates.contains { $0.formats.contains(.sticker) }
+        let anyVideo = templates.contains { video(for: $0) != nil }
         return ZStack(alignment: .top) {
             optionRows(template: shapeSample ?? current,
                        showsShape: shapeSample != nil,
                        showsStats: anyStats,
-                       showsExplainer: anySticker)
+                       showsExplainer: anySticker,
+                       showsMotion: anyVideo)
                 .hidden()
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
             optionRows(template: current,
                        showsShape: current.formats.count > 1,
                        showsStats: current.usesStatToggle && availableStats.count > 1,
-                       showsExplainer: effectiveFormat(current) == .sticker)
+                       showsExplainer: effectiveFormat(current) == .sticker,
+                       showsMotion: video(for: current) != nil)
+        }
+    }
+
+    /// Picture or video, for a card that moves.
+    private var motionRow: some View {
+        HStack(spacing: 8) {
+            segment(title: String(localized: "Photo"), icon: "photo", selected: !asVideo) {
+                asVideo = false
+            }
+            segment(title: String(localized: "Video"), icon: "play.fill", selected: asVideo) {
+                asVideo = true
+                videoStart = Date()
+            }
         }
     }
 
     @ViewBuilder
     private func optionRows(template: ShareTemplate, showsShape: Bool,
-                            showsStats: Bool, showsExplainer: Bool) -> some View {
+                            showsStats: Bool, showsExplainer: Bool,
+                            showsMotion: Bool = false) -> some View {
         VStack(spacing: 10) {
+            if showsMotion { motionRow }
             if showsShape {
                 HStack(spacing: 8) {
                     ForEach(template.formats) { option in
@@ -615,7 +691,9 @@ struct ShareStudioView: View {
         var out: [ShareDestination] = [.instagramFeed]
         if MessageComposeSheet.canSend { out.append(.messages) }
         out.append(.save)
-        if link != nil { out.append(.copyLink) }
+        // One copy button, so the row still fits a 320pt phone: the link
+        // when there is one to open, else the card itself, ready to paste.
+        out.append(link != nil ? .copyLink : .copyImage)
         out.append(.more)
         return out
     }
@@ -715,7 +793,106 @@ struct ShareStudioView: View {
         if current.family == .week { TelemetryService.record(ShareTelemetry.weeklyRecapShared) }
     }
 
+    private var videoKey: String { "\(current.rawValue)|\(assetsVersion)" }
+
+    /// Hand the focused card's video to `then`, making it first if this is
+    /// the first time it is asked for. Frames are baked on the main thread
+    /// (`ImageRenderer`), a few seconds in all, with the progress on screen.
+    private func withVideo(_ then: @escaping (URL) -> Void) {
+        guard let spec = video(for: current), !busy else { return }
+        let key = videoKey
+        if let made = videoCache[key], FileManager.default.fileExists(atPath: made.path) {
+            then(made)
+            return
+        }
+        let template = current
+        let card = cardContent
+        let stats = statKinds
+        let format = effectiveFormat(template)
+        // Its own folder per card, so the file keeps one clean name wherever
+        // it is sent.
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ShareVideo", isDirectory: true)
+            .appendingPathComponent(template.rawValue, isDirectory: true)
+            .appendingPathComponent("mile-a-day.mp4")
+        busy = true
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { videoProgress = 0 }
+        videoTask = Task { @MainActor in
+            defer {
+                busy = false
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { videoProgress = nil }
+            }
+            do {
+                try await ShareVideoExporter.export(
+                    to: url, duration: spec.duration, pointSize: format.size,
+                    progress: { videoProgress = $0 }
+                ) { seconds in
+                    ShareCardView(template: template, content: card, format: format, stats: stats,
+                                  clock: spec.clock(at: seconds))
+                }
+                videoCache[key] = url
+                then(url)
+            } catch is CancellationError {
+            } catch {
+                print("[ShareStudio] video export failed: \(error.localizedDescription)")
+                showToast(String(localized: "Couldn't make the video. Try Photo."))
+            }
+        }
+    }
+
+    private func shareVideoToInstagramStories(_ url: URL) {
+        MADHaptics.action()
+        recordShare(ShareTelemetry.instagram)
+        if InstagramStoryShare.isAvailable, let data = try? Data(contentsOf: url),
+           InstagramStoryShare.share(.backgroundVideo(data)) {
+            return
+        }
+        // As for a picture: Instagram's own share extension takes the file.
+        shareItems = ShareStudioItems(items: [url])
+    }
+
+    private func perform(_ destination: ShareDestination, video url: URL) {
+        switch destination {
+        case .instagramFeed:
+            MADHaptics.action()
+            recordShare(ShareTelemetry.instagramFeed)
+            shareItems = ShareStudioItems(items: [url])
+        case .messages:
+            guard let image = renderCurrent() else { return }
+            MADHaptics.action()
+            recordShare(ShareTelemetry.messages)
+            messageItem = ShareMessageItem(image: image, video: url)
+        case .save:
+            busy = true
+            Task {
+                let outcome = await SharePhotoSaver.save(video: url)
+                busy = false
+                switch outcome {
+                case .saved:
+                    MADHaptics.success()
+                    recordShare(ShareTelemetry.saved)
+                    showToast("Saved to Photos")
+                case .denied:
+                    showToast("Allow Photos access in Settings to save")
+                case .failed:
+                    showToast("Couldn't save — try More")
+                }
+            }
+        case .copyImage, .copyLink:
+            break
+        case .more:
+            recordShare(ShareTelemetry.sheet)
+            var items: [Any] = [url]
+            if let link { items.append(link) }
+            shareItems = ShareStudioItems(items: items)
+        }
+    }
+
     private func shareToInstagramStories() {
+        if sharesVideo {
+            withVideo { shareVideoToInstagramStories($0) }
+            return
+        }
         guard let image = renderCurrent() else { return }
         MADHaptics.action()
         recordShare(ShareTelemetry.instagram)
@@ -732,6 +909,10 @@ struct ShareStudioView: View {
     }
 
     private func perform(_ destination: ShareDestination) {
+        if sharesVideo, destination != .copyLink, destination != .copyImage {
+            withVideo { perform(destination, video: $0) }
+            return
+        }
         switch destination {
         case .instagramFeed:
             guard let image = renderCurrent() else { return }
@@ -761,6 +942,13 @@ struct ShareStudioView: View {
                     showToast("Couldn't save — try More")
                 }
             }
+        case .copyImage:
+            // A video can't be pasted: Copy always takes the picture.
+            guard let image = renderCurrent() else { return }
+            UIPasteboard.general.image = image
+            MADHaptics.success()
+            TelemetryService.record(current.family.telemetryKey)
+            showToast(String(localized: "Copied"))
         case .copyLink:
             guard let link else { return }
             UIPasteboard.general.url = link

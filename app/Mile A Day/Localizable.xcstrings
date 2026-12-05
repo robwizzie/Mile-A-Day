@@ -135,6 +135,66 @@
         }
       }
     },
+    "Couldn't make the video. Try Photo." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Das Video konnte nicht erstellt werden. Versuch es mit Foto."
+          }
+        }
+      }
+    },
+    "Making your video…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Dein Video wird erstellt …"
+          }
+        }
+      }
+    },
+    "Share as" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Teilen als"
+          }
+        }
+      }
+    },
+    "Touch a day to read it" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Tippe auf einen Tag, um ihn zu lesen"
+          }
+        }
+      }
+    },
+    "Touch a month to read it" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Tippe auf einen Monat, um ihn zu lesen"
+          }
+        }
+      }
+    },
+    "Video" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Video"
+          }
+        }
+      }
+    },
     "–" : {
 
     },

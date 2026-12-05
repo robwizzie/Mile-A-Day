@@ -57,6 +57,9 @@ enum InstagramStoryShare {
         case background(UIImage)
         /// A transparent sticker over a gradient of our choosing.
         case sticker(UIImage, top: UIColor, bottom: UIColor)
+        /// A finished story VIDEO, full bleed (H.264 MP4, up to 20 seconds:
+        /// Meta's documented `backgroundVideo` key).
+        case backgroundVideo(Data)
     }
 
     /// Returns false when the handoff couldn't even be attempted, so the caller
@@ -76,6 +79,8 @@ enum InstagramStoryShare {
             item["com.instagram.sharedSticker.stickerImage"] = data
             item["com.instagram.sharedSticker.backgroundTopColor"] = hex(top)
             item["com.instagram.sharedSticker.backgroundBottomColor"] = hex(bottom)
+        case .backgroundVideo(let data):
+            item["com.instagram.sharedSticker.backgroundVideo"] = data
         }
 
         // Instagram reads this the moment it foregrounds. The expiry is Meta's
