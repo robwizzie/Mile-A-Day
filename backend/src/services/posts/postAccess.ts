@@ -10,6 +10,7 @@ import {
   FRIEND_OF_MULTI_COAUTHOR,
   COLLAB_ACTIVE,
   BLOCKED_VS_MULTI_COAUTHOR,
+  VIEWER_SHARES_CLUB_WITH_POST,
 } from "./postSql.js";
 
 const db = PostgresService.getInstance();
@@ -41,7 +42,9 @@ export const DIRECT_POST_ACCESS_SQL = `p.deleted_at IS NULL AND p.share_to_feed
 							 -- exactly as it does in the feed.
 							 OR (f.friend_id = p.coauthor_user_id AND ${COLLAB_REACH_SQL}))
 				 )
-				 OR ${FRIEND_OF_MULTI_COAUTHOR})
+				 OR ${FRIEND_OF_MULTI_COAUTHOR}
+				 -- A post shared into a club reaches that club's members.
+				 OR ${VIEWER_SHARES_CLUB_WITH_POST})
 			 AND NOT EXISTS (
 				 SELECT 1 FROM user_blocks b
 				 WHERE (b.blocker_id = $1 AND b.blocked_id = p.user_id)

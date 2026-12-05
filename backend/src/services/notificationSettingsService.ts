@@ -47,6 +47,8 @@ export interface NotificationPreferences {
   // is starting within seconds), so this toggle is the ONLY thing that can
   // silence it — Guideline 4.5.4.
   buddy_invites_enabled: boolean;
+  // club_notifications_enabled: every Run Clubs push.
+  club_notifications_enabled: boolean;
   // tagged_posts_on_profile: do collabs I'm tagged in join my profile's Posts
   // grid? Off = Tagged tab only, Instagram-style. Not a notification pref, but
   // this table is the de-facto per-user preferences row. Read through
@@ -108,6 +110,7 @@ const DEFAULT_PREFERENCES: NotificationPreferences = {
   h2h_close_friends_only: false,
   friend_request_reminder_enabled: true,
   buddy_invites_enabled: true,
+  club_notifications_enabled: true,
   tagged_posts_on_profile: true,
   // TRUE: every installed build posts the card today, and flipping shipped
   // behaviour on deploy would read as a bug, not a preference.
@@ -158,6 +161,7 @@ function prefsFromRow(row: any): NotificationPreferences {
     friend_request_reminder_enabled:
       row.friend_request_reminder_enabled ?? true,
     buddy_invites_enabled: row.buddy_invites_enabled ?? true,
+    club_notifications_enabled: row.club_notifications_enabled ?? true,
     tagged_posts_on_profile: row.tagged_posts_on_profile ?? true,
     auto_post_without_photo: row.auto_post_without_photo ?? true,
     auto_posts_on_profile: row.auto_posts_on_profile ?? true,
@@ -228,6 +232,10 @@ export async function updateNotificationPreferences(
       value: prefs.friend_request_reminder_enabled,
     },
     { key: "buddy_invites_enabled", value: prefs.buddy_invites_enabled },
+    {
+      key: "club_notifications_enabled",
+      value: prefs.club_notifications_enabled,
+    },
     {
       key: "tagged_posts_on_profile",
       value: prefs.tagged_posts_on_profile,
@@ -493,6 +501,8 @@ export type NotificationCategory =
   // this pref is the only thing that can stop it. Overloading "hype" would
   // mean muting hypes to mute buddy invites — not a real toggle (4.5.4).
   | "buddy"
+  // Run Clubs: one switch for every club push.
+  | "club"
   // Its own category on purpose — see weekly_challenge_enabled above.
   | "weekly_challenge";
 
@@ -522,6 +532,8 @@ function prefsAllow(
       return prefs.competition_milestones_enabled;
     case "buddy":
       return prefs.buddy_invites_enabled;
+    case "club":
+      return prefs.club_notifications_enabled;
   }
 }
 
