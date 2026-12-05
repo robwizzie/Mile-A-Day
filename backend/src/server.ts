@@ -18,6 +18,7 @@ import blocksRoutes from "./routes/blocksRoutes.js";
 import badgesRoutes, { publicBadgesRouter } from "./routes/badgesRoutes.js";
 import dailyChallengesRoutes from "./routes/dailyChallengesRoutes.js";
 import weeklyChallengeRoutes from "./routes/weeklyChallengeRoutes.js";
+import yearInReviewRoutes from "./routes/yearInReviewRoutes.js";
 import communityGoalRoutes from "./routes/communityGoalRoutes.js";
 import specialEventRoutes from "./routes/specialEventRoutes.js";
 import referralRoutes from "./routes/referralRoutes.js";
@@ -66,6 +67,7 @@ import { startLastCallCron } from "./cron/lastCallCron.js";
 import { startDiagnosticsCron } from "./cron/diagnosticsCron.js";
 import { startAppleRevocationCron } from "./cron/appleRevocationCron.js";
 import { startRunPlansCron } from "./cron/runPlansCron.js";
+import { startYearInMilesCron } from "./cron/yearInMilesCron.js";
 import runPlansRoutes from "./routes/runPlansRoutes.js";
 import { healUncomputedStreaks } from "./services/streakFeatureCore.js";
 import { seedExtraBadges } from "./services/badgeService.js";
@@ -375,6 +377,7 @@ app.use("/users", userRoutes);
 app.use("/users", badgesRoutes);
 app.use("/users", dailyChallengesRoutes);
 app.use("/users", weeklyChallengeRoutes);
+app.use("/users", yearInReviewRoutes);
 app.use("/users", communityGoalRoutes);
 app.use("/users", specialEventRoutes);
 app.use("/users", referralRoutes);
@@ -513,6 +516,7 @@ function startCrons() {
   startDiagnosticsCron();
   startAppleRevocationCron();
   startRunPlansCron();
+  startYearInMilesCron();
   // Idempotently ensure the v2 social/app-function badges exist in the catalog.
   seedExtraBadges();
   // Idempotently ensure the v2 daily challenges (5K/10K/social) exist.

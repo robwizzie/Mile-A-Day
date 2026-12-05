@@ -329,6 +329,16 @@ jobs:
       # claim — all of which fail as a plausible number or a missing push.
       - name: Weekly recap check
         run: node scripts/weekly-recap-check.mjs
+      # Year in Miles: a year of numbers people post. Pins every figure on a
+      # seeded year (counted miles only, the local-year edge, blocked people
+      # never named, solo lobbies not buddy walks) and the January 1 gate.
+      - name: Year in review check
+        run: node scripts/year-in-review-check.mjs
+      # The January 1 push: fires once a year, so nobody would notice a wrong
+      # hour, a missing claim (a phone rung hourly for a week) or a missing
+      # device gate until it happened. Pinned against seeded timezones.
+      - name: Year in Miles push check
+        run: node scripts/year-in-miles-push-check.mjs
       # MetricKit crash/hang upload: the app's only crash reporter. A row
       # that never lands, an untrimmed megabyte payload, a looping client
       # past the daily cap, a retry stored twice or a signature that stops

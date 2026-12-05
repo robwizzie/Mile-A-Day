@@ -432,6 +432,28 @@ async function fetchQualifyingDaysDesc(
   return rows.map((r) => r.d);
 }
 
+/**
+ * The user's GOAL-MET days (miles or steps) in `[from, to]`, ascending:
+ * `qualifyingDaysSql` bounded to a window, for calendars that draw a whole
+ * year (Year in Miles). Coverage is left out unless asked for, so a caller can
+ * tell an earned day from a covered one.
+ */
+export async function fetchDoneDaysBetween(
+  userId: string,
+  from: string,
+  to: string,
+  includeCoverage = false,
+): Promise<string[]> {
+  const rows = await db.query<{ d: string }>(
+    `SELECT to_char(local_date, 'YYYY-MM-DD') AS d
+     FROM (${qualifyingDaysSql(includeCoverage)}) q
+     WHERE local_date >= $3::date
+     ORDER BY local_date ASC`,
+    [userId, to, from],
+  );
+  return rows.map((r) => r.d);
+}
+
 // ─── The stored snapshot ───────────────────────────────────────────────────
 
 /** Everything a recompute or a read needs about one user, in ONE row read. */
