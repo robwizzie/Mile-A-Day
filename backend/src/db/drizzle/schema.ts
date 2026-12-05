@@ -3511,6 +3511,54 @@ export const maintenanceRuns = pgTable("maintenance_runs", {
 // and re-validated at READ (a revoked medal drops its item, row untouched).
 // The list is REPLACED wholesale by PUT /users/:id/flamey-outfits, keeping an
 // entry's id + created_at when the client sends its id back.
+/**
+ * One row per real change to a user's Flamey outfit (`kind = 'look'`) or name
+ * (`'name'`), written by `saveFlameyLook` / `saveFlameyName`. Read only as a
+ * count per year (Year in Miles). Cascades with the account.
+ */
+export const flameyChangeLog = pgTable(
+  "flamey_change_log",
+  {
+    id: bigserial({ mode: "bigint" }).primaryKey().notNull(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.userId, { onDelete: "cascade" }),
+    kind: text().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_flamey_change_log_user_created").using(
+      "btree",
+      table.userId.asc().nullsLast(),
+      table.createdAt.desc().nullsFirst(),
+    ),
+  ],
+).enableRLS();
+
+// One row per (user, year) the "Your Year in Miles is here" push was sent
+// for: the cron runs hourly through the first week of January to catch every
+// timezone, and this is what makes it ring exactly once.
+export const yearInMilesPushLog = pgTable(
+  "year_in_miles_push_log",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.userId, { onDelete: "cascade" }),
+    year: integer().notNull(),
+    sentAt: timestamp("sent_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.userId, table.year],
+      name: "year_in_miles_push_log_pkey",
+    }),
+  ],
+).enableRLS();
+
 export const flameyOutfits = pgTable(
   "flamey_outfits",
   {

@@ -159,6 +159,8 @@ Details: docs/conventions/backend.md § Push Notifications
 - `daily_reminder` `data.kind` is additive; keep legacy routing.
 - Win-back is reminder COPY (`WIN_BACK_DAYS`), never a second push. Check: `win-back-check`.
 - Weekly recap: Sunday week (`sundayWeekStartSql`); per-device variant, keep the legacy push; claim in `weekly_recap_log`. Check: `weekly-recap-check`.
+- Year in Miles (`yearInReviewService`, `GET /users/:id/year-in-review[/years]`, self-only): a year is served only once it is OVER in the user's zone (403 `year_not_ready`; `role = 'admin'` previews the running one); every block is `null` below its own threshold, never a zero; timestamped tables use the user-offset edges (`T0`/`T1`), workouts their own `local_date`; people are four fields and never a blocked account; the heat map is home-turf cells only (`buildHeatMap`), no raw points. `flamey_change_log` is written only by `saveFlameyLook`/`saveFlameyName`, on a REAL change, best-effort. Check: `year-in-review-check`.
+- Year in Miles push (`yearInMilesPushService`, cron :45): local Jan 1–`YEAR_IN_MILES_LAST_DAY` at 10:00 (11:00 if the reminder owns 10), type `year_in_miles` + `data.year`, ONLY to `year_in_miles_v1` devices, gated on `weekly_recap_enabled`, quiet hours SKIP without claiming, claim in `year_in_miles_push_log` before the send. Check: `year-in-miles-push-check`.
 - The 18/day cap is for chatter only; addressed-to-you pushes go in `CAP_EXEMPT_TYPES`.
 - Pick the APNs host via `device_tokens.environment`, not `APNS_PRODUCTION`.
 - Hype banners ring once per pair+context via `hype_notify_log` (`claimFirstHypeNotification`; never delete rows).
