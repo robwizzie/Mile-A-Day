@@ -58,6 +58,7 @@ async function cleanup() {
   await q(`DELETE FROM flamey_change_log WHERE user_id = ANY($1)`);
   await q(`DELETE FROM hype_log WHERE sender_id = ANY($1) OR target_id = ANY($1)`);
   await q(`DELETE FROM friend_nudge_log WHERE sender_id = ANY($1) OR target_id = ANY($1)`);
+  await q(`DELETE FROM in_app_notifications WHERE user_id = ANY($1)`);
   await q(`DELETE FROM referrals WHERE referrer_id = ANY($1) OR referee_id = ANY($1)`);
   await q(`DELETE FROM posts WHERE user_id = ANY($1)`);
   await q(`DELETE FROM buddy_session_participants WHERE user_id = ANY($1)`);
@@ -116,8 +117,14 @@ const hype = (from, to, at, postId = null) =>
     [from, to, at, postId ? "post" : null, postId],
   );
 
-const nudge = (from, to, at) =>
-  db.query(`INSERT INTO friend_nudge_log (sender_id, target_id, created_at) VALUES ($1, $2, $3::timestamptz)`, [from, to, at]);
+// A nudge as it survives: the recipient's inbox row, sender in `data`. (The
+// rate-limit logs are pruned after 7 days, so a year can't be read from them.)
+const nudge = (from, to, at, type = "friend_nudge") =>
+  db.query(
+    `INSERT INTO in_app_notifications (user_id, title, body, type, data, created_at)
+     VALUES ($2, 'nudge', 'nudge', $4, jsonb_build_object('user_id', $1::text), $3::timestamptz)`,
+    [from, to, at, type],
+  );
 
 async function buddySession(date, others, { activity = "walking" } = {}) {
   const rows = await db.query(
@@ -198,6 +205,12 @@ async function seed() {
   await workout(D, day(7, 4), 1.0, { endHourUtc: 20 });
   await nudge(A, D, `${day(7, 4)}T18:00:00Z`);
   await nudge(B, A, `${day(7, 5)}T18:00:00Z`);
+  // Months old (long gone from the 7-day logs), a competition nudge, and a
+  // different kind of "nudge" that is not one.
+  await nudge(A, B, `${day(1, 20)}T18:00:00Z`);
+  await nudge(A, B, `${day(9, 2)}T18:00:00Z`, "competition_nudge");
+  await nudge(B, A, `${day(9, 3)}T18:00:00Z`, "competition_nudge");
+  await nudge(A, B, `${day(9, 4)}T18:00:00Z`, "weekly_challenge_nudge");
 
   await db.query(
     `INSERT INTO referrals (referee_id, referrer_id, created_at) VALUES ($1, $2, $3::timestamptz)`,
@@ -280,6 +293,7 @@ try {
   check("ran / walked", [r.miles.ran, r.miles.walked], [9.1, 10.5]);
   check("workouts, runs, walks", [r.miles.workouts, r.miles.runs, r.miles.walks], [15, 4, 11]);
   check("biggest day", r.miles.biggest_day, { date: day(3, 1), miles: 3.1 });
+  check("longest single workout", [r.miles.longest_workout.miles, r.miles.longest_workout.date, r.miles.longest_workout.workout_type], [3.1, day(3, 1), "running"]);
   check("best month is January", r.miles.best_month, { month: 1, miles: 10 });
   check("by_month Jan/Feb/Mar", r.miles.by_month.slice(0, 4), [10, 6, 3.6, 0]);
 
@@ -324,9 +338,9 @@ try {
   check("a person is four fields, no email", Object.keys(r.crew.top_hyped).sort(), ["count", "first_name", "profile_image_url", "user_id", "username"]);
 
   // ── Nudges ───────────────────────────────────────────────────────────
-  check("nudges sent / received", [r.nudges.sent, r.nudges.received], [3, 1]);
+  check("nudges sent / received", [r.nudges.sent, r.nudges.received], [5, 2]);
   check("landed counts friends only", r.nudges.landed, 1);
-  check("most nudged", [r.nudges.top_nudged.user_id, r.nudges.top_nudged.count], [B, 2]);
+  check("most nudged", [r.nudges.top_nudged.user_id, r.nudges.top_nudged.count], [B, 4]);
 
   // ── Flamey ───────────────────────────────────────────────────────────
   check("Flamey's name", r.flamey.name, "Sparky");
@@ -343,6 +357,15 @@ try {
   // ── Map ──────────────────────────────────────────────────────────────
   check("map: routes, places, cells", [r.map.routes, r.map.places, r.map.cells.length], [3, 1, 15]);
   check("a street run three times is full heat", r.map.cells[0][2], 1);
+  check("map: every cell says how much of it was runs", [r.map.run_share.length, r.map.run_share[0], r.map.run_routes, r.map.walk_routes], [15, 1, 3, 0]);
+  check(
+    "map: the focus window has room and holds the hottest cell",
+    r.map.focus.max_lat - r.map.focus.min_lat >= 0.016 &&
+      r.map.focus.max_lng - r.map.focus.min_lng >= 0.016 &&
+      r.map.cells[0][0] >= r.map.focus.min_lat && r.map.cells[0][0] <= r.map.focus.max_lat &&
+      r.map.cells[0][1] >= r.map.focus.min_lng && r.map.cells[0][1] <= r.map.focus.max_lng,
+    true,
+  );
   check("buildHeatMap: too little to draw", buildHeatMap([{ lat: 40, lng: -75, visits: 1 }], 1), null);
   const far = buildHeatMap(
     [...line(40, -75, 20).map(([lat, lng]) => ({ lat, lng, visits: 5 })), ...line(34, -118, 20).map(([lat, lng]) => ({ lat, lng, visits: 1 }))],
@@ -352,6 +375,7 @@ try {
 
   // ── Wins ─────────────────────────────────────────────────────────────
   check("ghost wins", r.wins.ghost_wins, 1);
+  check("ghost: wins, best margin and its day", r.ghost, { wins: 1, best_margin_seconds: 12, best_date: day(3, 1), friend_wins: 0 });
 
   // ── Gates ────────────────────────────────────────────────────────────
   check("two days is not a year", [(await getYearInReview(NEW, String(Y))).available, (await getYearInReview(NEW, String(Y))).miles], [false, null]);
