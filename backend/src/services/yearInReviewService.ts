@@ -110,8 +110,17 @@ export interface YearInReview {
       date: string;
       workout_type: string;
       duration_seconds: number;
+      calories: number;
     } | null;
-    biggest_day: { date: string; miles: number } | null;
+    /** `workouts`…`walked` are additive: what that day was made of. */
+    biggest_day: {
+      date: string;
+      miles: number;
+      workouts: number;
+      duration_seconds: number;
+      ran: number;
+      walked: number;
+    } | null;
     best_month: { month: number; miles: number } | null;
     /** The best seven days in a row (any seven, not a calendar week). */
     best_week: { start_date: string; end_date: string; miles: number; days: number } | null;
@@ -176,6 +185,14 @@ export interface YearInReview {
     hypes_received: number;
     top_hyped: (YearPerson & { count: number }) | null;
     top_fan: (YearPerson & { count: number }) | null;
+    /** Up to five each, most first (`top_hyped`/`top_fan` are their first rows). */
+    hyped: (YearPerson & { count: number })[];
+    fans: (YearPerson & { count: number })[];
+    /** Different people hyped / who hyped the user. */
+    people_hyped: number;
+    people_who_hyped: number;
+    /** The local day the user sent the most hypes. */
+    biggest_day: { date: string; count: number } | null;
     friends_made: number;
     brought_in: number;
     brought_in_all_time: number;
@@ -575,8 +592,10 @@ async function build(
 
   const [doneDays, dayRows] = await Promise.all([
     fetchDoneDaysBetween(userId, Y0, upTo),
-    db.query<{ d: string; miles: number }>(
-      `SELECT to_char(w.local_date, 'YYYY-MM-DD') AS d, SUM(w.distance)::float AS miles
+    db.query<{ d: string; miles: number; n: number; secs: number; ran: number }>(
+      `SELECT to_char(w.local_date, 'YYYY-MM-DD') AS d, SUM(w.distance)::float AS miles,
+              COUNT(*)::int AS n, COALESCE(SUM(w.total_duration), 0)::float AS secs,
+              COALESCE(SUM(w.distance) FILTER (WHERE w.workout_type = 'running'), 0)::float AS ran
          FROM workouts w WHERE ${inYear} GROUP BY 1`,
       [userId, Y0, upTo],
     ),
@@ -703,14 +722,28 @@ async function build(
       [userId, T0, T1, base.off],
     ),
     db.query<{ n: number }>(`SELECT COUNT(*)::int AS n FROM users`),
-    db.query<{ sent: number; received: number }>(
-      `SELECT (SELECT COUNT(*) FROM hype_log h
+    db.query<{ sent: number; received: number; people: number; hypers: number; day: string | null; day_n: number | null }>(
+      `SELECT (SELECT COUNT(DISTINCT h.target_id) FROM hype_log h
+                WHERE h.sender_id = $1 AND h.target_id <> $1
+                  AND h.created_at >= $2::timestamptz AND h.created_at < $3::timestamptz)::int AS people,
+              (SELECT COUNT(DISTINCT h.sender_id) FROM hype_log h
+                WHERE h.target_id = $1 AND h.sender_id <> $1
+                  AND h.created_at >= $2::timestamptz AND h.created_at < $3::timestamptz)::int AS hypers,
+              b.d AS day, b.n AS day_n,
+              (SELECT COUNT(*) FROM hype_log h
                 WHERE h.sender_id = $1 AND h.target_id <> $1
                   AND h.created_at >= $2::timestamptz AND h.created_at < $3::timestamptz)::int AS sent,
               (SELECT COUNT(*) FROM hype_log h
                 WHERE h.target_id = $1 AND h.sender_id <> $1
-                  AND h.created_at >= $2::timestamptz AND h.created_at < $3::timestamptz)::int AS received`,
-      [userId, T0, T1],
+                  AND h.created_at >= $2::timestamptz AND h.created_at < $3::timestamptz)::int AS received
+         FROM (SELECT 1) one
+         LEFT JOIN LATERAL (
+           SELECT to_char(h.created_at + $4::int * INTERVAL '1 minute', 'YYYY-MM-DD') AS d, COUNT(*)::int AS n
+             FROM hype_log h
+            WHERE h.sender_id = $1 AND h.target_id <> $1
+              AND h.created_at >= $2::timestamptz AND h.created_at < $3::timestamptz
+            GROUP BY 1 ORDER BY n DESC, d LIMIT 1) b ON TRUE`,
+      [userId, T0, T1, base.off],
     ),
     db.query<YearPerson & { n: number }>(
       `SELECT ${PERSON}, COUNT(*)::int AS n
@@ -718,7 +751,7 @@ async function build(
         WHERE h.sender_id = $1 AND h.target_id <> $1
           AND h.created_at >= $2::timestamptz AND h.created_at < $3::timestamptz
           AND NOT (u.user_id = ANY($4::text[]))
-        GROUP BY ${PERSON} ORDER BY n DESC, u.user_id LIMIT 1`,
+        GROUP BY ${PERSON} ORDER BY n DESC, u.user_id LIMIT 5`,
       [userId, T0, T1, blocked],
     ),
     db.query<YearPerson & { n: number }>(
@@ -727,7 +760,7 @@ async function build(
         WHERE h.target_id = $1 AND h.sender_id <> $1
           AND h.created_at >= $2::timestamptz AND h.created_at < $3::timestamptz
           AND NOT (u.user_id = ANY($4::text[]))
-        GROUP BY ${PERSON} ORDER BY n DESC, u.user_id LIMIT 1`,
+        GROUP BY ${PERSON} ORDER BY n DESC, u.user_id LIMIT 5`,
       [userId, T0, T1, blocked],
     ),
     db.query<{ friends: number; brought: number; brought_all: number }>(
@@ -898,9 +931,10 @@ async function build(
       WHERE ${inYear} AND w.ghost_margin_seconds > 0`,
     [userId, Y0, upTo],
   );
-  const longestRows = await db.query<{ miles: number; d: string; workout_type: string; secs: number }>(
+  const longestRows = await db.query<{ miles: number; d: string; workout_type: string; secs: number; cal: number }>(
     `SELECT w.distance::float AS miles, to_char(w.local_date, 'YYYY-MM-DD') AS d,
-            w.workout_type, COALESCE(w.total_duration, 0)::float AS secs
+            w.workout_type, COALESCE(w.total_duration, 0)::float AS secs,
+            COALESCE(w.calories, 0)::float AS cal
        FROM workouts w
       WHERE ${inYear}
       ORDER BY w.distance DESC, w.local_date LIMIT 1`,
@@ -1046,11 +1080,11 @@ async function build(
     top: weekdayMiles.indexOf(Math.max(...weekdayMiles)),
   };
 
-  let biggest: { date: string; miles: number } | null = null;
+  let biggest: (typeof dayRows)[number] | null = null;
   for (const row of dayRows) {
     const miles = Number(row.miles);
     byMonth[parseInt(row.d.slice(5, 7), 10) - 1] += miles;
-    if (!biggest || miles > biggest.miles) biggest = { date: row.d, miles };
+    if (!biggest || miles > Number(biggest.miles)) biggest = row;
   }
   let bestMonth: { month: number; miles: number } | null = null;
   byMonth.forEach((miles, i) => {
@@ -1071,9 +1105,19 @@ async function build(
           date: longestRows[0].d,
           workout_type: longestRows[0].workout_type,
           duration_seconds: Math.round(Number(longestRows[0].secs ?? 0)),
+          calories: Math.round(Number(longestRows[0].cal ?? 0)),
         }
       : null,
-    biggest_day: biggest ? { date: (biggest as any).date, miles: r2((biggest as any).miles) } : null,
+    biggest_day: biggest
+      ? {
+          date: biggest.d,
+          miles: r2(Number(biggest.miles)),
+          workouts: Number(biggest.n),
+          duration_seconds: Math.round(Number(biggest.secs)),
+          ran: r2(Number(biggest.ran)),
+          walked: r2(Number(biggest.miles) - Number(biggest.ran)),
+        }
+      : null,
     best_month: bestMonth,
     best_week: bestWeek,
     by_month: byMonth.map(r2),
@@ -1203,6 +1247,13 @@ async function build(
           hypes_received: received,
           top_hyped: withCount(topHyped),
           top_fan: withCount(topFan),
+          hyped: topHyped.map((r) => ({ ...person(r), count: Number(r.n) })),
+          fans: topFan.map((r) => ({ ...person(r), count: Number(r.n) })),
+          people_hyped: Number(hypeTotals[0]?.people ?? 0),
+          people_who_hyped: Number(hypeTotals[0]?.hypers ?? 0),
+          biggest_day: hypeTotals[0]?.day
+            ? { date: hypeTotals[0].day, count: Number(hypeTotals[0].day_n ?? 0) }
+            : null,
           friends_made: Number(s?.friends ?? 0),
           brought_in: Number(s?.brought ?? 0),
           brought_in_all_time: Number(s?.brought_all ?? 0),
