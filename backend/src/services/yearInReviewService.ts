@@ -113,6 +113,8 @@ export interface YearInReview {
     } | null;
     biggest_day: { date: string; miles: number } | null;
     best_month: { month: number; miles: number } | null;
+    /** The best seven days in a row (any seven, not a calendar week). */
+    best_week: { start_date: string; end_date: string; miles: number; days: number } | null;
     /** January → December. */
     by_month: number[];
   } | null;
@@ -226,6 +228,29 @@ export interface YearInReview {
     walk_routes: number;
     /** Where most of it happened: the window a map should open on. */
     focus: { min_lat: number; max_lat: number; min_lng: number; max_lng: number };
+  } | null;
+  /** Sunday → Saturday. `days` = days of that weekday with a counted workout. */
+  weekdays: { miles: number[]; days: number[]; top: number } | null;
+  /** Competitions finished this year and resolved Head-to-Head duels. Null without either. */
+  compete: {
+    competitions: number;
+    competition_wins: number;
+    /** Finished first, second or third. */
+    podiums: number;
+    duels: { won: number; lost: number; tied: number };
+    /** Whoever the user duelled most. */
+    rival: (YearPerson & { won: number; lost: number; tied: number }) | null;
+  } | null;
+  /** Place by counted miles among the user and their friends. Null with no friends. */
+  friends_rank: { rank: number; of: number } | null;
+  /** The year before, when it was a year at all. */
+  previous: {
+    year: number;
+    miles: number;
+    /** Its miles up to the same day of the year (= `miles` for a finished year). */
+    miles_to_date: number;
+    active_days: number;
+    workouts: number;
   } | null;
   wins: { ghost_wins: number; competition_wins: number };
   /**
@@ -540,6 +565,10 @@ async function build(
     photos: null,
     buddy: null,
     map: null,
+    weekdays: null,
+    compete: null,
+    friends_rank: null,
+    previous: null,
     wins: { ghost_wins: 0, competition_wins: 0 },
     ghost: null,
   };
@@ -877,6 +906,146 @@ async function build(
       ORDER BY w.distance DESC, w.local_date LIMIT 1`,
     [userId, Y0, upTo],
   );
+  // ── Compete, rank, last year ──────────────────────────────────────────
+  const P0 = `${year - 1}-01-01`;
+  const P1 = `${year - 1}-12-31`;
+  const sameDay = upTo.slice(5) === "02-29" ? "02-28" : upTo.slice(5);
+  const [compRows, duelRows, rankRows, prevTotals, prevDone] = await Promise.all([
+    db.query<{ n: number; wins: number; podiums: number }>(
+      `SELECT COUNT(*)::int AS n,
+              (COUNT(*) FILTER (WHERE c.winner = $1))::int AS wins,
+              (COUNT(*) FILTER (WHERE c.winner = $1 OR cu.placement BETWEEN 1 AND 3))::int AS podiums
+         FROM competition_users cu
+         JOIN competitions c ON c.id = cu.competition_id
+        WHERE cu.user_id = $1 AND cu.invite_status = 'accepted' AND c.ended
+          AND c.end_date BETWEEN $2::date AND $3::date`,
+      [userId, Y0, upTo],
+    ),
+    // Scored the way the Head-to-Head history scores them (`getMatchupHistory`):
+    // miles re-derived at 2 decimals, a blocked rival's duels hidden whole.
+    db.query<YearPerson & { won: number; lost: number; tied: number }>(
+      `WITH d AS (
+         SELECT m.rival_id,
+                ROUND(COALESCE((SELECT SUM(w.distance) FROM workouts w
+                                 WHERE w.user_id = m.user_id AND w.local_date = m.local_date
+                                   AND w.deleted_at IS NULL AND w.exclusion_reason IS NULL), 0)::numeric, 2) AS mine,
+                ROUND(COALESCE((SELECT SUM(w.distance) FROM workouts w
+                                 WHERE w.user_id = m.rival_id AND w.local_date = m.local_date
+                                   AND w.deleted_at IS NULL AND w.exclusion_reason IS NULL), 0)::numeric, 2) AS theirs
+           FROM h2h_matchups m
+          WHERE m.user_id = $1 AND m.resolved_at IS NOT NULL
+            AND m.local_date BETWEEN $2::date AND $3::date
+            AND NOT (m.rival_id = ANY($4::text[]))
+       )
+       SELECT ${PERSON},
+              (COUNT(*) FILTER (WHERE d.mine > d.theirs))::int AS won,
+              (COUNT(*) FILTER (WHERE d.mine < d.theirs))::int AS lost,
+              (COUNT(*) FILTER (WHERE d.mine = d.theirs))::int AS tied
+         FROM d JOIN users u ON u.user_id = d.rival_id
+        GROUP BY ${PERSON}
+        ORDER BY COUNT(*) DESC, u.user_id`,
+      [userId, Y0, upTo, blocked],
+    ),
+    db.query<{ of: number; rank: number }>(
+      `WITH crew AS (
+         SELECT $1::text AS user_id
+         UNION
+         SELECT CASE WHEN f.user_id = $1 THEN f.friend_id ELSE f.user_id END
+           FROM friendships f
+          WHERE (f.user_id = $1 OR f.friend_id = $1) AND f.status = 'accepted'
+       ), totals AS (
+         SELECT c.user_id,
+                COALESCE((SELECT SUM(w.distance) FROM workouts w
+                           WHERE w.user_id = c.user_id
+                             AND w.local_date BETWEEN $2::date AND $3::date
+                             AND ${counted}), 0) AS miles
+           FROM crew c
+          WHERE NOT (c.user_id = ANY($4::text[]))
+       )
+       SELECT (SELECT COUNT(*) FROM totals)::int AS of,
+              (SELECT COUNT(*) + 1 FROM totals t
+                WHERE t.miles > (SELECT miles FROM totals WHERE user_id = $1))::int AS rank`,
+      [userId, Y0, upTo, blocked],
+    ),
+    db.query<{ total: number; to_date: number; workouts: number }>(
+      `SELECT COALESCE(SUM(w.distance), 0)::float AS total,
+              COALESCE(SUM(w.distance) FILTER (WHERE w.local_date <= $4::date), 0)::float AS to_date,
+              COUNT(*)::int AS workouts
+         FROM workouts w
+        WHERE w.user_id = $1 AND w.local_date BETWEEN $2::date AND $3::date AND ${counted}`,
+      [userId, P0, P1, `${year - 1}-${sameDay}`],
+    ),
+    year - 1 >= YEAR_IN_REVIEW_FIRST_YEAR ? fetchDoneDaysBetween(userId, P0, P1) : Promise.resolve([]),
+  ]);
+  const duels = duelRows.reduce(
+    (a, r) => ({ won: a.won + Number(r.won), lost: a.lost + Number(r.lost), tied: a.tied + Number(r.tied) }),
+    { won: 0, lost: 0, tied: 0 },
+  );
+  const comps = Number(compRows[0]?.n ?? 0);
+  const compete: YearInReview["compete"] =
+    comps + duels.won + duels.lost + duels.tied > 0
+      ? {
+          competitions: comps,
+          competition_wins: Number(compRows[0]?.wins ?? 0),
+          podiums: Number(compRows[0]?.podiums ?? 0),
+          duels,
+          rival: duelRows[0]
+            ? {
+                ...person(duelRows[0]),
+                won: Number(duelRows[0].won),
+                lost: Number(duelRows[0].lost),
+                tied: Number(duelRows[0].tied),
+              }
+            : null,
+        }
+      : null;
+  const friendsRank: YearInReview["friends_rank"] =
+    Number(rankRows[0]?.of ?? 0) >= 2
+      ? { rank: Number(rankRows[0].rank), of: Number(rankRows[0].of) }
+      : null;
+  const previous: YearInReview["previous"] =
+    prevDone.length >= YEAR_IN_REVIEW_MIN_ACTIVE_DAYS
+      ? {
+          year: year - 1,
+          miles: r2(Number(prevTotals[0]?.total ?? 0)),
+          miles_to_date: r2(Number(prevTotals[0]?.to_date ?? 0)),
+          active_days: prevDone.length,
+          workouts: Number(prevTotals[0]?.workouts ?? 0),
+        }
+      : null;
+
+  // ── Best seven days, and the days of the week ─────────────────────────
+  const byDay = new Map(dayRows.map((r) => [dayOfYear(r.d), Number(r.miles)]));
+  const ymdOf = (i: number) => new Date(Date.UTC(year, 0, 1 + i)).toISOString().slice(0, 10);
+  let bestWeek: NonNullable<YearInReview["miles"]>["best_week"] = null;
+  const lastDay = dayOfYear(upTo);
+  for (let start = 0; start + 6 <= lastDay; start++) {
+    let sum = 0;
+    let days = 0;
+    for (let i = start; i < start + 7; i++) {
+      const m = byDay.get(i);
+      if (m) {
+        sum += m;
+        days++;
+      }
+    }
+    if (sum > 0 && (!bestWeek || r2(sum) > bestWeek.miles)) {
+      bestWeek = { start_date: ymdOf(start), end_date: ymdOf(start + 6), miles: r2(sum), days };
+    }
+  }
+  const weekdayMiles = new Array<number>(7).fill(0);
+  const weekdayDays = new Array<number>(7).fill(0);
+  for (const [i, m] of byDay) {
+    const dow = new Date(Date.UTC(year, 0, 1 + i)).getUTCDay();
+    weekdayMiles[dow] += m;
+    weekdayDays[dow]++;
+  }
+  const weekdays: YearInReview["weekdays"] = {
+    miles: weekdayMiles.map(r2),
+    days: weekdayDays,
+    top: weekdayMiles.indexOf(Math.max(...weekdayMiles)),
+  };
+
   let biggest: { date: string; miles: number } | null = null;
   for (const row of dayRows) {
     const miles = Number(row.miles);
@@ -906,6 +1075,7 @@ async function build(
       : null,
     biggest_day: biggest ? { date: (biggest as any).date, miles: r2((biggest as any).miles) } : null,
     best_month: bestMonth,
+    best_week: bestWeek,
     by_month: byMonth.map(r2),
   };
 
@@ -1137,6 +1307,10 @@ async function build(
         walks: Number(mapRoutes[0]?.n ?? 0) - Number(mapRoutes[0]?.runs ?? 0),
       },
     ),
+    weekdays,
+    compete,
+    friends_rank: friendsRank,
+    previous,
     ghost:
       Number(ghostRows[0]?.wins ?? 0) > 0 && ghostRows[0].d
         ? {

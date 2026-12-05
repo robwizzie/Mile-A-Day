@@ -98,6 +98,7 @@ enum ShareTemplate: String, CaseIterable, Identifiable {
     case yearSummary, yearMiles, yearSplit, yearStreak, yearCalendar, yearFastest, yearPersona
     case yearMedals, yearCrew, yearNudges, yearBuddy, yearMap, yearFlamey, yearPhotos
     case yearCard, yearLongest, yearGhost
+    case yearVersus, yearBest, yearWeekday, yearCompete, yearRank
 
     var id: String { rawValue }
 
@@ -114,7 +115,8 @@ enum ShareTemplate: String, CaseIterable, Identifiable {
         case .recordStory: return .record
         case .yearSummary, .yearMiles, .yearSplit, .yearStreak, .yearCalendar, .yearFastest, .yearPersona,
              .yearMedals, .yearCrew, .yearNudges, .yearBuddy, .yearMap, .yearFlamey, .yearPhotos,
-             .yearCard, .yearLongest, .yearGhost:
+             .yearCard, .yearLongest, .yearGhost,
+             .yearVersus, .yearBest, .yearWeekday, .yearCompete, .yearRank:
             return .year
         }
     }
@@ -164,6 +166,11 @@ enum ShareTemplate: String, CaseIterable, Identifiable {
         case .yearCard: return "Your card"
         case .yearLongest: return "Longest day"
         case .yearGhost: return "Ghost races"
+        case .yearVersus: return "Year over year"
+        case .yearBest: return "Best week"
+        case .yearWeekday: return "Your day"
+        case .yearCompete: return "Competing"
+        case .yearRank: return "Among friends"
         }
     }
 
@@ -184,7 +191,8 @@ enum ShareTemplate: String, CaseIterable, Identifiable {
              .medalStory, .recordStory,
              .yearSummary, .yearMiles, .yearSplit, .yearStreak, .yearCalendar, .yearFastest, .yearPersona,
              .yearMedals, .yearCrew, .yearNudges, .yearBuddy, .yearMap, .yearFlamey, .yearPhotos,
-             .yearCard, .yearLongest, .yearGhost:
+             .yearCard, .yearLongest, .yearGhost,
+             .yearVersus, .yearBest, .yearWeekday, .yearCompete, .yearRank:
             return false
         default:
             return true
@@ -395,7 +403,8 @@ struct ShareCardView: View {
                 RecordShareCard(content: content, format: format)
             case .yearSummary, .yearMiles, .yearSplit, .yearStreak, .yearCalendar, .yearFastest, .yearPersona,
                  .yearMedals, .yearCrew, .yearNudges, .yearBuddy, .yearMap, .yearFlamey, .yearPhotos,
-                 .yearCard, .yearLongest, .yearGhost:
+                 .yearCard, .yearLongest, .yearGhost,
+             .yearVersus, .yearBest, .yearWeekday, .yearCompete, .yearRank:
                 if let year = content.year, let slide = template.yearSlide {
                     YearCard(slide: slide, content: year)
                 }

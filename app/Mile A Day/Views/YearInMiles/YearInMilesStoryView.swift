@@ -45,7 +45,7 @@ struct YearInMilesStoryView: View {
         switch slide {
         case .intro: return 6
         case .calendar, .map, .summary: return 11
-        case .miles, .medals, .photos, .buddy, .crew, .fastest, .longest: return 9
+        case .miles, .medals, .photos, .buddy, .crew, .fastest, .longest, .best, .compete: return 9
         default: return 8
         }
     }
