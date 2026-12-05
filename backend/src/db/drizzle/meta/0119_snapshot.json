@@ -1,6 +1,6 @@
 {
-  "id": "37d1b6e7-dc62-4c0d-bb5f-b27b6a97ef73",
-  "prevId": "160d693c-a527-4288-8e8c-512efb366d00",
+  "id": "625cc898-4a45-4c5a-bd7c-8d68c2deb340",
+  "prevId": "33472851-1089-4642-b251-9a2979ad9dfe",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -5294,6 +5294,80 @@
       "policies": {},
       "checkConstraints": {},
       "isRLSEnabled": false
+    },
+    "public.flamey_change_log": {
+      "name": "flamey_change_log",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "bigserial",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "kind": {
+          "name": "kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "idx_flamey_change_log_user_created": {
+          "name": "idx_flamey_change_log_user_created",
+          "columns": [
+            {
+              "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "first"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "flamey_change_log_user_id_users_user_id_fk": {
+          "name": "flamey_change_log_user_id_users_user_id_fk",
+          "tableFrom": "flamey_change_log",
+          "tableTo": "users",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "columnsTo": [
+            "user_id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": true
     },
     "public.flamey_outfits": {
       "name": "flamey_outfits",
@@ -14212,6 +14286,60 @@
         }
       },
       "isRLSEnabled": false
+    },
+    "public.year_in_miles_push_log": {
+      "name": "year_in_miles_push_log",
+      "schema": "",
+      "columns": {
+        "user_id": {
+          "name": "user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "year": {
+          "name": "year",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "sent_at": {
+          "name": "sent_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "year_in_miles_push_log_user_id_users_user_id_fk": {
+          "name": "year_in_miles_push_log_user_id_users_user_id_fk",
+          "tableFrom": "year_in_miles_push_log",
+          "tableTo": "users",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "columnsTo": [
+            "user_id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "year_in_miles_push_log_pkey": {
+          "name": "year_in_miles_push_log_pkey",
+          "columns": [
+            "user_id",
+            "year"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": true
     }
   },
   "enums": {},

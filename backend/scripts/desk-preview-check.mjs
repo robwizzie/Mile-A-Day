@@ -17,6 +17,16 @@ for (const f of fs.readdirSync(src).filter((f) => f.endsWith(".py") && f !== "ma
     bad++;
   }
 }
+// The boards' Python can't slice a tuple with a step (x[::2] raises
+// NotImplementedError and the box shows its crash screen): index instead.
+for (const f of fs.readdirSync(src).filter((f) => f.endsWith(".py"))) {
+  fs.readFileSync(path.join(src, f), "utf8").split("\n").forEach((line, i) => {
+    if (/\[[^\[\]:'"]*:[^\[\]:'"]*:[^\[\]'"]*\]/.test(line.replace(/#.*$/, ""))) {
+      console.log(`FAIL  ${f}:${i + 1} slices with a step (not supported on the board for tuples)`);
+      bad++;
+    }
+  });
+}
 // The laundry plug script the remote hands out must be the one in desk/laundry.
 {
   const a = fs.readFileSync(path.join(root, "desk/laundry/mad-laundry.js"));

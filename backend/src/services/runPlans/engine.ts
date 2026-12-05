@@ -3871,6 +3871,8 @@ export interface FlexChange {
   local_date: string;
   before_title: string | null;
   after: Day;
+  /** Additive (Dec 5 2026): why this day changes, in plain words, for the confirm step. */
+  why?: string;
 }
 export interface FlexOption {
   id: string;
@@ -3879,7 +3881,9 @@ export interface FlexOption {
   reason: string;
   day: Day;
   changes: FlexChange[];
-  dropped: { local_date: string; title: string; distance_mi: number }[];
+  dropped: { local_date: string; title: string; distance_mi: number; why?: string }[];
+  /** Additive (Dec 5 2026): each Monday-week the option touches, planned miles before and after. */
+  weeks?: { monday: string; before_mi: number; after_mi: number }[];
   warnings: string[];
   recommended: boolean;
   /** Additive: the code's score (top = recommended). */
@@ -3909,6 +3913,8 @@ interface FlexItem {
 }
 interface Arrangement {
   assign: Map<string, Day | null>;
+  /** Slot date → the date its session came from. */
+  from: Map<string, string>;
   dropped: FlexItem[];
   moved: number;
   longBesideHard: number;
@@ -3918,9 +3924,31 @@ const KIND_WORD: Record<string, string> = { intervals: "intervals", tempo: "temp
 const capFirst = (x: string) => x.charAt(0).toUpperCase() + x.slice(1);
 const listWords = (xs: string[]) => (xs.length <= 1 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`);
 
+/** Why a pick changes another day, in plain words (Dec 5 2026). */
+function changeWhy(d: string, before: Day | null, after: Day, from: string | null, pick: string, kept: Set<FlexItem>): string {
+  const wd = (x: string) => weekdayName(x);
+  if (!isRun(after.kind)) return after.flex_rest ? "A rest day." : "Rest day on your schedule.";
+  if (from && from !== d) {
+    const head = from === pick ? `Was ${wd(pick)}'s run; your pick takes that day.` : `Moves from ${wd(from)} so the week still fits around your pick.`;
+    return after.is_hard ? `${head} Hard days stay at least a day apart.` : head;
+  }
+  if (from === d && before) {
+    if (Boolean(after.spec.recovery) !== Boolean(before.spec.recovery)) {
+      return after.spec.recovery ? "Now the day after a hard run, so it's an easy recovery run." : "No longer the day after a hard run, so a normal easy run.";
+    }
+    if (after.distance_mi > before.distance_mi + 0.01) return "Picks up easy miles that no longer fit on another day.";
+    return "Adjusted to fit around your pick.";
+  }
+  const moved = [...kept][0];
+  return moved
+    ? `Its run moved to make room; ${moved.day.title}'s miles go here as easy running, so the day keeps a run.`
+    : "Its run moved to make room; an easy run keeps this day a run day.";
+}
+
 /**
- * A day's options on a flexible plan, pure. Worked over `date`'s week from
- * max(today, Monday): slots = those days minus `date`, locked days
+ * A day's options on a flexible plan, pure. Worked from max(today, `date`'s
+ * Monday) to the later of that Sunday and today + 6 (the next 7 days, Dec 5
+ * 2026): slots = those days minus `date`, locked days
  * (`flex_locked`, the runner's picks), races and done days; items = the
  * unlocked, not-done run days in that range. Locked days stay put and count
  * as fixed neighbours (back-to-back hard, spike). Every option's day comes
@@ -3942,8 +3970,14 @@ export function flexOptions(input: FlexInput): FlexOption[] {
   const days = vctx.days;
   const monday = weekStart(date);
   const sunday = addDays(monday, 6);
-  // Plan ahead (§9): the whole week from today on, not just `date` onward.
-  const span = dateRange(vctx.today > monday ? vctx.today : monday, sunday);
+  // Plan ahead (§9): the whole week from today on, not just `date` onward. And the NEXT 7 DAYS, not
+  // just to Sunday (Dec 5 2026): stopping at Sunday treated Monday as untouchable, so a session pushed
+  // to Sunday beside Monday's tempo was dropped instead of Monday's tempo moving a day. Next week's
+  // days only make room: their sessions are never offered or pulled into this week, and this week's
+  // never leave it (`arrangements`).
+  const spanStart = vctx.today > monday ? vctx.today : monday;
+  const spanEnd = addDays(vctx.today, 6) > sunday ? addDays(vctx.today, 6) : sunday;
+  const span = dateRange(spanStart, spanEnd);
   const doneOn = (d: string, day: Day) => runs.filter((r) => r.local_date === d).reduce((a, r) => a + r.distance_mi, 0) >= day.distance_mi * DONE_FRACTION;
   // The runner's picks stay put (like a race); `date` itself is being decided again.
   const locked = new Set(span.filter((d) => d !== date && days.get(d)?.flex_locked));
@@ -3959,7 +3993,8 @@ export function flexOptions(input: FlexInput): FlexOption[] {
   // A race stays on its date: neither moved nor replaced.
   const pinned = new Set(allItems.filter((i) => i.day.kind === "race" && !i.day.spec?.test).map((i) => i.date));
   const items = allItems.filter((i) => !pinned.has(i.date));
-  const slots = span.filter((d) => d !== date && !pinned.has(d) && !locked.has(d) && !done.has(d));
+  // Only days the plan has (a span past its horizon has none to fill).
+  const slots = span.filter((d) => d !== date && days.has(d) && !pinned.has(d) && !locked.has(d) && !done.has(d));
   const stored = days.get(date) ?? null;
   const meta = (d: Day | null) => ({ phase: d?.phase ?? "rolling", week_index: d?.week_index ?? 0, flex: false });
   const walkOn = (d: string) => buildDay({ kind: "walk" }, bctx, meta(days.get(d) ?? stored));
@@ -4015,12 +4050,18 @@ export function flexOptions(input: FlexInput): FlexOption[] {
           const x = kindOn(d, todayDay, a);
           if (x?.kind === "long" && (isHardOn(addDays(d, -1), todayDay, a) || isHardOn(addDays(d, 1), todayDay, a))) lbh++;
         }
-        out.push({ assign: a, dropped, moved, longBesideHard: lbh });
+        const from = new Map<string, string>();
+        for (const it of order) from.set(at.get(it)!, it.date);
+        out.push({ assign: a, from, dropped, moved, longBesideHard: lbh });
         return;
       }
       const it = order[k];
       for (const d of slots) {
         if (assign.get(d) || !allows(d, it.day)) continue;
+        // This week's sessions stay in this week; next week's only shift inside next week to make room
+        // (David, Dec 5 2026: get the time trial in on Sunday, move Monday's tempo, never pull next
+        // week's runs into this one).
+        if ((it.date <= sunday) !== (d <= sunday)) continue;
         const x = fit(d, it.day);
         if (x.is_hard && (isHardOn(addDays(d, -1), todayDay, assign) || isHardOn(addDays(d, 1), todayDay, assign))) continue;
         assign.set(d, x);
@@ -4039,7 +4080,12 @@ export function flexOptions(input: FlexInput): FlexOption[] {
     const all = arrangements(remaining, todayDay, []);
     if (all.length) return all;
     const prio = (it: FlexItem) => (it.day.spec.recovery ? 0 : it.day.spec.medium_long ? 2 : 1);
-    const nonKey = remaining.filter((i) => !i.day.is_key).sort((a, b) => prio(a) - prio(b) || b.date.localeCompare(a.date));
+    // Sessions only move inside their own week, so drop from the week that has more sessions than days.
+    const thisWeek = (d: string) => d <= sunday;
+    const over = (wk: boolean) => remaining.filter((i) => thisWeek(i.date) === wk).length > slots.filter((d) => thisWeek(d) === wk).length;
+    const overThis = over(true), overNext = over(false);
+    const crowded = (it: FlexItem) => (thisWeek(it.date) ? overThis : overNext);
+    const nonKey = remaining.filter((i) => !i.day.is_key).sort((a, b) => Number(crowded(b)) - Number(crowded(a)) || prio(a) - prio(b) || b.date.localeCompare(a.date));
     const keys = remaining.filter((i) => i.day.is_key);
     for (let k = 1; k <= nonKey.length; k++) {
       const drop = nonKey.slice(0, k);
@@ -4073,6 +4119,8 @@ export function flexOptions(input: FlexInput): FlexOption[] {
   const ordered = anchorItem ? [anchorItem, ...items.filter((i) => i !== anchorItem)] : items;
   const slug = (x: string) => x.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
   for (const it of ordered) {
+    // Only this week's sessions can be picked; next week's days are there to make room.
+    if (it.date > sunday) continue;
     const key = `${it.day.kind}|${it.day.title}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -4107,14 +4155,37 @@ export function flexOptions(input: FlexInput): FlexOption[] {
     const arrs = arrange(remaining, c.day);
     for (const arr of arrs.slice(0, MAX_FLEX_ATTEMPTS)) {
       const assign = new Map(arr.assign);
+      // A run day never becomes a walk because its session moved or didn't fit (Dec 4 2026: picking
+      // Saturday's recovery run dropped the time trial and turned Sunday, a run day on a 7-run plan,
+      // into a walk, losing its miles). It gets an easy run instead: a dropped session's miles first
+      // (largest first), else what was planned there, under the easy cap and the spike limit. Only an
+      // explicit rest pick or a rest-constraint day leaves a run day without a run.
+      const pool = [...arr.dropped].sort((a, b) => b.day.distance_mi - a.day.distance_mi);
+      const kept = new Set<FlexItem>();
+      for (const d of slots) {
+        if (assign.get(d)) continue;
+        const before = days.get(d);
+        if (!before || !isRun(before.kind) || constraintFor(sch, d) === "rest") continue;
+        const take = pool[0];
+        const cap = Math.min(weekLong > 0 ? round025(weekLong * EASY_MAX) : Infinity, spikeLimit(d, histWith(c.day, assign)));
+        const mi = Math.floor(Math.min(take ? take.day.distance_mi : before.distance_mi, cap) * 4 + 1e-9) / 4;
+        if (mi < MIN_RUN_MI) continue;
+        const easy = fit(d, buildDay({ kind: "easy", distance_mi: mi }, bctx, meta(before)));
+        if (!allows(d, easy)) continue;
+        assign.set(d, easy);
+        if (take) (kept.add(take), pool.shift());
+      }
       // Easy days take the recovery role when they follow a hard day (and lose it when they don't).
       for (const [d, x] of assign) {
         if (!x || x.kind !== "easy" || x.spec.own_run) continue;
         const want = isHardOn(addDays(d, -1), c.day, assign);
+        // Only a day that moved, or whose day-before changed hardness, is re-labelled: a day the pick
+        // didn't touch is never shown as changed (Dec 5 2026, next 7 days).
+        if (arr.from.get(d) === d && want === Boolean(days.get(addDays(d, -1))?.is_hard)) continue;
         if (Boolean(x.spec.recovery) !== want) assign.set(d, buildDay({ ...x.spec, recovery: want ? true : null, note: null }, bctx, meta(x)));
       }
       // Dropped easy miles: onto the remaining easy days, each under its cap and spike limit.
-      let carry = round025(arr.dropped.filter((i) => !i.day.is_key).reduce((a, i) => a + i.day.distance_mi, 0));
+      let carry = round025(arr.dropped.filter((i) => !i.day.is_key && !kept.has(i)).reduce((a, i) => a + i.day.distance_mi, 0));
       for (const d of slots) {
         if (carry < 0.25) break;
         const x = assign.get(d);
@@ -4132,7 +4203,22 @@ export function flexOptions(input: FlexInput): FlexOption[] {
         if (before && before.kind === after.kind && before.title === after.title && Math.abs(before.distance_mi - after.distance_mi) < 0.005) continue;
         changes.push({ local_date: d, before_title: before?.title ?? null, after });
       }
-      const dropped = arr.dropped.map((i) => ({ local_date: i.date, title: i.day.title, distance_mi: i.day.distance_mi }));
+      // Why each other day changes (the confirm step shows it; nothing applies until the runner says yes).
+      for (const ch of changes) ch.why = changeWhy(ch.local_date, days.get(ch.local_date) ?? null, ch.after, arr.from.get(ch.local_date) ?? null, date, kept);
+      const dropped = arr.dropped.map((i) => ({
+        local_date: i.date,
+        title: i.day.title,
+        distance_mi: i.day.distance_mi,
+        why: i.day.is_hard
+          ? "No safe day left for it in the next 7 days: two hard days never go back to back."
+          : "No day left for it in the next 7 days.",
+      }));
+      const touched = new Map<string, Day>([[date, c.day], ...changes.map((x): [string, Day] => [x.local_date, x.after])]);
+      const weeks = [...new Set([...touched.keys()].map(weekStart))].sort().map((mon) => {
+        const ds = dateRange(mon, addDays(mon, 6));
+        const mi = (pick: (d: string) => Day | null | undefined) => round2(ds.reduce((a, d) => { const x = pick(d); return a + (x && isRun(x.kind) ? x.distance_mi : 0); }, 0));
+        return { monday: mon, before_mi: mi((d) => days.get(d)), after_mi: mi((d) => touched.get(d) ?? days.get(d)) };
+      });
       // Every pick locks its date (§9).
       let today: Day = { ...c.day, flex_locked: true };
       if (arr.dropped.length || carry >= 0.25) {
@@ -4167,9 +4253,9 @@ export function flexOptions(input: FlexInput): FlexOption[] {
       const droppedKeys = arr.dropped.filter((i) => i.day.is_key);
       if (droppedKeys.length) {
         score -= 3;
-        for (const k of droppedKeys) warnings.push(`${capFirst(KIND_WORD[k.day.kind] ?? k.day.title)} doesn't fit this week.`);
+        for (const k of droppedKeys) warnings.push(`${capFirst(KIND_WORD[k.day.kind] ?? k.day.title)} doesn't fit in the next 7 days.`);
       }
-      if (carry >= 0.25) warnings.push(`${fmtMi(carry)} mi of easy running doesn't fit this week; it stays on your zone 2 balance.`);
+      if (carry >= 0.25) warnings.push(`${fmtMi(carry)} mi of easy running doesn't fit in the next 7 days; it stays on your zone 2 balance.`);
       // Cramming: three or more key sessions on consecutive days (legal, but the week is squeezed).
       const seq = [date, ...slots].sort();
       let runLen = 0;
@@ -4198,6 +4284,7 @@ export function flexOptions(input: FlexInput): FlexOption[] {
         day: today,
         changes,
         dropped,
+        weeks,
         warnings,
         recommended: false,
         score,
@@ -4212,7 +4299,7 @@ export function flexOptions(input: FlexInput): FlexOption[] {
   const keeps = opts.filter((o) => !(o.day.flex_dropped ?? []).some((x) => x.is_key));
   if (keyKinds.length && keeps.length === 1) {
     keeps[0].score += 3;
-    keeps[0].reason = `${keeps[0].reason} It's the only choice that keeps every key session this week.`.trim();
+    keeps[0].reason = `${keeps[0].reason} It's the only choice that keeps every key session in the next 7 days.`.trim();
   }
   if (!opts.length) return [];
   let top = opts[0];

@@ -1,2 +1,0 @@
-ALTER TABLE "club_members" ADD COLUMN "post_alerts" boolean DEFAULT false NOT NULL;--> statement-breakpoint
-ALTER TABLE "notification_settings" ADD COLUMN "club_notifications_enabled" boolean DEFAULT true;

@@ -307,7 +307,7 @@ Phases 1 and 2 are separate pull requests but should launch together. A club wit
 
 ## Build status
 
-Phase 1 backend, on `claude/run-clubs-backend` (migration 0117, `clubService.ts`, `scripts/clubs-check.mjs`):
+Phase 1 backend, on `claude/run-clubs-backend` (migration 0119, `clubService.ts`, `scripts/clubs-check.mjs`):
 
 | Piece | State |
 |---|---|
@@ -319,9 +319,9 @@ Phase 1 backend, on `claude/run-clubs-backend` (migration 0117, `clubService.ts`
 | Reports, blocks, account deletion | Built |
 | MAD Run Club seed | Built. The photo is left empty: the app draws its own logo for the official club |
 | Club photo upload | Built |
-| Club feed: share, un-share, staff removal, open, hype and comment | Built (migration 0118). Posts are shared into a club, so no post read other than direct access changed |
+| Club feed: share, un-share, staff removal, open, hype and comment | Built. Posts are shared into a club, so no post read other than direct access changed |
 | Club-only posts (not on the author's own feed) | Not built, on purpose |
-| Push when someone posts in your club | Built, opt-in per club (`post_alerts`, migration 0119) |
+| Push when someone posts in your club | Built, opt-in per club (`post_alerts`) |
 | Pushes (join request, invite, approval) | Built. Sent only to builds that declare `run_clubs_v1`, so nothing goes out until the iOS app ships |
 | Public club page for the website | Not built (phase 4) |
 

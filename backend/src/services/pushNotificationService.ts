@@ -212,6 +212,9 @@ export type NotificationType =
   // Saturday-evening "your week" (weeklyRecapService). Gated per device on
   // weekly_recap_v1 at the candidate query — no shipped build routes it.
   | "weekly_recap"
+  // "Your Year in Miles is here" (yearInMilesPushService): once per user per
+  // year, claimed in year_in_miles_push_log, only to year_in_miles_v1 devices.
+  | "year_in_miles"
   // Streak tokens (gated by per-user enrollment + the STREAK_FEATURES_DISABLED
   // kill switch; none are high-priority, so quiet hours apply automatically).
   | "streak_double_down"
@@ -568,6 +571,9 @@ const CAP_EXEMPT_TYPES: NotificationType[] = [
   // yours. A capped one would be parked for the next morning's digest — i.e.
   // delivered in a week it isn't about.
   "weekly_recap",
+  // Your own year, once a year (claimed per user+year): bounded by
+  // construction, and a capped one would arrive as a line in a digest.
+  "year_in_miles",
   // What today's challenge is, once each morning (claimed per user+day). Folded
   // into a digest it says nothing: the whole point is knowing before you go out.
   "daily_challenge",
@@ -1219,6 +1225,7 @@ const DIGEST_LABELS: Partial<Record<NotificationType, [string, string]>> = {
   streak_lost: ["streak update", "streak updates"],
   streak_broken: ["streak update", "streak updates"],
   weekly_recap: ["weekly recap", "weekly recaps"],
+  year_in_miles: ["Year in Miles", "Year in Miles"],
 };
 
 /**
