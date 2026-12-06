@@ -184,6 +184,7 @@ export const listEfforts = wrap(async (req) => {
 });
 export const getEffort = wrap(async (req) => svc.getEffort(req.userId!, String(req.params.workoutId)));
 export const rateEffort = wrap(async (req) => svc.rateEffort(req.userId!, String(req.params.workoutId), req.body ?? {}, todayOf(req)));
+export const noteEffort = wrap(async (req) => svc.noteEffort(req.userId!, String(req.params.workoutId), req.body ?? {}, todayOf(req)));
 
 // ─── Coach settings ──────────────────────────────────────────────────────
 export const patchCoachSettings = wrap(async (req) => {

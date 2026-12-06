@@ -53,6 +53,7 @@ router.post("/effort", c.submitEffort);
 router.get("/effort", c.listEfforts);
 router.get("/effort/:workoutId", c.getEffort);
 router.post("/effort/:workoutId/rating", c.rateEffort);
+router.post("/effort/:workoutId/note", c.noteEffort);
 
 router.patch("/coach/settings", c.patchCoachSettings);
 router.post("/coach/anthropic-consent", c.anthropicConsent);

@@ -8,6 +8,7 @@ import {
 } from "./streakFeatureCore.js";
 import { userOffsetMinutesSql } from "./dailyResetTime.js";
 import { getBlockedIds } from "./moderationService.js";
+import { OWNER_NOT_PRIVATE_SQL } from "./visibilityService.js";
 import { isPlusActive } from "./plusService.js";
 import { perfectMonths } from "./monthlyFlames.js";
 import { clientOwnedItemIds, ownedFlameyItemIds } from "./flameyCatalog.js";
@@ -46,6 +47,12 @@ const MAP_CELL_DEG = 0.001;
 const MAP_HALF_SPAN_DEG = 0.12;
 /** Coarse bucket that counts as one "place" (≈ 28 km). */
 const MAP_PLACE_DEG = 0.25;
+/** People on each nudge leaderboard. */
+const NUDGE_BOARD_MAX = 5;
+/** Friends on the friends list (the user's own row is always added). */
+const FRIENDS_LIST_MAX = 20;
+/** Ghost races sent to the phone, newest first. */
+const GHOST_RACES_MAX = 30;
 
 /**
  * A year of nudges, as the INBOX rows they left (recipient = `user_id`,
@@ -110,9 +117,20 @@ export interface YearInReview {
       date: string;
       workout_type: string;
       duration_seconds: number;
+      calories: number;
     } | null;
-    biggest_day: { date: string; miles: number } | null;
+    /** `workouts`…`walked` are additive: what that day was made of. */
+    biggest_day: {
+      date: string;
+      miles: number;
+      workouts: number;
+      duration_seconds: number;
+      ran: number;
+      walked: number;
+    } | null;
     best_month: { month: number; miles: number } | null;
+    /** The best seven days in a row (any seven, not a calendar week). */
+    best_week: { start_date: string; end_date: string; miles: number; days: number } | null;
     /** January → December. */
     by_month: number[];
   } | null;
@@ -128,6 +146,12 @@ export interface YearInReview {
   calendar: {
     /** One char per day of the year: 1 goal met, 2 covered by a token, 0 missed, . not yet. */
     days: string;
+    /**
+     * What the user did each day, one char per day like `days`: r ran, w walked,
+     * b both, . no workout. Every counted workout of the day, whether or not the
+     * goal was met; a client colours a done day by it. Absent on older servers.
+     */
+    kinds: string;
     days_in_year: number;
     days_elapsed: number;
     active_days: number;
@@ -174,6 +198,14 @@ export interface YearInReview {
     hypes_received: number;
     top_hyped: (YearPerson & { count: number }) | null;
     top_fan: (YearPerson & { count: number }) | null;
+    /** Up to five each, most first (`top_hyped`/`top_fan` are their first rows). */
+    hyped: (YearPerson & { count: number })[];
+    fans: (YearPerson & { count: number })[];
+    /** Different people hyped / who hyped the user. */
+    people_hyped: number;
+    people_who_hyped: number;
+    /** The local day the user sent the most hypes. */
+    biggest_day: { date: string; count: number } | null;
     friends_made: number;
     brought_in: number;
     brought_in_all_time: number;
@@ -184,6 +216,13 @@ export interface YearInReview {
     /** Nudges after which that friend logged a workout within the day. */
     landed: number;
     top_nudged: (YearPerson & { count: number }) | null;
+    /**
+     * Additive. Up to five each, most first: the friends the user nudged most
+     * (`top_nudged` is its first row) and the friends who nudged the user
+     * most. Current friends only, never a blocked account.
+     */
+    top_nudged_list: (YearPerson & { count: number })[];
+    top_nudgers: (YearPerson & { count: number })[];
   } | null;
   flamey: {
     name: string | null;
@@ -227,6 +266,60 @@ export interface YearInReview {
     /** Where most of it happened: the window a map should open on. */
     focus: { min_lat: number; max_lat: number; min_lng: number; max_lng: number };
   } | null;
+  /** Sunday → Saturday. `days` = days of that weekday with a counted workout. */
+  weekdays: { miles: number[]; days: number[]; top: number } | null;
+  /** Competitions finished this year and resolved Head-to-Head duels. Null without either. */
+  compete: {
+    competitions: number;
+    competition_wins: number;
+    /** Finished first, second or third. */
+    podiums: number;
+    duels: { won: number; lost: number; tied: number };
+    /** Whoever the user duelled most. */
+    rival: (YearPerson & { won: number; lost: number; tied: number }) | null;
+  } | null;
+  /** Place by counted miles among the user and their friends. Null with no friends. */
+  friends_rank: {
+    rank: number;
+    of: number;
+    /**
+     * Additive. The user and their friends in order of counted miles, each
+     * with their place and their `miles` for the year (the owner asked for
+     * the totals on the slide). Left out, not shown as zero: a friend whose
+     * workouts are private, and a friend with no miles this year. `rank` is
+     * the place among everyone counted in `of`, so places can skip. Capped at
+     * `FRIENDS_LIST_MAX` friends plus the user's own row (`is_me`).
+     */
+    friends: (YearPerson & { rank: number; is_me: boolean; miles: number })[];
+  } | null;
+  /** The year before, when it was a year at all. */
+  previous: {
+    year: number;
+    miles: number;
+    /** Its miles up to the same day of the year (= `miles` for a finished year). */
+    miles_to_date: number;
+    active_days: number;
+    workouts: number;
+  } | null;
+  /**
+   * Injury mode this year (`streak_pauses`). Null for anyone who never paused:
+   * the story then says nothing about it at all.
+   */
+  comeback: {
+    pauses: number;
+    /** Paused days inside the year. */
+    days: number;
+    /** The streak that was kept waiting (the longest, with several pauses). */
+    frozen_streak: number;
+    first_day: string;
+    /** The latest day the user came back, when they have. */
+    back_on: string | null;
+    /** A pause is still open (never true for a finished year). */
+    still_paused: boolean;
+    /** Counted miles logged, and days with any, while paused. */
+    miles: number;
+    days_moved: number;
+  } | null;
   wins: { ghost_wins: number; competition_wins: number };
   /**
    * Ghost races WON (the only ones recorded: `ghost_margin_seconds` is written
@@ -238,6 +331,27 @@ export interface YearInReview {
     best_date: string;
     /** Wins against a FRIEND's ghost rather than the user's own. */
     friend_wins: number;
+    /**
+     * Additive. The year's finished races that have a ghost time, newest
+     * first (capped). A race the app recorded as lost is here too, with
+     * `won: false`; `wins` above stays the count of wins.
+     */
+    races: {
+      date: string;
+      workout_type: string;
+      /** The whole workout the race was part of (the race itself is one mile). */
+      workout_miles: number;
+      /** The user's mile and the ghost's, in seconds. */
+      seconds: number;
+      ghost_seconds: number;
+      /** Signed: positive = won by. */
+      margin_seconds: number;
+      won: boolean;
+      /** The ghost was a friend's mile. */
+      friend_ghost: boolean;
+      /** That friend, while they are still a friend, not blocked and not private. */
+      friend: YearPerson | null;
+    }[];
   } | null;
 }
 
@@ -540,14 +654,21 @@ async function build(
     photos: null,
     buddy: null,
     map: null,
+    weekdays: null,
+    compete: null,
+    friends_rank: null,
+    previous: null,
+    comeback: null,
     wins: { ghost_wins: 0, competition_wins: 0 },
     ghost: null,
   };
 
   const [doneDays, dayRows] = await Promise.all([
     fetchDoneDaysBetween(userId, Y0, upTo),
-    db.query<{ d: string; miles: number }>(
-      `SELECT to_char(w.local_date, 'YYYY-MM-DD') AS d, SUM(w.distance)::float AS miles
+    db.query<{ d: string; miles: number; n: number; secs: number; ran: number }>(
+      `SELECT to_char(w.local_date, 'YYYY-MM-DD') AS d, SUM(w.distance)::float AS miles,
+              COUNT(*)::int AS n, COALESCE(SUM(w.total_duration), 0)::float AS secs,
+              COALESCE(SUM(w.distance) FILTER (WHERE w.workout_type = 'running'), 0)::float AS ran
          FROM workouts w WHERE ${inYear} GROUP BY 1`,
       [userId, Y0, upTo],
     ),
@@ -674,14 +795,28 @@ async function build(
       [userId, T0, T1, base.off],
     ),
     db.query<{ n: number }>(`SELECT COUNT(*)::int AS n FROM users`),
-    db.query<{ sent: number; received: number }>(
-      `SELECT (SELECT COUNT(*) FROM hype_log h
+    db.query<{ sent: number; received: number; people: number; hypers: number; day: string | null; day_n: number | null }>(
+      `SELECT (SELECT COUNT(DISTINCT h.target_id) FROM hype_log h
+                WHERE h.sender_id = $1 AND h.target_id <> $1
+                  AND h.created_at >= $2::timestamptz AND h.created_at < $3::timestamptz)::int AS people,
+              (SELECT COUNT(DISTINCT h.sender_id) FROM hype_log h
+                WHERE h.target_id = $1 AND h.sender_id <> $1
+                  AND h.created_at >= $2::timestamptz AND h.created_at < $3::timestamptz)::int AS hypers,
+              b.d AS day, b.n AS day_n,
+              (SELECT COUNT(*) FROM hype_log h
                 WHERE h.sender_id = $1 AND h.target_id <> $1
                   AND h.created_at >= $2::timestamptz AND h.created_at < $3::timestamptz)::int AS sent,
               (SELECT COUNT(*) FROM hype_log h
                 WHERE h.target_id = $1 AND h.sender_id <> $1
-                  AND h.created_at >= $2::timestamptz AND h.created_at < $3::timestamptz)::int AS received`,
-      [userId, T0, T1],
+                  AND h.created_at >= $2::timestamptz AND h.created_at < $3::timestamptz)::int AS received
+         FROM (SELECT 1) one
+         LEFT JOIN LATERAL (
+           SELECT to_char(h.created_at + $4::int * INTERVAL '1 minute', 'YYYY-MM-DD') AS d, COUNT(*)::int AS n
+             FROM hype_log h
+            WHERE h.sender_id = $1 AND h.target_id <> $1
+              AND h.created_at >= $2::timestamptz AND h.created_at < $3::timestamptz
+            GROUP BY 1 ORDER BY n DESC, d LIMIT 1) b ON TRUE`,
+      [userId, T0, T1, base.off],
     ),
     db.query<YearPerson & { n: number }>(
       `SELECT ${PERSON}, COUNT(*)::int AS n
@@ -689,7 +824,7 @@ async function build(
         WHERE h.sender_id = $1 AND h.target_id <> $1
           AND h.created_at >= $2::timestamptz AND h.created_at < $3::timestamptz
           AND NOT (u.user_id = ANY($4::text[]))
-        GROUP BY ${PERSON} ORDER BY n DESC, u.user_id LIMIT 1`,
+        GROUP BY ${PERSON} ORDER BY n DESC, u.user_id LIMIT 5`,
       [userId, T0, T1, blocked],
     ),
     db.query<YearPerson & { n: number }>(
@@ -698,7 +833,7 @@ async function build(
         WHERE h.target_id = $1 AND h.sender_id <> $1
           AND h.created_at >= $2::timestamptz AND h.created_at < $3::timestamptz
           AND NOT (u.user_id = ANY($4::text[]))
-        GROUP BY ${PERSON} ORDER BY n DESC, u.user_id LIMIT 1`,
+        GROUP BY ${PERSON} ORDER BY n DESC, u.user_id LIMIT 5`,
       [userId, T0, T1, blocked],
     ),
     db.query<{ friends: number; brought: number; brought_all: number }>(
@@ -869,19 +1004,301 @@ async function build(
       WHERE ${inYear} AND w.ghost_margin_seconds > 0`,
     [userId, Y0, upTo],
   );
-  const longestRows = await db.query<{ miles: number; d: string; workout_type: string; secs: number }>(
+  const longestRows = await db.query<{ miles: number; d: string; workout_type: string; secs: number; cal: number }>(
     `SELECT w.distance::float AS miles, to_char(w.local_date, 'YYYY-MM-DD') AS d,
-            w.workout_type, COALESCE(w.total_duration, 0)::float AS secs
+            w.workout_type, COALESCE(w.total_duration, 0)::float AS secs,
+            COALESCE(w.calories, 0)::float AS cal
        FROM workouts w
       WHERE ${inYear}
       ORDER BY w.distance DESC, w.local_date LIMIT 1`,
     [userId, Y0, upTo],
   );
-  let biggest: { date: string; miles: number } | null = null;
+  // ── Compete, rank, last year ──────────────────────────────────────────
+  const P0 = `${year - 1}-01-01`;
+  const P1 = `${year - 1}-12-31`;
+  const sameDay = upTo.slice(5) === "02-29" ? "02-28" : upTo.slice(5);
+  const pauseRows = await db.query<{
+    n: number; days: number; frozen: number; first_day: string | null; back_on: string | null;
+    active: boolean | null; miles: number; days_moved: number;
+  }>(
+    `WITH p AS (
+       SELECT GREATEST(started_on, $2::date) AS s,
+              LEAST(COALESCE(resumed_on, $3::date + 1), $3::date + 1) AS e,
+              frozen_streak, resumed_on
+         FROM streak_pauses
+        WHERE user_id = $1 AND started_on <= $3::date
+          AND COALESCE(resumed_on, $3::date + 1) > $2::date
+     )
+     SELECT COUNT(*)::int AS n,
+            COALESCE(SUM(e - s), 0)::int AS days,
+            COALESCE(MAX(frozen_streak), 0)::int AS frozen,
+            to_char(MIN(s), 'YYYY-MM-DD') AS first_day,
+            to_char(MAX(resumed_on) FILTER (WHERE resumed_on <= $3::date), 'YYYY-MM-DD') AS back_on,
+            BOOL_OR(resumed_on IS NULL) AS active,
+            (SELECT COALESCE(SUM(w.distance), 0)::float FROM workouts w
+              WHERE ${inYear} AND EXISTS (SELECT 1 FROM p WHERE w.local_date >= p.s AND w.local_date < p.e)) AS miles,
+            (SELECT COUNT(DISTINCT w.local_date)::int FROM workouts w
+              WHERE ${inYear} AND EXISTS (SELECT 1 FROM p WHERE w.local_date >= p.s AND w.local_date < p.e)) AS days_moved
+       FROM p`,
+    [userId, Y0, upTo],
+  );
+  const pz = pauseRows[0];
+  const comeback: YearInReview["comeback"] =
+    pz && Number(pz.n) > 0 && Number(pz.days) > 0 && pz.first_day
+      ? {
+          pauses: Number(pz.n),
+          days: Number(pz.days),
+          frozen_streak: Number(pz.frozen),
+          first_day: pz.first_day,
+          back_on: pz.back_on ?? null,
+          still_paused: pz.active === true && !isComplete,
+          miles: r2(Number(pz.miles)),
+          days_moved: Number(pz.days_moved),
+        }
+      : null;
+  const friendOfViewer = (col: string) => `EXISTS (
+                 SELECT 1 FROM friendships f
+                  WHERE f.status = 'accepted'
+                    AND ((f.user_id = $1 AND f.friend_id = ${col})
+                      OR (f.friend_id = $1 AND f.user_id = ${col})))`;
+  const [
+    compRows,
+    duelRows,
+    rankRows,
+    prevTotals,
+    prevDone,
+    friendRows,
+    nudgerRows,
+    raceRows,
+  ] = await Promise.all([
+    db.query<{ n: number; wins: number; podiums: number }>(
+      `SELECT COUNT(*)::int AS n,
+              (COUNT(*) FILTER (WHERE c.winner = $1))::int AS wins,
+              (COUNT(*) FILTER (WHERE c.winner = $1 OR cu.placement BETWEEN 1 AND 3))::int AS podiums
+         FROM competition_users cu
+         JOIN competitions c ON c.id = cu.competition_id
+        WHERE cu.user_id = $1 AND cu.invite_status = 'accepted' AND c.ended
+          AND c.end_date BETWEEN $2::date AND $3::date`,
+      [userId, Y0, upTo],
+    ),
+    // Scored the way the Head-to-Head history scores them (`getMatchupHistory`):
+    // miles re-derived at 2 decimals, a blocked rival's duels hidden whole.
+    db.query<YearPerson & { won: number; lost: number; tied: number }>(
+      `WITH d AS (
+         SELECT m.rival_id,
+                ROUND(COALESCE((SELECT SUM(w.distance) FROM workouts w
+                                 WHERE w.user_id = m.user_id AND w.local_date = m.local_date
+                                   AND w.deleted_at IS NULL AND w.exclusion_reason IS NULL), 0)::numeric, 2) AS mine,
+                ROUND(COALESCE((SELECT SUM(w.distance) FROM workouts w
+                                 WHERE w.user_id = m.rival_id AND w.local_date = m.local_date
+                                   AND w.deleted_at IS NULL AND w.exclusion_reason IS NULL), 0)::numeric, 2) AS theirs
+           FROM h2h_matchups m
+          WHERE m.user_id = $1 AND m.resolved_at IS NOT NULL
+            AND m.local_date BETWEEN $2::date AND $3::date
+            AND NOT (m.rival_id = ANY($4::text[]))
+       )
+       SELECT ${PERSON},
+              (COUNT(*) FILTER (WHERE d.mine > d.theirs))::int AS won,
+              (COUNT(*) FILTER (WHERE d.mine < d.theirs))::int AS lost,
+              (COUNT(*) FILTER (WHERE d.mine = d.theirs))::int AS tied
+         FROM d JOIN users u ON u.user_id = d.rival_id
+        GROUP BY ${PERSON}
+        ORDER BY COUNT(*) DESC, u.user_id`,
+      [userId, Y0, upTo, blocked],
+    ),
+    db.query<{ of: number; rank: number }>(
+      `WITH crew AS (
+         SELECT $1::text AS user_id
+         UNION
+         SELECT CASE WHEN f.user_id = $1 THEN f.friend_id ELSE f.user_id END
+           FROM friendships f
+          WHERE (f.user_id = $1 OR f.friend_id = $1) AND f.status = 'accepted'
+       ), totals AS (
+         SELECT c.user_id,
+                COALESCE((SELECT SUM(w.distance) FROM workouts w
+                           WHERE w.user_id = c.user_id
+                             AND w.local_date BETWEEN $2::date AND $3::date
+                             AND ${counted}), 0) AS miles
+           FROM crew c
+          WHERE NOT (c.user_id = ANY($4::text[]))
+       )
+       SELECT (SELECT COUNT(*) FROM totals)::int AS of,
+              (SELECT COUNT(*) + 1 FROM totals t
+                WHERE t.miles > (SELECT miles FROM totals WHERE user_id = $1))::int AS rank`,
+      [userId, Y0, upTo, blocked],
+    ),
+    db.query<{ total: number; to_date: number; workouts: number }>(
+      `SELECT COALESCE(SUM(w.distance), 0)::float AS total,
+              COALESCE(SUM(w.distance) FILTER (WHERE w.local_date <= $4::date), 0)::float AS to_date,
+              COUNT(*)::int AS workouts
+         FROM workouts w
+        WHERE w.user_id = $1 AND w.local_date BETWEEN $2::date AND $3::date AND ${counted}`,
+      [userId, P0, P1, `${year - 1}-${sameDay}`],
+    ),
+    year - 1 >= YEAR_IN_REVIEW_FIRST_YEAR ? fetchDoneDaysBetween(userId, P0, P1) : Promise.resolve([]),
+    // The same crew and totals as the rank above, so a place here is the
+    // place there. A total leaves the query only for a listed friend: never
+    // for one who is private, blocked or has no miles.
+    db.query<YearPerson & { rank: number; is_me: boolean; miles: number }>(
+      `WITH crew AS (
+         SELECT $1::text AS user_id
+         UNION
+         SELECT CASE WHEN f.user_id = $1 THEN f.friend_id ELSE f.user_id END
+           FROM friendships f
+          WHERE (f.user_id = $1 OR f.friend_id = $1) AND f.status = 'accepted'
+       ), totals AS (
+         SELECT c.user_id,
+                COALESCE((SELECT SUM(w.distance) FROM workouts w
+                           WHERE w.user_id = c.user_id
+                             AND w.local_date BETWEEN $2::date AND $3::date
+                             AND ${counted}), 0) AS miles
+           FROM crew c
+          WHERE NOT (c.user_id = ANY($4::text[]))
+       ), ranked AS (
+         SELECT t.user_id, t.miles, (RANK() OVER (ORDER BY t.miles DESC))::int AS rank
+           FROM totals t
+       ), vis AS (
+         SELECT r.user_id, r.rank, r.miles, ROW_NUMBER() OVER (ORDER BY r.rank, r.user_id) AS rn
+           FROM ranked r
+          WHERE r.user_id <> $1 AND r.miles > 0 AND ${OWNER_NOT_PRIVATE_SQL("r.user_id")}
+       )
+       SELECT ${PERSON}, x.rank, x.miles::float AS miles, (u.user_id = $1) AS is_me
+         FROM (SELECT v.user_id, v.rank, v.miles FROM vis v WHERE v.rn <= $5::int
+               UNION ALL
+               SELECT r.user_id, r.rank, r.miles FROM ranked r WHERE r.user_id = $1) x
+         JOIN users u ON u.user_id = x.user_id
+        ORDER BY x.rank, (u.user_id = $1) DESC, u.user_id`,
+      [userId, Y0, upTo, blocked, FRIENDS_LIST_MAX],
+    ),
+    db.query<YearPerson & { n: number }>(
+      `SELECT ${PERSON}, COUNT(*)::int AS n
+         FROM in_app_notifications i
+         JOIN users u ON u.user_id = i.data->>'user_id'
+        WHERE ${NUDGE_ROWS} AND i.user_id = $1 AND u.user_id <> $1
+          AND i.created_at >= $2::timestamptz AND i.created_at < $3::timestamptz
+          AND NOT (u.user_id = ANY($4::text[]))
+          AND ${friendOfViewer("u.user_id")}
+        GROUP BY ${PERSON}
+        ORDER BY n DESC, u.user_id LIMIT ${NUDGE_BOARD_MAX}`,
+      [userId, T0, T1, blocked],
+    ),
+    // The friend is joined only while they may still be named (a friend, not
+    // blocked, not gone private): the race stays, as "a friend's ghost", when they may not.
+    db.query<
+      Partial<YearPerson> & {
+        d: string;
+        workout_type: string;
+        miles: number;
+        margin: number;
+        target: number;
+        friend_ghost: boolean;
+      }
+    >(
+      `SELECT ${PERSON},
+              to_char(w.local_date, 'YYYY-MM-DD') AS d, w.workout_type,
+              w.distance::float AS miles,
+              w.ghost_margin_seconds::float AS margin,
+              w.ghost_target_seconds::float AS target,
+              (w.ghost_friend_user_id IS NOT NULL
+                AND w.ghost_friend_user_id <> $1) AS friend_ghost
+         FROM workouts w
+         LEFT JOIN users u
+           ON u.user_id = w.ghost_friend_user_id AND u.user_id <> $1
+          AND NOT (u.user_id = ANY($4::text[]))
+          AND ${friendOfViewer("u.user_id")}
+          AND ${OWNER_NOT_PRIVATE_SQL("u.user_id")}
+        WHERE ${inYear}
+          AND w.ghost_margin_seconds IS NOT NULL
+          AND w.ghost_target_seconds > 0
+          AND w.ghost_target_seconds - w.ghost_margin_seconds > 0
+        ORDER BY w.local_date DESC, w.device_end_date DESC, w.workout_id
+        LIMIT ${GHOST_RACES_MAX}`,
+      [userId, Y0, upTo, blocked],
+    ),
+  ]);
+  const duels = duelRows.reduce(
+    (a, r) => ({ won: a.won + Number(r.won), lost: a.lost + Number(r.lost), tied: a.tied + Number(r.tied) }),
+    { won: 0, lost: 0, tied: 0 },
+  );
+  const comps = Number(compRows[0]?.n ?? 0);
+  const compete: YearInReview["compete"] =
+    comps + duels.won + duels.lost + duels.tied > 0
+      ? {
+          competitions: comps,
+          competition_wins: Number(compRows[0]?.wins ?? 0),
+          podiums: Number(compRows[0]?.podiums ?? 0),
+          duels,
+          rival: duelRows[0]
+            ? {
+                ...person(duelRows[0]),
+                won: Number(duelRows[0].won),
+                lost: Number(duelRows[0].lost),
+                tied: Number(duelRows[0].tied),
+              }
+            : null,
+        }
+      : null;
+  const friendsRank: YearInReview["friends_rank"] =
+    Number(rankRows[0]?.of ?? 0) >= 2
+      ? {
+          rank: Number(rankRows[0].rank),
+          of: Number(rankRows[0].of),
+          friends: friendRows.map((f) => ({
+            ...person(f),
+            rank: Number(f.rank),
+            is_me: f.is_me === true,
+            miles: r2(Number(f.miles)),
+          })),
+        }
+      : null;
+  const previous: YearInReview["previous"] =
+    prevDone.length >= YEAR_IN_REVIEW_MIN_ACTIVE_DAYS
+      ? {
+          year: year - 1,
+          miles: r2(Number(prevTotals[0]?.total ?? 0)),
+          miles_to_date: r2(Number(prevTotals[0]?.to_date ?? 0)),
+          active_days: prevDone.length,
+          workouts: Number(prevTotals[0]?.workouts ?? 0),
+        }
+      : null;
+
+  // ── Best seven days, and the days of the week ─────────────────────────
+  const byDay = new Map(dayRows.map((r) => [dayOfYear(r.d), Number(r.miles)]));
+  const ymdOf = (i: number) => new Date(Date.UTC(year, 0, 1 + i)).toISOString().slice(0, 10);
+  let bestWeek: NonNullable<YearInReview["miles"]>["best_week"] = null;
+  const lastDay = dayOfYear(upTo);
+  for (let start = 0; start + 6 <= lastDay; start++) {
+    let sum = 0;
+    let days = 0;
+    for (let i = start; i < start + 7; i++) {
+      const m = byDay.get(i);
+      if (m) {
+        sum += m;
+        days++;
+      }
+    }
+    if (sum > 0 && (!bestWeek || r2(sum) > bestWeek.miles)) {
+      bestWeek = { start_date: ymdOf(start), end_date: ymdOf(start + 6), miles: r2(sum), days };
+    }
+  }
+  const weekdayMiles = new Array<number>(7).fill(0);
+  const weekdayDays = new Array<number>(7).fill(0);
+  for (const [i, m] of byDay) {
+    const dow = new Date(Date.UTC(year, 0, 1 + i)).getUTCDay();
+    weekdayMiles[dow] += m;
+    weekdayDays[dow]++;
+  }
+  const weekdays: YearInReview["weekdays"] = {
+    miles: weekdayMiles.map(r2),
+    days: weekdayDays,
+    top: weekdayMiles.indexOf(Math.max(...weekdayMiles)),
+  };
+
+  let biggest: (typeof dayRows)[number] | null = null;
   for (const row of dayRows) {
     const miles = Number(row.miles);
     byMonth[parseInt(row.d.slice(5, 7), 10) - 1] += miles;
-    if (!biggest || miles > biggest.miles) biggest = { date: row.d, miles };
+    if (!biggest || miles > Number(biggest.miles)) biggest = row;
   }
   let bestMonth: { month: number; miles: number } | null = null;
   byMonth.forEach((miles, i) => {
@@ -902,10 +1319,21 @@ async function build(
           date: longestRows[0].d,
           workout_type: longestRows[0].workout_type,
           duration_seconds: Math.round(Number(longestRows[0].secs ?? 0)),
+          calories: Math.round(Number(longestRows[0].cal ?? 0)),
         }
       : null,
-    biggest_day: biggest ? { date: (biggest as any).date, miles: r2((biggest as any).miles) } : null,
+    biggest_day: biggest
+      ? {
+          date: biggest.d,
+          miles: r2(Number(biggest.miles)),
+          workouts: Number(biggest.n),
+          duration_seconds: Math.round(Number(biggest.secs)),
+          ran: r2(Number(biggest.ran)),
+          walked: r2(Number(biggest.miles) - Number(biggest.ran)),
+        }
+      : null,
     best_month: bestMonth,
+    best_week: bestWeek,
     by_month: byMonth.map(r2),
   };
 
@@ -923,8 +1351,15 @@ async function build(
       coveredDays++;
     }
   }
+  const kinds = new Array<string>(daysInYear).fill(".");
+  for (const r of dayRows) {
+    const ran = Number(r.ran);
+    const walked = Number(r.miles) - ran;
+    kinds[dayOfYear(r.d)] = ran > 0.005 ? (walked > 0.005 ? "b" : "r") : "w";
+  }
   const calendar: YearInReview["calendar"] = {
     days: marks.join(""),
+    kinds: kinds.join(""),
     days_in_year: daysInYear,
     days_elapsed: elapsed,
     active_days: doneDays.length,
@@ -1033,6 +1468,13 @@ async function build(
           hypes_received: received,
           top_hyped: withCount(topHyped),
           top_fan: withCount(topFan),
+          hyped: topHyped.map((r) => ({ ...person(r), count: Number(r.n) })),
+          fans: topFan.map((r) => ({ ...person(r), count: Number(r.n) })),
+          people_hyped: Number(hypeTotals[0]?.people ?? 0),
+          people_who_hyped: Number(hypeTotals[0]?.hypers ?? 0),
+          biggest_day: hypeTotals[0]?.day
+            ? { date: hypeTotals[0].day, count: Number(hypeTotals[0].day_n ?? 0) }
+            : null,
           friends_made: Number(s?.friends ?? 0),
           brought_in: Number(s?.brought ?? 0),
           brought_in_all_time: Number(s?.brought_all ?? 0),
@@ -1049,6 +1491,10 @@ async function build(
       received: Number(nudgesReceived[0]?.n ?? 0),
       landed: visible.reduce((a, r) => a + Number(r.landed), 0),
       top_nudged: visible[0] ? { ...person(visible[0]), count: Number(visible[0].sent) } : null,
+      top_nudged_list: visible
+        .slice(0, NUDGE_BOARD_MAX)
+        .map((r) => ({ ...person(r), count: Number(r.sent) })),
+      top_nudgers: nudgerRows.map((r) => ({ ...person(r), count: Number(r.n) })),
     };
   }
 
@@ -1137,6 +1583,11 @@ async function build(
         walks: Number(mapRoutes[0]?.n ?? 0) - Number(mapRoutes[0]?.runs ?? 0),
       },
     ),
+    weekdays,
+    compete,
+    friends_rank: friendsRank,
+    previous,
+    comeback,
     ghost:
       Number(ghostRows[0]?.wins ?? 0) > 0 && ghostRows[0].d
         ? {
@@ -1144,6 +1595,17 @@ async function build(
             best_margin_seconds: Math.round(Number(ghostRows[0].best)),
             best_date: ghostRows[0].d,
             friend_wins: Number(ghostRows[0].friend_wins),
+            races: raceRows.map((g) => ({
+              date: g.d,
+              workout_type: g.workout_type,
+              workout_miles: r2(Number(g.miles)),
+              seconds: Math.round(Number(g.target)) - Math.round(Number(g.margin)),
+              ghost_seconds: Math.round(Number(g.target)),
+              margin_seconds: Math.round(Number(g.margin)),
+              won: Number(g.margin) > 0,
+              friend_ghost: g.friend_ghost === true,
+              friend: g.user_id ? person(g as YearPerson) : null,
+            })),
           }
         : null,
     wins: {

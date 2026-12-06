@@ -1127,6 +1127,22 @@ async function main() {
   const resent = await S.submitEffort(GOAL, { local_date: yday, workout_id: "rp2-g-y", raw_guess: 9.5, run_type: "intervals", features: { has_hr: false } }, today);
   check("re-sending a rated run's effort keeps the first guess (raw, offset, guess, type) and the rating", [resent.effort.raw_guess, resent.effort.guess, resent.effort.offset, resent.effort.run_type, resent.effort.user_rating, resent.effort.delta], [6.4, 6, 0, "easy", 8, 2]);
   await rejects("rating must be 1–10", () => S.rateEffort(GOAL, "rp2-g-y", { rating: 0 }, today), "invalid_effort");
+  // A note in the runner's own words (Dec 6 2026): saved, answered, and a sore body part proposes an easy next hard day.
+  await db.query(`UPDATE run_plan_proposals SET status = 'declined', decided_at = now() WHERE status = 'pending' AND plan_id IN (SELECT plan_id FROM run_plans WHERE user_id = $1)`, [GOAL]);
+  const daysBeforeNote = await daysSnapshot(GOAL);
+  const nt = await S.noteEffort(GOAL, "rp2-g-y", { note: "  Calves and achilles were really feeling it and I tired out fast. Ended it early.  " }, today);
+  const hard3 = (await S.getDays(GOAL, E.addDays(today, 1), E.addDays(today, 3), today)).find((d) => d.is_hard && d.kind !== "race");
+  check("note saved trimmed, served with the effort", [nt.effort.note, nt.effort.noted_at != null], ["Calves and achilles were really feeling it and I tired out fast. Ended it early.", true]);
+  check("…a reply that names what was sore, no medical claims", [nt.reply.includes("achilles and calves") || nt.reply.includes("calves and achilles"), /diagnos|injury/i.test(nt.reply)], [true, false]);
+  check("…sore body part → a PENDING proposal turning the next hard day (≤ 3 days) easy, when there is one", hard3 ? [nt.proposals.length, nt.proposals[0]?.status, nt.proposals[0]?.changes[0].local_date, nt.proposals[0]?.changes[0].after.kind] : [nt.proposals.length], hard3 ? [1, "pending", hard3.local_date, "easy"] : [0]);
+  check("…the plan days did not change", (await daysSnapshot(GOAL)) === daysBeforeNote, true);
+  check("…coach context reads the note", (await S.getCoachContext(GOAL, today)).effort.recent.some((e) => e.note?.startsWith("Calves")), true);
+  const plain = await S.noteEffort(GOAL, "rp2-g-y", { note: "Nice run by the river" }, today);
+  check("a plain note: a thank-you, no proposal", [plain.reply, plain.proposals.length], ["Thanks, I'll keep that in mind for your next runs.", 0]);
+  const cleared = await S.noteEffort(GOAL, "rp2-g-y", { note: "" }, today);
+  check("an empty note clears it", [cleared.effort.note, cleared.reply], [null, null]);
+  await rejects("a non-string note → invalid_effort", () => S.noteEffort(GOAL, "rp2-g-y", { note: 5 }, today), "invalid_effort");
+  check("noteSignal: parts only with a hurt word; tiredness on its own", [E.noteSignal("my calves were sore").parts, E.noteSignal("ran by the calf farm").parts, E.noteSignal("just didn't have it today").tired], [["calves"], [], true]);
   const g = await S.submitGrade(GOAL, { local_date: yday, workout_id: "rp2-g-y2", actual_distance_mi: 3, effort: { raw_guess: 5, features: { has_hr: false, duration_s: 1800 } } }, today);
   const gLow = await S.submitGrade(GOAL, { local_date: yday, workout_id: "rp2-g-y2", actual_distance_mi: 3, distance_source: "phone_motion" }, today);
   check("a phone-only indoor grade is served low confidence", gLow.grade.distance_confidence, "low");

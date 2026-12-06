@@ -133,6 +133,17 @@ A competition can belong to a club. Two ways to fill it: everyone in the club (m
 
 A partner club can have a small gear set earned by verified attendance, for example 1 run: a pin, 5 runs: a hat, 10 runs: a full look. Only `meetup` attendance verified by location or host counts. Each set is art we make by hand and ship as skin files.
 
+### Updates
+
+Every club has an Updates page: the first thing a member sees.
+
+- **Announcements** are from owners and admins and notify every member who hasn't muted the club. An announcement can be marked **Run cancelled** or **Run changed**, which shows as a coloured label and leads the push.
+- **Polls** are from owners and admins: a question and two to six options, for a meeting place or a time. One answer or several, open-ended or closing after a day, three days or a week. Members see the results once they vote.
+- **Messages** are from any member, unless the club's owners turn member posting off. Replies and votes stay open either way.
+- Any of them can carry one photo, with or without words, so a flyer can be the whole post.
+- Owners and admins can pin one update to the top and remove anything. Authors can delete their own.
+- Every message and reply has Report and Block. A report hides the thing from the reporter at once.
+
 ## Rules
 
 | Rule | Decision |
@@ -324,6 +335,7 @@ Phase 1 backend, on `claude/run-clubs-backend` (migration 0119, `clubService.ts`
 | Push when someone posts in your club | Built, opt-in per club (`post_alerts`) |
 | Pushes (join request, invite, approval) | Built. Sent only to builds that declare `run_clubs_v1`, so nothing goes out until the iOS app ships |
 | Public club page for the website | Not built (phase 4) |
+| Updates: messages, announcements, polls, replies, photos, pins, reports | Built on `claude/run-clubs-updates-backend` (migration 0121, `clubUpdatesService.ts`, `scripts/club-updates-check.mjs`). Not merged yet |
 
 Phase 1 iOS, on `claude/run-clubs-ios` (`Views/Clubs/`, `Services/ClubService.swift`). Type-checked; not yet run on a device:
 

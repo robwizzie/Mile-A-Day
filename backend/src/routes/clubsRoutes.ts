@@ -1,7 +1,12 @@
 import { Router } from "express";
 import multer from "multer";
 import * as c from "../controllers/clubsController.js";
-import { postCreateLimiter, reportLimiter, uploadLimiter } from "../middleware/rateLimit.js";
+import {
+  commentLimiter,
+  postCreateLimiter,
+  reportLimiter,
+  uploadLimiter,
+} from "../middleware/rateLimit.js";
 
 // Run Clubs (docs/specs/run-clubs.md). Mounted at /clubs, after authenticateToken.
 const router = Router();
@@ -39,6 +44,23 @@ router.patch("/:clubId/members/:userId", c.updateMember);
 router.get("/:clubId/feed", c.feed);
 router.post("/:clubId/posts", postCreateLimiter, c.sharePost);
 router.delete("/:clubId/posts/:postId", c.removePost);
+
+// Updates: messages, announcements and polls, with replies and votes.
+router.get("/:clubId/messages", c.messages);
+router.post("/:clubId/messages", postCreateLimiter, upload.single("image"), c.createMessage);
+router.get("/:clubId/messages/:messageId", c.message);
+router.delete("/:clubId/messages/:messageId", c.deleteMessage);
+router.post("/:clubId/messages/:messageId/pin", c.pinMessage);
+router.put("/:clubId/messages/:messageId/vote", c.voteMessage);
+router.post("/:clubId/messages/:messageId/report", reportLimiter, c.reportMessage);
+router.get("/:clubId/messages/:messageId/replies", c.replies);
+router.post("/:clubId/messages/:messageId/replies", commentLimiter, c.addReply);
+router.delete("/:clubId/messages/:messageId/replies/:replyId", c.deleteReply);
+router.post(
+  "/:clubId/messages/:messageId/replies/:replyId/report",
+  reportLimiter,
+  c.reportMessage,
+);
 
 router.get("/:clubId/leaderboard", c.leaderboard);
 router.get("/:clubId/stats", c.stats);

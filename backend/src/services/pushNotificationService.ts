@@ -262,6 +262,10 @@ export type NotificationType =
   | "club_join_request"
   | "club_request_approved"
   | "club_post"
+  // Club Updates (`clubNotifications.ts`). Gated per device on club_updates_v1.
+  | "club_announcement"
+  | "club_message"
+  | "club_reply"
   // A friend beat YOUR mile as their ghost. Deliberately not high-priority and
   // not cap-exempt: it's a flourish about someone else's workout, so quiet
   // hours and the daily cap both apply.
@@ -562,6 +566,10 @@ const CAP_EXEMPT_TYPES: NotificationType[] = [
   "club_invite",
   "club_join_request",
   "club_request_approved",
+  // An owner or admin telling the whole club something (a cancelled run), and
+  // a reply to something you wrote. (club_message is chatter and stays capped.)
+  "club_announcement",
+  "club_reply",
   "buddy_finished",
   "buddy_join_refused",
   "crew_photo",

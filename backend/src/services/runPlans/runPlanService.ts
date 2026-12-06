@@ -100,6 +100,10 @@ import {
   rpeLabel,
   servedGuess,
   DAY_KINDS,
+  noteSignal,
+  noteLighterProposal,
+  noteReply,
+  weekdayName,
 } from "./engine.js";
 // Plan-build audit fixes (Nov 29 2026): kept in their own import so the
 // learning-loop work can touch the list above without conflicts.
@@ -2193,6 +2197,8 @@ interface EffortRow {
   guess: number;
   user_rating: number | null;
   rated_at: string | null;
+  note: string | null;
+  noted_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -2202,7 +2208,7 @@ export interface ServedEffort extends Omit<EffortRow, "offset_applied"> {
   reason: string;
   delta: number | null;
 }
-const EFFORT_COLS = `workout_id, local_date::text AS local_date, run_type, effort_type, features, raw_guess, offset_applied, guess, user_rating, rated_at, created_at, updated_at`;
+const EFFORT_COLS = `workout_id, local_date::text AS local_date, run_type, effort_type, features, raw_guess, offset_applied, guess, user_rating, rated_at, note, noted_at, created_at, updated_at`;
 function serveEffort(r: EffortRow): ServedEffort {
   const { offset_applied, ...rest } = r;
   return {
@@ -2356,6 +2362,43 @@ export async function rateEffort(userId: string, workoutId: string, body: any, t
     }
   }
   return { effort: serveEffort(row), calibration, proposals };
+}
+
+/**
+ * POST /effort/:workoutId/note: the runner's own words about the run (Dec 6 2026). Saved on the
+ * effort row (the coach context and the AI coach read it with the rating), answered with a short
+ * reply, and when it names a body part or tiredness, a lighter next hard session is PROPOSED (the
+ * runner decides; nothing changes on its own). An empty note clears it.
+ */
+export async function noteEffort(userId: string, workoutId: string, body: any, today: string) {
+  const raw = body?.note;
+  if (raw != null && typeof raw !== "string") throw new RunPlanError("invalid_effort", 400, { field: "note" });
+  const note = typeof raw === "string" ? raw.trim().slice(0, 1000) : "";
+  await effortRow(userId, workoutId);
+  const rows = await db.query<EffortRow>(
+    `UPDATE run_effort_ratings SET note = $3, noted_at = CASE WHEN $3::text IS NULL THEN NULL ELSE now() END, updated_at = now()
+      WHERE user_id = $1 AND workout_id = $2 RETURNING ${EFFORT_COLS}`,
+    [userId, workoutId, note || null],
+  );
+  const row = rows[0];
+  const signal = note ? noteSignal(note) : null;
+  let proposals: ServedProposal[] = [];
+  let afterLong = false;
+  let lighter: string | null = null;
+  if (signal && (signal.parts.length || signal.tired)) {
+    const plan = await activePlan(userId);
+    if (plan) {
+      const st = await loadState(userId, today, { plan });
+      const ctx = adaptContext(st);
+      afterLong = st.days.get(addDays(row.local_date, -1))?.kind === "long";
+      const draft = noteLighterProposal(ctx, row.workout_id, row.local_date, signal);
+      if (draft) {
+        proposals = await createDrafts(st, [draft]);
+        if (proposals.length) lighter = weekdayName(draft.changes[0].local_date);
+      }
+    }
+  }
+  return { effort: serveEffort(row), reply: note ? noteReply(signal, afterLong, lighter) : null, proposals };
 }
 
 // ─── Formula pass (after upload, first open, nightly) ────────────────────

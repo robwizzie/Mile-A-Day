@@ -18,7 +18,10 @@ const MAX_STAFF_RECIPIENTS = 20;
 /** Members told about one new post. Post alerts are opt-in, so this is a backstop. */
 const MAX_POST_RECIPIENTS = 200;
 
-const DEVICE = { feature: CLIENT_FEATURES.runClubsV1, supported: true } as const;
+/** Members told about one announcement or poll. The official club has no member cap. */
+const MAX_ANNOUNCEMENT_RECIPIENTS = 1000;
+
+type ClubFeature = typeof CLIENT_FEATURES.runClubsV1 | typeof CLIENT_FEATURES.clubUpdatesV1;
 
 async function nameOf(userId: string): Promise<string> {
   const rows = await db.query<{ first_name: string | null; username: string | null }>(
@@ -44,11 +47,16 @@ async function send(
   title: string,
   body: string,
   data: Record<string, string>,
+  feature: ClubFeature = CLIENT_FEATURES.runClubsV1,
 ): Promise<number> {
   let sent = 0;
   for (const userId of await allowedRecipients(userIds, senderId, "club")) {
-    if (!(await userSupports(userId, CLIENT_FEATURES.runClubsV1))) continue;
-    await sendPush(userId, { title, body, type, data }, { deviceFeature: DEVICE });
+    if (!(await userSupports(userId, feature))) continue;
+    await sendPush(
+      userId,
+      { title, body, type, data },
+      { deviceFeature: { feature, supported: true } },
+    );
     sent++;
   }
   return sent;
@@ -139,5 +147,117 @@ export const notifyClubPost = (clubId: string, authorId: string, postId: string)
       name,
       `${await nameOf(authorId)} posted in the club.`,
       { club_id: clubId, post_id: postId, user_id: authorId },
+    );
+  });
+
+// ─── Club Updates ──────────────────────────────────────────────────────
+
+const snippet = (text: string, max = 110) => {
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line;
+};
+
+/** The last announcement send, so a check can wait for it. */
+export let lastAnnouncementPush: Promise<number> = Promise.resolve(0);
+
+/**
+ * An owner or admin announced something or opened a poll: tell every member
+ * who hasn't muted the club. NOT awaited by the request (a big club is a lot
+ * of sends); `lastAnnouncementPush` is the handle.
+ */
+export function notifyClubAnnouncement(
+  clubId: string,
+  authorId: string,
+  messageId: string,
+  message: { kind: string; notice: string | null; body: string },
+): Promise<number> {
+  lastAnnouncementPush = safely("announcement", async () => {
+    const name = await clubName(clubId);
+    if (!name) return 0;
+    const members = await db.query<{ user_id: string }>(
+      `SELECT m.user_id FROM club_members m
+			 WHERE m.club_id = $2 AND m.status = 'active' AND NOT m.muted
+			   AND m.user_id <> $1 AND ${NOT_BLOCKED("m.user_id")}
+			 ORDER BY m.joined_at ASC
+			 LIMIT ${MAX_ANNOUNCEMENT_RECIPIENTS}`,
+      [authorId, clubId],
+    );
+    const words = snippet(message.body);
+    const author = await nameOf(authorId);
+    let body: string;
+    if (message.kind === "poll") body = `New poll: ${words}`;
+    else if (message.notice === "cancelled") body = words ? `Run cancelled: ${words}` : "Run cancelled.";
+    else if (message.notice === "changed") body = words ? `Run changed: ${words}` : "Run changed.";
+    else body = words ? `${author}: ${words}` : `${author} posted a photo.`;
+    return send(
+      members.map((m) => m.user_id),
+      authorId,
+      "club_announcement",
+      name,
+      body,
+      { club_id: clubId, message_id: messageId, user_id: authorId },
+      CLIENT_FEATURES.clubUpdatesV1,
+    );
+  });
+  return lastAnnouncementPush;
+}
+
+/** A member's message: only to members who asked for post alerts. */
+export const notifyClubMessage = (
+  clubId: string,
+  authorId: string,
+  messageId: string,
+  text: string,
+) =>
+  safely("message", async () => {
+    const name = await clubName(clubId);
+    if (!name) return 0;
+    const members = await db.query<{ user_id: string }>(
+      `SELECT m.user_id FROM club_members m
+			 WHERE m.club_id = $2 AND m.status = 'active' AND m.post_alerts AND NOT m.muted
+			   AND m.user_id <> $1 AND ${NOT_BLOCKED("m.user_id")}
+			 ORDER BY m.joined_at ASC
+			 LIMIT ${MAX_POST_RECIPIENTS}`,
+      [authorId, clubId],
+    );
+    const words = snippet(text);
+    const author = await nameOf(authorId);
+    return send(
+      members.map((m) => m.user_id),
+      authorId,
+      "club_message",
+      name,
+      words ? `${author}: ${words}` : `${author} posted a photo.`,
+      { club_id: clubId, message_id: messageId, user_id: authorId },
+      CLIENT_FEATURES.clubUpdatesV1,
+    );
+  });
+
+/** Someone replied to your message. Not sent once you've left or muted the club. */
+export const notifyClubReply = (
+  clubId: string,
+  replierId: string,
+  authorId: string,
+  messageId: string,
+  text: string,
+) =>
+  safely("reply", async () => {
+    if (replierId === authorId) return 0;
+    const name = await clubName(clubId);
+    if (!name) return 0;
+    const author = await db.query<{ user_id: string }>(
+      `SELECT m.user_id FROM club_members m
+			 WHERE m.club_id = $2 AND m.user_id = $3 AND m.status = 'active' AND NOT m.muted
+			   AND ${NOT_BLOCKED("m.user_id")}`,
+      [replierId, clubId, authorId],
+    );
+    return send(
+      author.map((a) => a.user_id),
+      replierId,
+      "club_reply",
+      name,
+      `${await nameOf(replierId)} replied: ${snippet(text)}`,
+      { club_id: clubId, message_id: messageId, user_id: replierId },
+      CLIENT_FEATURES.clubUpdatesV1,
     );
   });

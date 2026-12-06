@@ -126,7 +126,7 @@ const notFound = () => new ClubError("club_not_found", 404);
 
 // ─── Rows ──────────────────────────────────────────────────────────────
 
-interface ClubRow {
+export interface ClubRow {
   club_id: string;
   slug: string;
   name: string;
@@ -139,6 +139,7 @@ interface ClubRow {
   join_policy: string;
   visibility: string;
   members_can_invite: boolean;
+  members_can_post: boolean;
   home_label: string | null;
   home_lat: number | null;
   home_lng: number | null;
@@ -156,7 +157,7 @@ interface ClubRow {
   viewer_post_alerts?: boolean | null;
 }
 
-interface MemberRow {
+export interface MemberRow {
   club_id: string;
   user_id: string;
   role: ClubRole;
@@ -194,6 +195,7 @@ function serveClub(row: ClubRow) {
     join_policy: row.join_policy,
     visibility: row.visibility,
     members_can_invite: row.members_can_invite,
+    members_can_post: row.members_can_post !== false,
     home_label: row.home_label,
     home_lat: showPlace ? row.home_lat : null,
     home_lng: showPlace ? row.home_lng : null,
@@ -220,7 +222,7 @@ export type ServedClub = ReturnType<typeof serveClub>;
 // ─── Transactions ──────────────────────────────────────────────────────
 
 /** Run `fn` in one transaction on a checked-out client. */
-async function tx<T>(fn: (c: PoolClient) => Promise<T>): Promise<T> {
+export async function tx<T>(fn: (c: PoolClient) => Promise<T>): Promise<T> {
   const client = await db.getClient();
   const onError = () => {};
   client.on("error", onError);
@@ -244,7 +246,7 @@ const lockUser = (c: PoolClient, userId: string) =>
     userId,
   ]);
 
-async function lockClub(c: PoolClient, clubId: string): Promise<ClubRow> {
+export async function lockClub(c: PoolClient, clubId: string): Promise<ClubRow> {
   const r = await c.query<ClubRow>(
     `SELECT * FROM clubs WHERE club_id = $1 FOR UPDATE`,
     [clubId],
@@ -381,7 +383,7 @@ const fold = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
 /** Names only we may use, so nobody passes as the official club. */
 const RESERVED_NAME_PARTS = ["mileaday", "madrunclub", "official"];
 
-const bad = (code: string) => new ClubError(code, 400);
+export const bad = (code: string) => new ClubError(code, 400);
 
 function parseName(input: unknown, official: boolean): string {
   if (typeof input !== "string") throw bad("name_required");
@@ -401,7 +403,7 @@ function parseName(input: unknown, official: boolean): string {
   return name;
 }
 
-function parseText(
+export function parseText(
   input: unknown,
   max: number,
   field: string,
@@ -487,6 +489,12 @@ function parseFields(body: any, official: boolean) {
     }
     out.members_can_invite = body.members_can_invite;
   }
+  if ("members_can_post" in body) {
+    if (typeof body.members_can_post !== "boolean") {
+      throw bad("members_can_post_invalid");
+    }
+    out.members_can_post = body.members_can_post;
+  }
   if ("home_label" in body) {
     out.home_label = parseText(body.home_label, HOME_LABEL_MAX, "home_label", false) || null;
   }
@@ -557,16 +565,16 @@ async function clubFor(
 }
 
 /** The club, for a viewer who must be an active member. */
-async function clubForMember(viewerId: string, clubId: string): Promise<ClubRow> {
+export async function clubForMember(viewerId: string, clubId: string): Promise<ClubRow> {
   const row = await clubFor(viewerId, "club_id", clubId);
   if (row.viewer_status !== "active") throw new ClubError("members_only", 403);
   return row;
 }
 
-const PERSON_COLUMNS = `u.user_id, u.username, u.first_name, u.last_name, u.profile_image_url`;
+export const PERSON_COLUMNS = `u.user_id, u.username, u.first_name, u.last_name, u.profile_image_url`;
 
 /** `viewerParam` and `u` must not be blocked in either direction. */
-const notBlockedSql = (viewerParam: string, userCol: string) => `NOT EXISTS (
+export const notBlockedSql = (viewerParam: string, userCol: string) => `NOT EXISTS (
 		SELECT 1 FROM user_blocks b
 		WHERE (b.blocker_id = ${viewerParam} AND b.blocked_id = ${userCol})
 		   OR (b.blocker_id = ${userCol} AND b.blocked_id = ${viewerParam}))`;
@@ -713,6 +721,11 @@ export async function createClub(userId: string, body: unknown) {
         CLUB_COMMUNITY_MEMBER_CAP,
       ],
     );
+    if (f.members_can_post === false) {
+      await c.query(`UPDATE clubs SET members_can_post = FALSE WHERE club_id = $1`, [
+        r.rows[0].club_id,
+      ]);
+    }
     await activate(c, r.rows[0].club_id, userId, "owner");
     return r.rows[0].club_id;
   });
@@ -728,6 +741,7 @@ const UPDATABLE = [
   "visibility",
   "tags",
   "members_can_invite",
+  "members_can_post",
   "home_label",
   "home_lat",
   "home_lng",
@@ -793,7 +807,7 @@ export async function archiveClub(userId: string, clubId: string) {
 
 // ─── Membership ────────────────────────────────────────────────────────
 
-async function assertRole(
+export async function assertRole(
   c: PoolClient,
   clubId: string,
   userId: string,

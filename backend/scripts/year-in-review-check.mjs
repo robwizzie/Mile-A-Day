@@ -56,6 +56,10 @@ function check(label, actual, expected) {
 async function cleanup() {
   const q = (sql, p = [ALL]) => db.query(sql, p).catch((e) => console.warn(`cleanup: ${e.message}`));
   await q(`DELETE FROM flamey_change_log WHERE user_id = ANY($1)`);
+  await q(`DELETE FROM streak_pauses WHERE user_id = ANY($1)`);
+  await q(`DELETE FROM h2h_matchups WHERE user_id = ANY($1) OR rival_id = ANY($1)`);
+  await q(`DELETE FROM competition_users WHERE user_id = ANY($1)`);
+  await q(`DELETE FROM competitions WHERE owner = ANY($1)`);
   await q(`DELETE FROM hype_log WHERE sender_id = ANY($1) OR target_id = ANY($1)`);
   await q(`DELETE FROM friend_nudge_log WHERE sender_id = ANY($1) OR target_id = ANY($1)`);
   await q(`DELETE FROM in_app_notifications WHERE user_id = ANY($1)`);
@@ -142,6 +146,25 @@ async function buddySession(date, others, { activity = "walking" } = {}) {
   }
 }
 
+const duel = (date, rival, resolved = true) =>
+  db.query(
+    `INSERT INTO h2h_matchups (local_date, user_id, rival_id, mutual, resolved_at)
+     VALUES ($1::date, $2, $3, TRUE, CASE WHEN $4 THEN NOW() ELSE NULL END)`,
+    [date, A, rival, resolved],
+  );
+
+async function competition(end, { winner = null, placement = null, status = "accepted", ended = true } = {}) {
+  const rows = await db.query(
+    `INSERT INTO competitions (competition_name, start_date, end_date, workouts, type, options, ended, winner, owner)
+     VALUES ('yir', $1::date - 7, $1::date, '[]'::jsonb, 'streaks', '{}'::jsonb, $2, $3, $4) RETURNING id`,
+    [end, ended, winner, A],
+  );
+  await db.query(
+    `INSERT INTO competition_users (competition_id, user_id, invite_status, placement) VALUES ($1, $2, $3, $4)`,
+    [rows[0].id, A, status, placement],
+  );
+}
+
 // A straight line of `n` points ~110 m apart heading east from (lat, lng).
 const line = (lat, lng, n) => Array.from({ length: n }, (_, i) => [lat, +(lng + i * 0.001).toFixed(5)]);
 
@@ -153,6 +176,8 @@ async function seed() {
   // December 31 of the year before: not this year's mile, but the streak it
   // starts runs into January.
   await workout(A, day(12, 31, Y - 1), 1.0);
+  // Three June days the year before: with December 31, enough to be a year.
+  for (let d = 1; d <= 3; d++) await workout(A, day(6, d, Y - 1), 2.0);
   // January 1–10: ten walking miles (the streak). 11th missed. 12th covered.
   for (let d = 1; d <= 10; d++) await workout(A, day(1, d), 1.0);
   await db.query(
@@ -211,6 +236,31 @@ async function seed() {
   await nudge(A, B, `${day(9, 2)}T18:00:00Z`, "competition_nudge");
   await nudge(B, A, `${day(9, 3)}T18:00:00Z`, "competition_nudge");
   await nudge(A, B, `${day(9, 4)}T18:00:00Z`, "weekly_challenge_nudge");
+
+  // Injury mode: ten days in April (resumed on the 11th), and one that ended
+  // the year before. B never paused.
+  await db.query(
+    `INSERT INTO streak_pauses (user_id, started_on, resumed_on, frozen_streak) VALUES
+       ($1, $2::date, $3::date, 10), ($1, $4::date, $5::date, 99)`,
+    [A, day(4, 1), day(4, 11), day(8, 1, Y - 1), day(9, 1, Y - 1)],
+  );
+  await workout(D, day(4, 3), 1.0);
+  // Duels: a win, a loss and a 0–0 tie with Bea, a win over D (the excluded
+  // twin does not score), one against the blocked E, one still open.
+  await duel(day(3, 1), B);
+  await duel(day(7, 4), B);
+  await duel(day(1, 11), B);
+  await duel(day(2, 2), D);
+  await duel(day(2, 1), E);
+  await duel(day(11, 1), B, false);
+  // Competitions: won one, second in one, one last year, an invite never
+  // answered, one still running.
+  await competition(day(3, 10), { winner: A, placement: 1 });
+  await competition(day(4, 10), { winner: B, placement: 2 });
+  await competition(day(5, 10), { winner: B, placement: 5 });
+  await competition(day(3, 10, Y - 1), { winner: A, placement: 1 });
+  await competition(day(6, 10), { winner: B, status: "pending" });
+  await competition(day(6, 20), { ended: false });
 
   await db.query(
     `INSERT INTO referrals (referee_id, referrer_id, created_at) VALUES ($1, $2, $3::timestamptz)`,
@@ -281,6 +331,17 @@ const codeOf = async (fn) => {
 try {
   await cleanup();
   await seed();
+  // Ghost races: March 1 was won by 12 s against an 8:00 ghost; a February
+  // run beat the BLOCKED E's ghost by 3 s; March 2 lost to Bea's by 5 s.
+  const ghostRace = (date, margin, target, friend = null) =>
+    db.query(
+      `UPDATE workouts SET ghost_margin_seconds = $2, ghost_target_seconds = $3, ghost_friend_user_id = $4
+        WHERE user_id = $5 AND local_date = $1::date AND exclusion_reason IS NULL`,
+      [date, margin, target, friend, A],
+    );
+  await ghostRace(day(3, 1), 12, 480);
+  await ghostRace(day(2, 1), 3, 520, E);
+  await ghostRace(day(3, 2), -5, 600, B);
   clearYearInReviewCache();
 
   const r = await getYearInReview(A, String(Y));
@@ -292,10 +353,50 @@ try {
   check("total = counted miles of this year only (no twin, no Dec 31)", r.miles.total, 19.6);
   check("ran / walked", [r.miles.ran, r.miles.walked], [9.1, 10.5]);
   check("workouts, runs, walks", [r.miles.workouts, r.miles.runs, r.miles.walks], [15, 4, 11]);
-  check("biggest day", r.miles.biggest_day, { date: day(3, 1), miles: 3.1 });
+  check("biggest day, and what it was made of", r.miles.biggest_day, { date: day(3, 1), miles: 3.1, workouts: 1, duration_seconds: 900, ran: 3.1, walked: 0 });
+  check("longest workout carries its calories", r.miles.longest_workout.calories, 100);
   check("longest single workout", [r.miles.longest_workout.miles, r.miles.longest_workout.date, r.miles.longest_workout.workout_type], [3.1, day(3, 1), "running"]);
   check("best month is January", r.miles.best_month, { month: 1, miles: 10 });
   check("by_month Jan/Feb/Mar", r.miles.by_month.slice(0, 4), [10, 6, 3.6, 0]);
+
+  check("best seven days in a row (the first of equals)", r.miles.best_week, { start_date: day(1, 1), end_date: day(1, 7), miles: 7, days: 7 });
+  const dow = (m, d) => new Date(Date.UTC(Y, m - 1, d)).getUTCDay();
+  const wantMiles = new Array(7).fill(0);
+  const wantDays = new Array(7).fill(0);
+  for (const [m, d, mi] of [...Array.from({ length: 10 }, (_, i) => [1, i + 1, 1]), [2, 1, 2], [2, 2, 2], [2, 3, 2], [3, 1, 3.1], [3, 2, 0.5]]) {
+    wantMiles[dow(m, d)] = Math.round((wantMiles[dow(m, d)] + mi) * 100) / 100;
+    wantDays[dow(m, d)]++;
+  }
+  check("miles by day of the week, Sunday first", r.weekdays.miles, wantMiles);
+  check("days out by day of the week", r.weekdays.days, wantDays);
+  check("favourite day is the one with the most miles", r.weekdays.top, wantMiles.indexOf(Math.max(...wantMiles)));
+
+  // ── Compete, rank, last year ─────────────────────────────────────────
+  check("competitions finished this year as a member: entered, won, podiums",
+    [r.compete.competitions, r.compete.competition_wins, r.compete.podiums], [3, 1, 2]);
+  check("duels: re-scored from miles, blocked and open ones left out", r.compete.duels, { won: 2, lost: 1, tied: 1 });
+  check("rival is whoever was duelled most", [r.compete.rival.user_id, r.compete.rival.won, r.compete.rival.lost, r.compete.rival.tied], [B, 1, 1, 1]);
+  check("rank among friends by miles (self included)", [r.friends_rank.rank, r.friends_rank.of], [1, 2]);
+  const listed = (x) => x.friends_rank.friends.map((f) => [f.user_id, f.rank, f.is_me]);
+  check("friends in order of miles, own row marked", listed(r), [[A, 1, true], [B, 2, false]]);
+  check("a friend on the list is a person, a place and their miles", Object.keys(r.friends_rank.friends[1]).sort(), ["first_name", "is_me", "miles", "profile_image_url", "rank", "user_id", "username"]);
+  check("own row carries the year's total; a listed friend's is theirs and lower", [r.friends_rank.friends[0].miles === r.miles.total, r.friends_rank.friends[1].miles > 0 && r.friends_rank.friends[1].miles < r.miles.total], [true, true]);
+  // A friend with no miles this year, and a friend who went private: both are
+  // counted in `of` as before, neither is on the list.
+  await db.query(`INSERT INTO friendships (user_id, friend_id, status, created_at) VALUES ($1, $2, 'accepted', $3::timestamptz), ($2, $1, 'accepted', $3::timestamptz)`, [A, C, `${day(1, 1, Y - 1)}T12:00:00Z`]);
+  await db.query(`UPDATE notification_settings SET workout_visibility = 'private' WHERE user_id = $1`, [B]);
+  clearYearInReviewCache();
+  const hidden = await getYearInReview(A, String(Y));
+  check("a private friend and a friend with no miles are left off the list", [listed(hidden), hidden.friends_rank.rank, hidden.friends_rank.of], [[[A, 1, true]], 1, 3]);
+  await db.query(`UPDATE notification_settings SET workout_visibility = 'friends' WHERE user_id = $1`, [B]);
+  await db.query(`DELETE FROM friendships WHERE (user_id = $1 AND friend_id = $2) OR (user_id = $2 AND friend_id = $1)`, [A, C]);
+  clearYearInReviewCache();
+  check("last year, when it was a year", r.previous, { year: Y - 1, miles: 7, miles_to_date: 7, active_days: 4, workouts: 4 });
+  check("no friends, no rank; no last year, no comparison", [(await getYearInReview(ADMIN, String(Y))).friends_rank, (await getYearInReview(ADMIN, String(Y))).previous], [null, null]);
+
+  check("injury mode: this year's pause only, its days, the streak that waited, the day back",
+    r.comeback, { pauses: 1, days: 10, frozen_streak: 10, first_day: day(4, 1), back_on: day(4, 11), still_paused: false, miles: 0, days_moved: 0 });
+  check("never paused: no comeback block at all", (await getYearInReview(ADMIN, String(Y))).comeback, null);
 
   // ── Streak + calendar ────────────────────────────────────────────────
   check("longest streak is the in-year part of a run that began in December",
@@ -305,6 +406,9 @@ try {
   check("calendar length", r.calendar.days.length, r.calendar.days_in_year);
   check("Jan 1 done, Jan 11 missed, Jan 12 covered", [r.calendar.days[0], r.calendar.days[10], r.calendar.days[11]], ["1", "0", "2"]);
   check("no day left as 'not yet' in a finished year", r.calendar.days.includes("."), false);
+  const march1 = Math.round((Date.UTC(Y, 2, 1) - Date.UTC(Y, 0, 1)) / 86400000);
+  check("kinds: one per day, and only r/w/b/.", [r.calendar.kinds.length, /^[rwb.]+$/.test(r.calendar.kinds)], [r.calendar.days_in_year, true]);
+  check("kinds: Jan 1 walked, Jan 11 nothing, Mar 1 ran", [r.calendar.kinds[0], r.calendar.kinds[10], r.calendar.kinds[march1]], ["w", ".", "r"]);
   check("covered days, streaks saved, tokens", [r.calendar.covered_days, r.calendar.streaks_saved, r.calendar.tokens_used], [1, 1, 1]);
 
   // ── Fastest mile ─────────────────────────────────────────────────────
@@ -334,6 +438,10 @@ try {
   check("hypes received", r.crew.hypes_received, 4);
   check("most hyped is Bea, never the blocked account", [r.crew.top_hyped.user_id, r.crew.top_hyped.count, r.crew.top_hyped.first_name], [B, 3, "Bea"]);
   check("biggest fan is Bea, never the blocked account", [r.crew.top_fan.user_id, r.crew.top_fan.count], [B, 2]);
+  check("the people hyped, most first, never the blocked account", r.crew.hyped.map((p) => [p.user_id, p.count]), [[B, 3]]);
+  check("the people who hyped back", r.crew.fans.map((p) => [p.user_id, p.count]), [[B, 2]]);
+  check("different people hyped / who hyped", [r.crew.people_hyped, r.crew.people_who_hyped], [2, 2]);
+  check("the day with the most hypes sent (first of equals)", r.crew.biggest_day, { date: day(4, 1), count: 1 });
   check("friends made, brought in", [r.crew.friends_made, r.crew.brought_in, r.crew.brought_in_all_time], [1, 1, 1]);
   check("a person is four fields, no email", Object.keys(r.crew.top_hyped).sort(), ["count", "first_name", "profile_image_url", "user_id", "username"]);
 
@@ -341,6 +449,8 @@ try {
   check("nudges sent / received", [r.nudges.sent, r.nudges.received], [5, 2]);
   check("landed counts friends only", r.nudges.landed, 1);
   check("most nudged", [r.nudges.top_nudged.user_id, r.nudges.top_nudged.count], [B, 4]);
+  check("nudged most: friends only (D is not one)", r.nudges.top_nudged_list.map((n) => [n.user_id, n.count]), [[B, 4]]);
+  check("nudged the user most", r.nudges.top_nudgers.map((n) => [n.user_id, n.count]), [[B, 2]]);
 
   // ── Flamey ───────────────────────────────────────────────────────────
   check("Flamey's name", r.flamey.name, "Sparky");
@@ -374,8 +484,12 @@ try {
   check("buildHeatMap: a trip is a second place, not on the home map", [far.places, far.cells.length, far.bounds.max_lat], [2, 20, 40]);
 
   // ── Wins ─────────────────────────────────────────────────────────────
-  check("ghost wins", r.wins.ghost_wins, 1);
-  check("ghost: wins, best margin and its day", r.ghost, { wins: 1, best_margin_seconds: 12, best_date: day(3, 1), friend_wins: 0 });
+  check("ghost wins", r.wins.ghost_wins, 2);
+  check("ghost: wins, best margin and its day", [r.ghost.wins, r.ghost.best_margin_seconds, r.ghost.best_date, r.ghost.friend_wins], [2, 12, day(3, 1), 1]);
+  check("ghost races, newest first: a loss to a friend's ghost, a solo win, a win over a ghost whose owner is blocked (unnamed)",
+    r.ghost.races.map((g) => [g.date, g.seconds, g.ghost_seconds, g.margin_seconds, g.won, g.friend_ghost, g.friend?.user_id ?? null]),
+    [[day(3, 2), 605, 600, -5, false, true, B], [day(3, 1), 468, 480, 12, true, false, null], [day(2, 1), 517, 520, 3, true, true, null]]);
+  check("a race carries its workout", [r.ghost.races[1].workout_type, r.ghost.races[1].workout_miles], ["running", 3.1]);
 
   // ── Gates ────────────────────────────────────────────────────────────
   check("two days is not a year", [(await getYearInReview(NEW, String(Y))).available, (await getYearInReview(NEW, String(Y))).miles], [false, null]);
@@ -386,7 +500,7 @@ try {
   check("default year is last year", (await getYearInReview(A)).year, Y);
 
   const years = await getYearInReviewYears(A);
-  check("years: last year listed, the running one is not", years.years.map((y) => [y.year, y.is_complete]), [[Y, true]]);
+  check("years: last year listed, the running one is not", years.years.map((y) => [y.year, y.is_complete]), [[Y, true], [Y - 1, true]]);
   check("years: featured only in January", years.featured_year, LOCAL_NOW.getUTCMonth() === 0 ? Y : null);
   check("years: nothing to list for two days", (await getYearInReviewYears(NEW)).years, []);
   const adminYears = await getYearInReviewYears(ADMIN);
