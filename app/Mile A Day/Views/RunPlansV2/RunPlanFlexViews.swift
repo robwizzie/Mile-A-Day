@@ -78,6 +78,39 @@ enum RunPlanFlexCopy {
         return parts.joined(separator: " · ")
     }
 
+    /// The days other than `date` an option changes (moved, replaced, re-sized).
+    static func otherChanges(_ option: RunPlanV2FlexOption, date: String) -> [RunPlanV2FlexChange] {
+        option.changes.filter { ($0.local_date ?? date) != date }
+    }
+
+    /// A pick that changes or drops any other day opens the confirm step
+    /// first (`RunPlanFlexConfirmSheet`): the plan never changes a day the
+    /// runner didn't pick without showing what and why (Dec 5 2026).
+    static func needsConfirm(_ option: RunPlanV2FlexOption, date: String) -> Bool {
+        !otherChanges(option, date: date).isEmpty || !option.dropped.isEmpty
+    }
+
+    /// The row's note: "Changes 2 other days · tap to see"; nil = none.
+    static func changesNote(_ option: RunPlanV2FlexOption, date: String) -> String? {
+        let n = otherChanges(option, date: date).count + option.dropped.count
+        guard n > 0 else { return nil }
+        return n == 1 ? String(localized: "Changes 1 other day · tap to see")
+                      : String(localized: "Changes \(n) other days · tap to see")
+    }
+
+    /// "This week", "Next week", "Week of Dec 14".
+    static func weekLabel(_ monday: String) -> String {
+        let cal = Calendar(identifier: .gregorian)
+        let today = RunPlanV2Date.date(from: RunPlanV2Date.todayKey()) ?? Date()
+        let offset = (cal.component(.weekday, from: today) + 5) % 7
+        let thisMonday = cal.date(byAdding: .day, value: -offset, to: today) ?? today
+        guard let m = RunPlanV2Date.date(from: monday) else { return String(localized: "This week") }
+        let days = cal.dateComponents([.day], from: cal.startOfDay(for: thisMonday), to: cal.startOfDay(for: m)).day ?? 0
+        if days == 0 { return String(localized: "This week") }
+        if days == 7 { return String(localized: "Next week") }
+        return String(localized: "Week of \(monthDay(monday))")
+    }
+
     /// The first thing an option moves for `date`: "5K time trial moves to Sat".
     static func moveNote(_ option: RunPlanV2FlexOption, date: String) -> String? {
         if let change = option.changes.first(where: { ($0.local_date ?? date) != date }),
@@ -183,26 +216,45 @@ struct RunPlanRoadStrip: View {
         var flag = false
     }
 
+    /// Today, then every stop in DATE order (David, Dec 5 2026: the second
+    /// goal always sat before the flag, so a 5K goal ~Nov 2027 showed before
+    /// a half ~Mar 10). The main goal keeps the flag wherever its date falls;
+    /// a stop without a date goes last.
     private var stops: [Stop] {
-        var list = [Stop(id: 0, title: String(localized: "Today"))]
-        if let s = plan.secondaryGoal {
-            if let e = s.estimate, !e.isAchieved, let label = e.nextCheckpoint?.label, !label.isEmpty {
-                list.append(Stop(id: 1, title: label, detail: String(localized: "next"), tint: RPV2Colors.green))
-            }
-            list.append(Stop(id: 2, title: RPV2Format.goalTitle(s),
-                             detail: s.estimate.flatMap { RPV2Format.estimateChip($0)?.text }, tint: RPV2Colors.long))
-        } else if let e = plan.primaryGoal?.estimate, !e.isAchieved, let label = e.nextCheckpoint?.label, !label.isEmpty {
-            list.append(Stop(id: 1, title: label, detail: String(localized: "next"), tint: RPV2Colors.green))
+        var dated: [(date: String?, stop: Stop)] = []
+        func checkpoint(_ e: RunPlanV2GoalEstimate?) {
+            guard let e, !e.isAchieved, let c = e.nextCheckpoint, let label = c.label, !label.isEmpty else { return }
+            dated.append((c.eta_date, Stop(id: 1, title: label,
+                                           detail: c.eta_date.map { "~\(RPV2Format.projected($0))" } ?? String(localized: "next"),
+                                           tint: RPV2Colors.green)))
         }
-        list.append(Stop(id: 3, title: String(localized: "Goal"), flag: true))
-        return list
+        if let s = plan.secondaryGoal {
+            checkpoint(s.estimate)
+            dated.append((s.estimate?.projected_date, Stop(id: 2, title: RPV2Format.goalTitle(s),
+                                                            detail: s.estimate.flatMap { RPV2Format.estimateChip($0)?.text },
+                                                            tint: RPV2Colors.long)))
+        } else {
+            checkpoint(plan.primaryGoal?.estimate)
+        }
+        let main = plan.primaryGoal?.estimate
+        dated.append((main?.projected_date, Stop(id: 3, title: String(localized: "Goal"),
+                                                 detail: main.flatMap { RPV2Format.estimateChip($0)?.text }, flag: true)))
+        let ordered = dated.enumerated().sorted { a, b in
+            switch (a.element.date, b.element.date) {
+            case let (x?, y?): return x == y ? a.offset < b.offset : x < y
+            case (_?, nil): return true
+            case (nil, _?): return false
+            case (nil, nil): return a.offset < b.offset
+            }
+        }.map(\.element.stop)
+        return [Stop(id: 0, title: String(localized: "Today"))] + ordered
     }
 
     var body: some View {
         let list = stops
         HStack(alignment: .top, spacing: 4) {
             ForEach(list) { stop in
-                let edge: HorizontalAlignment = stop.id == 0 ? .leading : (stop.flag ? .trailing : .center)
+                let edge: HorizontalAlignment = stop.id == 0 ? .leading : (stop.id == list.last?.id ? .trailing : .center)
                 VStack(alignment: edge, spacing: 2) {
                     marker(stop).frame(height: 22)
                     Text(stop.title)
@@ -572,38 +624,36 @@ struct RunPlanFlexNextDays: View {
                 .foregroundStyle(isToday ? Color.white : Color.white.opacity(0.45))
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
-            // Today is the white circle, the day shown below an orange ring:
-            // no boxes, like a calendar.
+            // The run's colour is a RING around the date, every circle the
+            // same size and stroke; no run-type word (a tap on the day says
+            // which run). Done = filled with its colour, the number near-black;
+            // today = a soft wash, the number white; the day shown below = a
+            // thin outer ring (David, Dec 5 2026, style C of
+            // /m/mad-run-plan-week-rings).
+            let done = day?.dayStatus.isComplete == true
+            let ring = day == nil || blank ? Color.clear : tint
             Text(RPV2Format.dayOfMonth(key))
                 .madFont(size: 16, weight: .black, design: .rounded, maxScale: 1.2)
-                .foregroundStyle(isToday ? Color.black : Color.white)
+                .foregroundStyle(done ? Color(white: 0.043) : (blank ? Color.white.opacity(0.35) : Color.white))
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
                 .frame(width: 34, height: 34)
-                .background(Circle().fill(isToday ? Color.white : Color.clear))
-                .overlay(Circle().strokeBorder(RPV2Colors.orange, lineWidth: isShown ? 2 : 0))
-            ZStack {
-                if let day, day.dayStatus.isComplete {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 11, weight: .black))
-                        .foregroundStyle(RPV2Colors.green)
-                } else if !blank {
-                    Circle().fill(day == nil ? Color.white.opacity(0.2) : tint).frame(width: 6, height: 6)
-                }
-            }
-            .frame(height: 12)
-            Text(day.map(RunPlanFlexCopy.shortLabel) ?? (blank ? " " : "–"))
-                .madFont(size: 11, weight: .heavy, design: .rounded, maxScale: 1.2)
-                .foregroundStyle(isToday ? Color.white : Color.white.opacity(0.7))
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
+                .background(Circle().fill(done ? tint : (isToday ? tint.opacity(0.2) : Color.clear)))
+                .overlay(Circle().strokeBorder(ring, lineWidth: 2.5))
+                .padding(3)
+                .overlay(Circle().strokeBorder(Color.white.opacity(isShown ? 0.7 : 0), lineWidth: 1.5))
             Text(day.map { $0.isWalk || $0.miles <= 0 ? " " : RPV2Format.distance($0.miles) } ?? " ")
                 .madFont(size: 11, weight: .bold, design: .rounded, maxScale: 1.2)
-                .foregroundStyle(.white.opacity(0.45))
+                .foregroundStyle(.white.opacity(0.55))
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
             ZStack {
-                if day?.isFlexLocked == true {
+                if done {
+                    // Done: the check only (no lock).
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 10, weight: .black))
+                        .foregroundStyle(tint)
+                } else if day?.isFlexLocked == true {
                     Image(systemName: "lock.fill")
                         .font(.system(size: 9, weight: .black))
                         .foregroundStyle(.white.opacity(0.75))
@@ -878,10 +928,14 @@ struct RunPlanFlexDoneTodayCard: View {
 struct RunPlanFlexTodayPicker: View {
     @ObservedObject private var store = RunPlanV2Store.shared
     var date: String = RunPlanV2Date.todayKey()
+    /// Belt speeds in the shown run's steps.
+    var treadmill = false
     var onAsk: (() -> Void)? = nil
     var onStart: (() -> Void)? = nil
     @State private var busyId: String?
     @State private var error: String?
+    /// The option waiting on the confirm step (it changes other days).
+    @State private var confirming: RunPlanV2FlexOption?
 
     /// Today's options in row order; empty until they load.
     @MainActor static func rows(date: String) -> [RunPlanV2FlexOption] {
@@ -897,14 +951,33 @@ struct RunPlanFlexTodayPicker: View {
                 RunPlanFlexTodayOptions(rows: rows,
                                         restLine: RunPlanFlexCopy.bankedLine(store.flexOptions?.rest_bank ?? store.plan?.rest_bank),
                                         busyId: busyId,
-                                        onAsk: onAsk) { pick($0) }
+                                        date: date,
+                                        treadmill: treadmill,
+                                        onAsk: onAsk) { tap($0) }
                 if let error {
                     RPV2Notice(icon: "exclamationmark.triangle.fill", text: error, tint: RPV2Colors.orange)
                 }
             }
             .task(id: date) { await store.loadFlexOptions(date: date) }
+            .sheet(item: $confirming) { option in
+                RunPlanFlexConfirmSheet(option: option, date: date) {
+                    confirming = nil
+                    pick(option)
+                }
+            }
         } else {
             RunPlanFlexPickList(date: date, title: String(localized: "Pick today's run"), onStart: onStart)
+        }
+    }
+
+    /// A pick that touches no other day applies at once; one that does opens
+    /// the confirm step first (`RunPlanFlexConfirmSheet`).
+    private func tap(_ option: RunPlanV2FlexOption) {
+        if RunPlanFlexCopy.needsConfirm(option, date: date) {
+            MADHaptics.tap()
+            confirming = option
+        } else {
+            pick(option)
         }
     }
 
@@ -932,6 +1005,11 @@ struct RunPlanFlexTodayOptions: View {
     let rows: [RunPlanV2FlexOption]
     var restLine: String? = nil
     var busyId: String? = nil
+    /// The day being picked: the big tile says "Changes N other days" when
+    /// its option moves any (nil = no note, previews).
+    var date: String? = nil
+    /// Belt speeds in the shown run's steps.
+    var treadmill = false
     var onAsk: (() -> Void)? = nil
     let onPick: (RunPlanV2FlexOption) -> Void
     /// The option in the big tile; nil = the recommended one.
@@ -939,11 +1017,14 @@ struct RunPlanFlexTodayOptions: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(rows: [RunPlanV2FlexOption], restLine: String? = nil, busyId: String? = nil, shown: String? = nil,
-         onAsk: (() -> Void)? = nil, onPick: @escaping (RunPlanV2FlexOption) -> Void) {
+    init(rows: [RunPlanV2FlexOption], restLine: String? = nil, busyId: String? = nil, date: String? = nil,
+         treadmill: Bool = false, shown: String? = nil, onAsk: (() -> Void)? = nil,
+         onPick: @escaping (RunPlanV2FlexOption) -> Void) {
         self.rows = rows
         self.restLine = restLine
         self.busyId = busyId
+        self.date = date
+        self.treadmill = treadmill
         self.onAsk = onAsk
         self.onPick = onPick
         _shownId = State(initialValue: shown)
@@ -957,7 +1038,8 @@ struct RunPlanFlexTodayOptions: View {
                 RunPlanFlexHero(eyebrow: shown.id == top.id ? String(localized: "Recommended today") : String(localized: "Today instead"),
                                 title: RunPlanFlexCopy.optionTitle(shown),
                                 meta: shown.isRest ? restLine : RunPlanFlexCopy.optionMeta(shown),
-                                warning: shown.warnings.first,
+                                warning: [shown.warnings.first, date.flatMap { RunPlanFlexCopy.changesNote(shown, date: $0) }]
+                                    .compactMap { $0 }.joined(separator: "\n"),
                                 tint: RunPlanFlexCopy.tint(shown),
                                 onAsk: onAsk,
                                 buttonTitle: shown.isRest ? String(localized: "Take a rest day") : String(localized: "Do this run"),
@@ -979,6 +1061,13 @@ struct RunPlanFlexTodayOptions: View {
                                 .disabled(busyId != nil)
                         }
                     }
+                }
+                // The shown run's steps: each segment's distance and pace or
+                // belt speed, so today can be previewed before it's picked
+                // (David, Dec 5 2026: the redesigned page had dropped them).
+                if !shown.isRest, let day = shown.day {
+                    let details = RPV2TodayCard(day: day, treadmill: treadmill, detailsOnly: true)
+                    if details.hasDetails { details.id(shown.id) }
                 }
             }
         }
@@ -1187,6 +1276,8 @@ struct RunPlanFlexPickList: View {
     var onStart: (() -> Void)? = nil
     @State private var busyId: String?
     @State private var error: String?
+    /// The option waiting on the confirm step (it changes other days).
+    @State private var confirming: RunPlanV2FlexOption?
 
     private var options: RunPlanV2FlexOptions? {
         store.flexOptionsDate == date ? store.flexOptions : nil
@@ -1203,9 +1294,10 @@ struct RunPlanFlexPickList: View {
                     RunPlanFlexOptionRow(option: option,
                                          recommended: option.id == topId,
                                          showsDo: option.id == topId,
+                                         note: RunPlanFlexCopy.changesNote(option, date: date),
                                          restLine: restLine,
                                          busy: busyId == option.id,
-                                         checked: showsCurrent && option.isCurrent) { pick(option) }
+                                         checked: showsCurrent && option.isCurrent) { tap(option) }
                         .disabled(busyId != nil)
                 }
             } else if store.flexOptionsLoading {
@@ -1228,6 +1320,23 @@ struct RunPlanFlexPickList: View {
             }
         }
         .task(id: date) { await store.loadFlexOptions(date: date) }
+        .sheet(item: $confirming) { option in
+            RunPlanFlexConfirmSheet(option: option, date: date) {
+                confirming = nil
+                pick(option)
+            }
+        }
+    }
+
+    /// A pick that touches no other day applies at once; one that does opens
+    /// the confirm step first.
+    private func tap(_ option: RunPlanV2FlexOption) {
+        if RunPlanFlexCopy.needsConfirm(option, date: date) {
+            MADHaptics.tap()
+            confirming = option
+        } else {
+            pick(option)
+        }
     }
 
     @ViewBuilder
@@ -1271,6 +1380,8 @@ struct RunPlanFlexDaySheet: View {
     @State private var failed = false
     @State private var busyId: String?
     @State private var error: String?
+    /// The option waiting on the confirm step (it changes other days).
+    @State private var confirming: RunPlanV2FlexOption?
 
     private static let sheetFill = Color(red: 0.055, green: 0.055, blue: 0.067)
 
@@ -1294,6 +1405,23 @@ struct RunPlanFlexDaySheet: View {
         .presentationDragIndicator(.visible)
         .preferredColorScheme(.dark)
         .task(id: date) { await load() }
+        .sheet(item: $confirming) { option in
+            RunPlanFlexConfirmSheet(option: option, date: date) {
+                confirming = nil
+                pick(option)
+            }
+        }
+    }
+
+    /// A pick that touches no other day applies at once; one that does opens
+    /// the confirm step first.
+    private func tap(_ option: RunPlanV2FlexOption) {
+        if RunPlanFlexCopy.needsConfirm(option, date: date) {
+            MADHaptics.tap()
+            confirming = option
+        } else {
+            pick(option)
+        }
     }
 
     private var header: some View {
@@ -1333,14 +1461,14 @@ struct RunPlanFlexDaySheet: View {
             ForEach(rows) { option in
                 RunPlanFlexOptionRow(option: option,
                                      recommended: option.id == topId,
-                                     note: RunPlanFlexCopy.moveNote(option, date: date),
+                                     note: RunPlanFlexCopy.changesNote(option, date: date),
                                      restLine: restLine,
                                      busy: busyId == option.id,
-                                     checked: option.isCurrent) { pick(option) }
+                                     checked: option.isCurrent) { tap(option) }
                     .disabled(busyId != nil)
             }
             if let auto = options.options.first(where: \.isAuto) {
-                Button { pick(auto) } label: {
+                Button { tap(auto) } label: {
                     Group {
                         if busyId == auto.id {
                             ProgressView().tint(.white)
@@ -1411,6 +1539,160 @@ struct RunPlanFlexDaySheet: View {
                 self.error = RunPlanV2Error.offline.message
             }
         }
+    }
+}
+
+// MARK: - Confirm a pick that changes other days
+
+/// Before a pick that moves, replaces or drops any other day: every such day
+/// with before → after and the server's plain reason (`why`), what's left
+/// out, and the weeks' planned miles before → after. Nothing changes until
+/// "Pick it" (David's rule, Dec 5 2026; mockup /m/mad-run-plan-pick-confirm).
+struct RunPlanFlexConfirmSheet: View {
+    let option: RunPlanV2FlexOption
+    let date: String
+    let onConfirm: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    private static let sheetFill = Color(red: 0.055, green: 0.055, blue: 0.067)
+
+    private var changes: [RunPlanV2FlexChange] {
+        RunPlanFlexCopy.otherChanges(option, date: date).sorted { ($0.local_date ?? "") < ($1.local_date ?? "") }
+    }
+
+    private var count: Int { changes.count + option.dropped.count }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(String(localized: "\(RunPlanFlexCopy.optionTitle(option)) on \(RunPlanFlexCopy.weekdayName(of: date))"))
+                        .madFont(size: 20, weight: .black, design: .rounded, maxScale: 1.4)
+                        .foregroundStyle(.white)
+                        .madBodyLines(2)
+                    Text(count == 1 ? String(localized: "Changes 1 other day. Nothing changes until you confirm.")
+                                    : String(localized: "Changes \(count) other days. Nothing changes until you confirm."))
+                        .madFont(size: 13, weight: .bold, design: .rounded)
+                        .foregroundStyle(.white.opacity(0.6))
+                        .madBodyLines(3)
+                }
+                ForEach(Array(changes.enumerated()), id: \.offset) { _, change in
+                    changeCard(change)
+                }
+                ForEach(Array(option.dropped.enumerated()), id: \.offset) { _, dropped in
+                    droppedCard(dropped)
+                }
+                if !option.weeks.isEmpty {
+                    VStack(spacing: 3) {
+                        ForEach(Array(option.weeks.enumerated()), id: \.offset) { _, week in
+                            weekLine(week)
+                        }
+                    }
+                    .padding(.top, 2)
+                }
+                RPV2Button(title: String(localized: "Pick it")) {
+                    dismiss()
+                    onConfirm()
+                }
+                .padding(.top, 4)
+                Button { dismiss() } label: {
+                    Text(String(localized: "Keep my plan as it is"))
+                        .madFont(size: 14, weight: .black, design: .rounded)
+                        .foregroundStyle(.white.opacity(0.65))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 20)
+            .padding(.bottom, 24)
+        }
+        .background(Self.sheetFill.ignoresSafeArea())
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+        .preferredColorScheme(.dark)
+    }
+
+    private func dayLabel(_ key: String?) -> String {
+        guard let key else { return "" }
+        return "\(RPV2Format.weekdayShort(key)) \(RunPlanFlexCopy.monthDay(key))".uppercased()
+    }
+
+    private func changeCard(_ change: RunPlanV2FlexChange) -> some View {
+        RPV2Card(radius: 16, padding: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(dayLabel(change.local_date))
+                    .madFont(size: 11, weight: .black, design: .rounded, maxScale: 1.3)
+                    .tracking(0.6)
+                    .foregroundStyle(.white.opacity(0.5))
+                    .lineLimit(1)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) { beforeAfter(change) }
+                    VStack(alignment: .leading, spacing: 2) { beforeAfter(change) }
+                }
+                if let why = change.why, !why.isEmpty {
+                    Text(why)
+                        .madFont(size: 12, weight: .bold, design: .rounded)
+                        .foregroundStyle(.white.opacity(0.62))
+                        .madBodyLines(4)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func beforeAfter(_ change: RunPlanV2FlexChange) -> some View {
+        if let before = change.before_title, !before.isEmpty {
+            Text(before)
+                .madFont(size: 14, weight: .black, design: .rounded)
+                .strikethrough()
+                .foregroundStyle(.white.opacity(0.5))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            Image(systemName: "arrow.right")
+                .madFont(size: 11, weight: .black, maxScale: 1.15)
+                .foregroundStyle(.white.opacity(0.6))
+                .accessibilityLabel(String(localized: "becomes"))
+        }
+        Text(change.after.map(RPV2Format.title) ?? String(localized: "Rest day"))
+            .madFont(size: 14, weight: .black, design: .rounded)
+            .foregroundStyle(.white)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+    }
+
+    private func droppedCard(_ dropped: RunPlanV2FlexDropped) -> some View {
+        RPV2Card(stroke: RPV2Colors.orange.opacity(0.45), radius: 16, padding: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(String(localized: "\(dropped.title ?? String(localized: "A run")) · left out").uppercased())
+                    .madFont(size: 11, weight: .black, design: .rounded, maxScale: 1.3)
+                    .tracking(0.6)
+                    .foregroundStyle(RPV2Colors.orange)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.8)
+                Text(dropped.why ?? String(localized: "No day left for it in the next 7 days."))
+                    .madFont(size: 12, weight: .bold, design: .rounded)
+                    .foregroundStyle(.white.opacity(0.62))
+                    .madBodyLines(4)
+            }
+        }
+    }
+
+    private func weekLine(_ week: RunPlanV2FlexWeek) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(week.monday.map(RunPlanFlexCopy.weekLabel) ?? String(localized: "This week"))
+                .foregroundStyle(.white.opacity(0.55))
+                .lineLimit(1)
+            Spacer(minLength: 8)
+            Text("\(RPV2Format.distance(week.before_mi ?? 0)) → \(RPV2Format.distance(week.after_mi ?? 0))")
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .madFont(size: 13, weight: .heavy, design: .rounded)
     }
 }
 
