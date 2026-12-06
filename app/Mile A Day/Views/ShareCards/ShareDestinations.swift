@@ -13,7 +13,7 @@ import MessageUI
 // a button, and "More" is the sheet itself.
 
 enum ShareDestination: String, Identifiable {
-    case instagramFeed, messages, save, copyLink, more
+    case instagramFeed, messages, save, copyImage, copyLink, more
 
     var id: String { rawValue }
 
@@ -22,6 +22,7 @@ enum ShareDestination: String, Identifiable {
         case .instagramFeed: return "Instagram"
         case .messages: return "Messages"
         case .save: return "Save"
+        case .copyImage: return String(localized: "Copy")
         case .copyLink: return "Copy link"
         case .more: return "More"
         }
@@ -32,6 +33,7 @@ enum ShareDestination: String, Identifiable {
         case .instagramFeed: return "camera"
         case .messages: return "message.fill"
         case .save: return "square.and.arrow.down"
+        case .copyImage: return "doc.on.doc"
         case .copyLink: return "link"
         case .more: return "ellipsis"
         }
@@ -60,12 +62,30 @@ enum SharePhotoSaver {
             return .failed
         }
     }
+
+    /// A share video, from its file. Same add-only access as a picture.
+    static func save(video url: URL) async -> Outcome {
+        let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        guard status == .authorized || status == .limited else { return .denied }
+        do {
+            try await PHPhotoLibrary.shared().performChanges {
+                let request = PHAssetCreationRequest.forAsset()
+                request.addResource(with: .video, fileURL: url, options: nil)
+            }
+            return .saved
+        } catch {
+            print("[ShareStudio] video save failed: \(error.localizedDescription)")
+            return .failed
+        }
+    }
 }
 
 /// The Messages composer with the card attached (and the link, when the walk
 /// has one — a friend in a thread can open a link, not a picture).
 struct MessageComposeSheet: UIViewControllerRepresentable {
     let image: UIImage
+    /// A share video to attach INSTEAD of the picture.
+    var video: URL? = nil
     var link: URL?
     let onFinish: () -> Void
 
@@ -79,7 +99,9 @@ struct MessageComposeSheet: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> MFMessageComposeViewController {
         let controller = MFMessageComposeViewController()
         controller.messageComposeDelegate = context.coordinator
-        if let data = image.pngData() {
+        if let video {
+            controller.addAttachmentURL(video, withAlternateFilename: video.lastPathComponent)
+        } else if let data = image.pngData() {
             controller.addAttachmentData(data, typeIdentifier: "public.png", filename: "mile-a-day.png")
         }
         if let link { controller.body = link.absoluteString }
@@ -104,4 +126,5 @@ struct MessageComposeSheet: UIViewControllerRepresentable {
 struct ShareMessageItem: Identifiable {
     let id = UUID()
     let image: UIImage
+    var video: URL? = nil
 }

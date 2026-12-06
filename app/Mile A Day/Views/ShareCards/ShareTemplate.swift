@@ -124,6 +124,9 @@ enum ShareTemplate: String, CaseIterable, Identifiable {
     }
 
     /// The Year in Miles slide this card bakes; nil for every other family.
+    /// The card's share video, when it has one (else it is shared as a still).
+    var video: YearSlideVideo? { yearSlide?.video }
+
     var yearSlide: YearSlide? {
         guard family == .year else { return nil }
         return YearSlide.allCases.first { $0.shareTemplate == self }
@@ -364,6 +367,9 @@ struct ShareCardView: View {
     let content: MADStoryContent
     var format: MADStoryFormat = .story
     var stats: [ShareStatKind] = ShareStatKind.defaultSelection
+    /// One frame of the card's share video: seconds into its entrance. Only
+    /// cards with a video read it (`ShareTemplate.video`).
+    var clock: Double? = nil
 
     var body: some View {
         Group {
@@ -412,7 +418,8 @@ struct ShareCardView: View {
              .yearVersus, .yearBest, .yearWeekday, .yearCompete, .yearRank,
              .yearCardBack, .yearComeback:
                 if let year = content.year, let slide = template.yearSlide {
-                    YearCard(slide: slide, content: year)
+                    YearCard(slide: slide, content: year,
+                             layout: clock.map { YearCardLayout(clock: $0) } ?? .share)
                 }
             }
         }

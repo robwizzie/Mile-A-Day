@@ -1026,15 +1026,127 @@ struct YearGhostSlide: View {
     @State private var on = false
     /// Taps (story only): each one re-runs the race.
     @State private var races = 0
+    /// Which race of the deck is on the track (story only).
+    @State private var index = 0
     @Environment(\.yearInteract) private var interact
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var shown: Bool { !layout.live || on }
 
     private var ghost: YearInReview.Ghost? { content.review.ghost }
 
-    private var margin: String {
-        let seconds = ghost?.bestMarginSeconds ?? 0
-        return seconds >= 60 ? YearFormat.clock(seconds) : String(localized: "\(Int(seconds.rounded())) sec")
+    private typealias Race = YearInReview.Ghost.Race
+    /// The year's races, newest first. Empty from an older server: the slide
+    /// then runs its one unnamed race, as it always has.
+    private var deck: [Race] { ghost?.races ?? [] }
+    /// The race on the track: the story flips through them, a baked card
+    /// stands on the biggest win.
+    private var current: Race? {
+        let all = deck
+        guard !all.isEmpty else { return nil }
+        if layout.live { return all[min(index, all.count - 1)] }
+        return all.filter(\.won).max { $0.marginSeconds < $1.marginSeconds } ?? all[0]
+    }
+
+    private static func gap(_ seconds: Double) -> String {
+        let s = abs(seconds)
+        return s >= 60 ? YearFormat.clock(s) : String(localized: "\(Int(s.rounded())) sec")
+    }
+
+    private var margin: String { Self.gap(ghost?.bestMarginSeconds ?? 0) }
+
+    private func opponent(_ race: Race) -> String {
+        if let friend = race.friend { return String(localized: "Against \(friend.displayName)'s ghost") }
+        if race.friendGhost { return String(localized: "Against a friend's ghost") }
+        return String(localized: "Against your own ghost")
+    }
+
+    private func outcome(_ race: Race) -> String {
+        if race.won {
+            return abs(race.marginSeconds) < 1
+                ? String(localized: "Won by a hair.")
+                : String(localized: "Won by \(Self.gap(race.marginSeconds)).")
+        }
+        return String(localized: "\(Self.gap(race.marginSeconds)) behind. So close.")
+    }
+
+    private func step() {
+        guard layout.live else { return }
+        MADHaptics.tap()
+        interact()
+        let count = deck.count
+        if reduceMotion {
+            if count > 1 { index = (index + 1) % count }
+            return
+        }
+        races += 1
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            if count > 1 { index = (index + 1) % count }
+            races += 1
+        }
+    }
+
+    /// One race of the deck: who it was against, Flamey and the ghost on the
+    /// track (the gap between them is the margin), both times, how it ended.
+    @ViewBuilder
+    private func raceCard(_ race: Race, finished: Bool) -> some View {
+        let spread = 50 + CGFloat(min(abs(race.marginSeconds), 60) / 60) * 84
+        let lead: CGFloat = 214
+        let flameyX = (race.won ? lead : lead - spread) - 19
+        let ghostX = race.won ? lead - spread : lead
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                if let friend = race.friend {
+                    YearAvatar(image: content.avatars[friend.userId], name: friend.displayName, size: 26)
+                }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(opponent(race))
+                        .yearFont(15, .heavy)
+                        .foregroundColor(YearInk.cream)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                    Text(YearFormat.day(race.date))
+                        .yearFont(11, .heavy)
+                        .foregroundColor(.white.opacity(0.55))
+                }
+                Spacer(minLength: 0)
+                if layout.live, deck.count > 1 {
+                    Text(verbatim: "\(min(index, deck.count - 1) + 1)/\(deck.count)")
+                        .yearFont(12, .heavy)
+                        .foregroundColor(.white.opacity(0.55))
+                }
+            }
+            ZStack(alignment: .bottomLeading) {
+                Capsule().fill(Color.white.opacity(0.14)).frame(height: 4)
+                GhostSprite(size: 56, color: YearInk.cream.opacity(0.82), floats: layout.live, glancesBack: !race.won)
+                    .offset(x: finished ? ghostX : -100, y: -10)
+                    .animation(reduceMotion || !layout.live ? nil : .easeOut(duration: 1.5).delay(0.35), value: finished)
+                ShareFlamey(size: 62, mood: .done, maxWidth: 94, maxHeight: 92)
+                    .frame(width: 94)
+                    .offset(x: finished ? flameyX : -120, y: -6)
+                    .animation(reduceMotion || !layout.live ? nil : .spring(response: 1.1, dampingFraction: 0.78).delay(0.35), value: finished)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: 112)
+            .accessibilityHidden(true)
+            HStack(alignment: .top, spacing: 12) {
+                YearFact(value: YearFormat.clock(race.seconds), label: String(localized: "Your mile"), tint: YearInk.gold)
+                YearFact(value: YearFormat.clock(race.ghostSeconds), label: String(localized: "The ghost"))
+            }
+            .padding(.top, 12)
+            Text(outcome(race))
+                .yearFont(17, .heavy)
+                .foregroundColor(race.won ? YearInk.gold : YearInk.cream)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .padding(.top, 8)
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(Color.white.opacity(0.07)))
+        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(Color.white.opacity(0.12), lineWidth: 1.5))
+        .padding(.horizontal, -8)
+        .contentShape(Rectangle())
+        .onTapGesture { step() }
+        .accessibilityElement(children: .combine)
     }
 
     var body: some View {
@@ -1047,12 +1159,23 @@ struct YearGhostSlide: View {
             YearKicker(text: String(localized: "Ghost races"), color: YearInk.blue)
                 .yearRise(shown)
             Text(wins == 1 ? "You outran your ghost." : "You outran your ghost \(wins) times.")
-                .yearFont(34)
+                .yearFont(current == nil ? 34 : 28)
                 .foregroundColor(YearInk.cream)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 10)
                 .yearRise(shown, delay: 0.15)
             Spacer(minLength: 0)
+            if let race = current {
+                raceCard(race, finished: finished)
+                    .yearRise(shown, delay: 0.3)
+                if layout.live, deck.count > 1 {
+                    Text("Tap for the next race.")
+                        .yearFont(12, .heavy)
+                        .foregroundColor(.white.opacity(0.5))
+                        .padding(.top, 8)
+                        .yearRise(shown, delay: 1.9)
+                }
+            } else {
             ZStack(alignment: .bottomLeading) {
                 Capsule().fill(Color.white.opacity(0.14)).frame(height: 4)
                 // The ghost: you, a little behind and see-through.
@@ -1084,6 +1207,7 @@ struct YearGhostSlide: View {
                     .foregroundColor(.white.opacity(0.5))
                     .padding(.top, 8)
                     .yearRise(shown, delay: 1.9)
+            }
             }
             Spacer(minLength: 0)
             HStack(alignment: .top, spacing: 12) {
@@ -1328,6 +1452,13 @@ struct YearCollectibleSlide: View {
     private var shown: Bool { !layout.live || on }
     private var moves: Bool { layout.live && !reduceMotion }
 
+    /// How far one piece of the entrance has come, 0 → 1. In the story that
+    /// is `flag` (the implicit animation beside it does the moving); on a
+    /// share-video frame it is read off the clock with the same timing.
+    private func progress(_ flag: Bool, _ clocked: (Double) -> Double) -> Double {
+        layout.clock.map(clocked) ?? (flag ? 1 : 0)
+    }
+
     private var review: YearInReview { content.review }
 
     private var name: String {
@@ -1368,17 +1499,31 @@ struct YearCollectibleSlide: View {
 
     var body: some View {
         let up = shown || reduceMotion
+        // Each piece's progress, with the story's own spring and delay.
+        let bibIn = progress(up) { YearMotion.spring($0, delay: 0.1, response: 0.75, damping: 0.6) }
+        let flameyIn = progress(up) { YearMotion.spring($0, delay: 0.75, response: 0.55, damping: 0.55) }
+        // In the video Flamey hops once after everything has landed.
+        let videoHop = layout.clock.map {
+            YearMotion.spring($0, delay: 3.9, response: 0.28, damping: 0.4)
+                - YearMotion.spring($0, delay: 4.1, response: 0.28, damping: 0.4)
+        } ?? 0
         ZStack {
             YearDarkGround(glow: YearInk.red, center: UnitPoint(x: 0.5, y: 0.3), strength: 0.62)
-            YearSunburstField(color: YearInk.orange, opacity: 0.1, center: UnitPoint(x: 0.5, y: 0.3), live: layout.live)
+            YearSunburstField(color: YearInk.orange, opacity: 0.1, center: UnitPoint(x: 0.5, y: 0.3),
+                              live: layout.live, clock: layout.clock)
             // Embers drift up from under the bib and stay.
             ForEach(0..<Self.embers.count, id: \.self) { i in
                 let e = Self.embers[i]
+                let rise: (Double) -> Double = { YearMotion.curve($0, delay: 1.0 + Double(i) * 0.08, duration: 1.3) }
+                let risen = progress(up, rise)
+                let rest = e.1 * layout.height / 640
+                // In the video they keep bobbing, so the held frame is alive.
+                let bob = layout.clock.map { CGFloat(sin($0 * 1.6 + Double(i) * 1.3)) * 4 * CGFloat(risen) } ?? 0
                 Image(systemName: "flame.fill")
                     .font(.system(size: e.2, weight: .black))
                     .foregroundColor((e.3 ? YearInk.gold : YearInk.orange).opacity(0.75))
-                    .position(x: e.0, y: up ? e.1 * layout.height / 640 : layout.height + 30)
-                    .opacity(shown ? 1 : 0)
+                    .position(x: e.0, y: rest + (layout.height + 30 - rest) * CGFloat(1 - risen) + bob)
+                    .opacity(progress(shown, rise))
                     .animation(moves ? .easeOut(duration: 1.3).delay(1.0 + Double(i) * 0.08) : nil, value: shown)
             }
             .accessibilityHidden(true)
@@ -1387,7 +1532,7 @@ struct YearCollectibleSlide: View {
                 // Flamey first, the bib over his feet: he is holding it up.
                 ShareFlamey(size: 150, mood: .party, maxWidth: 300, maxHeight: 180)
                     .frame(width: 300)
-                    .offset(y: (up ? 0 : 170) + (hops % 2 == 1 ? -30 : 0))
+                    .offset(y: 170 * CGFloat(1 - flameyIn) + (hops % 2 == 1 ? -30 : 0) - 30 * CGFloat(videoHop))
                     .animation(moves ? .spring(response: 0.55, dampingFraction: 0.55).delay(hops == 0 ? 0.75 : 0) : nil, value: shown)
                     .animation(moves ? .spring(response: 0.28, dampingFraction: 0.4) : nil, value: hops)
                     .zIndex(0)
@@ -1412,8 +1557,8 @@ struct YearCollectibleSlide: View {
                     .zIndex(1)
                     // Pinned on: it swings in from the top and settles, then
                     // follows a finger like something you can hold.
-                    .rotationEffect(.degrees(up ? 0 : -16), anchor: .top)
-                    .offset(y: up ? 0 : -layout.height)
+                    .rotationEffect(.degrees(-16 * (1 - bibIn)), anchor: .top)
+                    .offset(y: -layout.height * CGFloat(1 - bibIn))
                     .animation(moves ? .spring(response: 0.75, dampingFraction: 0.6).delay(0.1) : nil, value: shown)
                     .rotation3DEffect(.degrees(Double(tilt.width / 5)), axis: (x: 0, y: 1, z: 0), perspective: 0.5)
                     .rotation3DEffect(.degrees(Double(-tilt.height / 6)), axis: (x: 1, y: 0, z: 0), perspective: 0.5)
@@ -1619,7 +1764,8 @@ struct YearCollectibleSlide: View {
                     .minimumScaleFactor(0.5)
                     .padding(.top, 14)
                 // The bib number: every mile of the year.
-                YearCount(value: shown ? Double(YearFormat.displayUnits(review.miles?.total ?? 0)) : 0)
+                YearCount(value: Double(YearFormat.displayUnits(review.miles?.total ?? 0))
+                          * progress(shown) { YearMotion.curve($0, delay: 0.7, duration: 1.3) })
                     .yearFont(112)
                     .tracking(-3)
                     .foregroundColor(YearInk.ground)
@@ -1643,6 +1789,9 @@ struct YearCollectibleSlide: View {
                 .accessibilityHidden(true)
                 HStack(alignment: .top, spacing: 6) {
                     ForEach(Array(stats.enumerated()), id: \.offset) { i, stat in
+                        let stamp: (Double) -> Double = {
+                            YearMotion.spring($0, delay: 1.5 + Double(i) * 0.18, response: 0.35, damping: 0.55)
+                        }
                         VStack(spacing: 2) {
                             Text(verbatim: stat.0)
                                 .yearFont(27)
@@ -1658,8 +1807,8 @@ struct YearCollectibleSlide: View {
                         }
                         .frame(maxWidth: .infinity)
                         // Stamped on, one after another.
-                        .scaleEffect(shown || reduceMotion ? 1 : 1.8)
-                        .opacity(shown ? 1 : 0)
+                        .scaleEffect(1 + 0.8 * (1 - progress(shown || reduceMotion, stamp)))
+                        .opacity(YearMotion.unit(progress(shown, stamp)))
                         .animation(moves ? .spring(response: 0.35, dampingFraction: 0.55).delay(1.5 + Double(i) * 0.18) : nil, value: shown)
                     }
                 }
@@ -1680,7 +1829,7 @@ struct YearCollectibleSlide: View {
                 .padding(.top, 14)
                 .padding(.bottom, 20)
                 .padding(.horizontal, 14)
-                .yearRise(shown, delay: layout.live ? 2.1 : 0, from: 10)
+                .yearRise(shown, delay: layout.live || layout.clock != nil ? 2.1 : 0, from: 10, clock: layout.clock)
             }
             .padding(.horizontal, 16)
         }
@@ -1692,13 +1841,15 @@ struct YearCollectibleSlide: View {
         )
         // The light that crosses it once, after it lands.
         .overlay {
-            if layout.live, !reduceMotion {
+            if (layout.live && !reduceMotion) || layout.clock != nil {
                 LinearGradient(colors: [.white.opacity(0), .white.opacity(0.55), .white.opacity(0)],
                                startPoint: .leading, endPoint: .trailing)
                     .frame(width: 90)
                     .rotationEffect(.degrees(18))
                     .scaleEffect(y: 1.6)
-                    .offset(x: swept ? 260 : -260)
+                    .offset(x: -260 + 520 * CGFloat(progress(swept) {
+                        YearMotion.curve($0, delay: 2.3, duration: 0.9, .easeInOut)
+                    }))
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
@@ -1738,6 +1889,8 @@ struct YearCollectibleSlide: View {
         // Their photo, slapped on like a sticker.
         .overlay(alignment: .topTrailing) {
             if let me = content.me {
+                let slap: (Double) -> Double = { YearMotion.spring($0, delay: 1.25, response: 0.4, damping: 0.5) }
+                let stuck = progress(shown || reduceMotion, slap)
                 Image(uiImage: me)
                     .resizable()
                     .scaledToFill()
@@ -1745,9 +1898,9 @@ struct YearCollectibleSlide: View {
                     .clipShape(Circle())
                     .overlay(Circle().strokeBorder(YearInk.cream, lineWidth: 4))
                     .overlay(Circle().strokeBorder(YearInk.gold, lineWidth: 1.5).padding(-1))
-                    .rotationEffect(.degrees(shown || reduceMotion ? 9 : 40))
-                    .scaleEffect(shown || reduceMotion ? 1 : 2.4)
-                    .opacity(shown ? 1 : 0)
+                    .rotationEffect(.degrees(9 + 31 * (1 - stuck)))
+                    .scaleEffect(1 + 1.4 * (1 - stuck))
+                    .opacity(YearMotion.unit(progress(shown, slap)))
                     .animation(moves ? .spring(response: 0.4, dampingFraction: 0.5).delay(1.25) : nil, value: shown)
                     .offset(x: 14, y: 36)
                     .accessibilityHidden(true)

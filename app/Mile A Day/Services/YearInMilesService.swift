@@ -150,6 +150,10 @@ struct YearShareContent: Equatable {
         out += review.crew?.hyped ?? []
         out += review.crew?.fans ?? []
         if let p = review.nudges?.topNudged { out.append(p) }
+        out += review.nudges?.topNudgedList ?? []
+        out += review.nudges?.topNudgers ?? []
+        out += (review.friendsRank?.friends ?? []).filter { !$0.isMe }.map(\.person)
+        out += (review.ghost?.races ?? []).compactMap(\.friend)
         out += review.buddy?.top ?? []
         if let p = review.compete?.rival?.person { out.append(p) }
         return out
@@ -158,8 +162,10 @@ struct YearShareContent: Equatable {
     static func load(_ review: YearInReview) async -> YearShareContent {
         var content = YearShareContent(review: review)
         await withTaskGroup(of: (String, UIImage?, Int?).self) { group in
+            // A person several slides name is downloaded once.
+            var asked = Set<String>()
             for person in people(in: review) {
-                guard let path = person.profileImageUrl, !path.isEmpty else { continue }
+                guard let path = person.profileImageUrl, !path.isEmpty, asked.insert(person.userId).inserted else { continue }
                 group.addTask { (person.userId, await RouteAvatarImageLoader.loadImage(for: path), nil) }
             }
             for (index, photo) in (review.photos?.top ?? []).prefix(4).enumerated() {

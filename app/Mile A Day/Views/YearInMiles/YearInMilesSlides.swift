@@ -536,11 +536,19 @@ private struct YearNudgesSlide: View {
     @State private var on = false
     /// Taps on Flamey (story only): each one pokes him.
     @State private var pokes = 0
+    /// The face last tapped on a leaderboard (story only): it hops.
+    @State private var hopped: String?
     @Environment(\.yearInteract) private var interact
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var shown: Bool { !layout.live || on }
 
     private var nudges: YearInReview.Nudges? { content.review.nudges }
+
+    private var nudged: [YearInReview.Person] { Array((nudges?.topNudgedList ?? []).prefix(5)) }
+    private var nudgers: [YearInReview.Person] { Array((nudges?.topNudgers ?? []).prefix(5)) }
+    /// Two leaderboards, once there are names for them. An older server
+    /// sends one name at most: the slide then closes the way it always has.
+    private var hasBoards: Bool { nudged.count + nudgers.count >= 2 }
 
     private var title: String {
         let sent = nudges?.sent ?? 0
@@ -557,14 +565,14 @@ private struct YearNudgesSlide: View {
                 .yearRise(shown)
             HStack(alignment: .center, spacing: 0) {
                 YearCount(value: shown ? Double(nudges?.sent ?? 0) : 0)
-                    .yearFont(120)
+                    .yearFont(hasBoards ? 84 : 120)
                     .foregroundColor(YearInk.cream)
                     .lineLimit(1)
                     .minimumScaleFactor(0.4)
                     .animation(reduceMotion || !layout.live ? nil : .easeOut(duration: 1.3), value: shown)
                 Spacer(minLength: 8)
                 Image(systemName: "hand.point.right.fill")
-                    .font(.system(size: 50, weight: .black))
+                    .font(.system(size: hasBoards ? 40 : 50, weight: .black))
                     .foregroundColor(YearInk.gold)
                     .offset(x: reduceMotion ? 0 : (pokes % 2 == 1 ? 14 : (shown ? 0 : -30)))
                     .animation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.4), value: pokes)
@@ -579,7 +587,7 @@ private struct YearNudgesSlide: View {
             Spacer(minLength: 0)
             HStack {
                 Spacer(minLength: 0)
-                ShareFlamey(size: 120, mood: .nervous, maxWidth: 240, maxHeight: 160)
+                ShareFlamey(size: hasBoards ? 78 : 120, mood: .nervous, maxWidth: 240, maxHeight: hasBoards ? 104 : 160)
                     .frame(width: 240)
                     .rotationEffect(.degrees(reduceMotion ? 0 : (pokes % 2 == 1 ? 9 : 0)), anchor: .bottom)
                     .animation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.35), value: pokes)
@@ -601,6 +609,80 @@ private struct YearNudgesSlide: View {
                     .yearRise(shown, delay: 1.8)
             }
             Spacer(minLength: 0)
+            if hasBoards {
+                if let landed = nudges?.landed, landed > 0 {
+                    Text("\(landed) times, they got moving after.")
+                        .yearFont(16)
+                        .foregroundColor(YearInk.cream)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.bottom, 10)
+                        .yearRise(shown, delay: layout.live ? 1.4 : 0)
+                }
+                HStack(alignment: .top, spacing: 10) {
+                    if !nudged.isEmpty {
+                        board(title: String(localized: "You nudged"), people: nudged, tint: YearInk.gold, delay: 1.5)
+                    }
+                    if !nudgers.isEmpty {
+                        board(title: String(localized: "Nudged you"), people: nudgers, tint: YearInk.cream, delay: 1.7)
+                    }
+                }
+            } else {
+                closing
+            }
+        }
+        .yearReveal(layout, $on)
+    }
+
+    /// A leaderboard: place, face, name and how many.
+    private func board(title: String, people: [YearInReview.Person], tint: Color, delay: Double) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            YearKicker(text: title, color: tint)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            ForEach(Array(people.enumerated()), id: \.element.userId) { i, person in
+                let key = title + person.userId
+                HStack(spacing: 6) {
+                    Text(verbatim: "\(i + 1)")
+                        .yearFont(12)
+                        .foregroundColor(i == 0 ? tint : .white.opacity(0.5))
+                        .frame(width: 10)
+                    YearAvatar(image: content.avatars[person.userId], name: person.displayName, size: 26,
+                               ring: i == 0 ? tint : YearInk.cream.opacity(0.7))
+                        .offset(y: hopped == key ? -8 : 0)
+                        .animation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.35), value: hopped)
+                    Text(person.displayName)
+                        .yearFont(12.5, .heavy)
+                        .foregroundColor(YearInk.cream)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                    Spacer(minLength: 0)
+                    Text(verbatim: YearFormat.whole(person.count))
+                        .yearFont(12.5)
+                        .foregroundColor(i == 0 ? tint : .white.opacity(0.75))
+                        .fixedSize()
+                }
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    guard layout.live else { return }
+                    interact()
+                    MADHaptics.tap()
+                    hopped = key
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { if hopped == key { hopped = nil } }
+                }
+            }
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color.white.opacity(0.1)))
+        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Color.white.opacity(0.14), lineWidth: 1.5))
+        .yearRise(shown, delay: layout.live ? delay : 0, from: 30)
+        .accessibilityElement(children: .combine)
+    }
+
+    /// How the slide closes without leaderboards.
+    @ViewBuilder
+    private var closing: some View {
+        Group {
             if let received = nudges?.received, received > 0 {
                 Text("And \(YearFormat.whole(received)) came back your way.")
                     .yearFont(15, .heavy)
@@ -629,7 +711,6 @@ private struct YearNudgesSlide: View {
                 .yearRise(shown, delay: layout.live ? 1.7 : 0)
             }
         }
-        .yearReveal(layout, $on)
     }
 }
 

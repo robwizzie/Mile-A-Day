@@ -38,7 +38,17 @@ private struct YearBars: View {
     var spacing: CGFloat = 6
     let shown: Bool
     var delay: Double = 0.5
+    /// The bar being read (story only), and what a touch on a bar reports.
+    /// With `onPick` the bars are a scrubber: touch or drag across them.
+    var picked: Int? = nil
+    var onPick: ((Int) -> Void)? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private func fill(_ i: Int) -> Color {
+        if i == top { return YearInk.gold.opacity(picked == nil || picked == i ? 1 : 0.55) }
+        if i == picked { return .white }
+        return values[i] > 0 ? tint.opacity(picked == nil ? 1 : 0.6) : Color.white.opacity(0.16)
+    }
 
     var body: some View {
         let most = max(values.max() ?? 1, 0.0001)
@@ -46,14 +56,14 @@ private struct YearBars: View {
             ForEach(values.indices, id: \.self) { i in
                 VStack(spacing: 6) {
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(i == top ? YearInk.gold : (values[i] > 0 ? tint : Color.white.opacity(0.16)))
+                        .fill(fill(i))
                         .frame(height: shown || reduceMotion ? 6 + CGFloat(values[i] / most) * (height - 6) : 6)
                         .animation(reduceMotion ? nil : .spring(response: 0.6, dampingFraction: 0.72)
                             .delay(delay + Double(i) * 0.05), value: shown)
                     if i < labels.count {
                         Text(labels[i])
                             .yearFont(10.5, .heavy)
-                            .foregroundColor(.white.opacity(i == top ? 1 : 0.55))
+                            .foregroundColor(.white.opacity(i == (picked ?? top) ? 1 : 0.55))
                             .lineLimit(1)
                     }
                 }
@@ -61,7 +71,40 @@ private struct YearBars: View {
             }
         }
         .frame(height: height + 20, alignment: .bottom)
+        .overlay {
+            if let onPick, !values.isEmpty {
+                GeometryReader { geo in
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .gesture(
+                            DragGesture(minimumDistance: 0)
+                                .onChanged { value in
+                                    let i = Int(value.location.x / max(geo.size.width, 1) * CGFloat(values.count))
+                                    let index = min(values.count - 1, max(0, i))
+                                    if index != picked { onPick(index) }
+                                }
+                        )
+                }
+            }
+        }
         .accessibilityHidden(true)
+    }
+}
+
+/// The line under a chart the story lets you touch.
+private struct YearTouchHint: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .yearFont(10.5, .heavy)
+            .tracking(1.4)
+            .textCase(.uppercase)
+            .foregroundColor(.white.opacity(0.6))
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .padding(.top, 8)
+            .accessibilityHidden(true)
     }
 }
 
@@ -168,11 +211,16 @@ struct YearBestSlide: View {
     private var shown: Bool { !layout.live || on }
 
     private var miles: YearInReview.Miles? { content.review.miles }
+    /// The month being read off the bars (story only), 0-based.
+    @State private var picked: Int?
+    @Environment(\.yearInteract) private var interact
 
     var body: some View {
         let slide = shown || reduceMotion
         let months = miles?.byMonth ?? []
         let bestMonth = miles?.bestMonth
+        // The month the lower block names: the one touched, else the best.
+        let other = picked.flatMap { $0 < months.count && $0 + 1 != bestMonth?.month ? $0 : nil }
         YearScaffold(layout: layout) {
             YearDarkGround(glow: YearInk.gold, center: UnitPoint(x: 0.15, y: 0.2), strength: 0.34)
         } content: {
@@ -206,13 +254,14 @@ struct YearBestSlide: View {
             Spacer(minLength: 20)
             if let bestMonth {
                 VStack(alignment: .leading, spacing: 2) {
-                    YearKicker(text: String(localized: "Best month"), color: .white.opacity(0.65))
-                    Text(YearFormat.monthName(bestMonth.month))
+                    YearKicker(text: other == nil ? String(localized: "Best month") : String(content.review.year),
+                               color: .white.opacity(0.65))
+                    Text(YearFormat.monthName(other.map { $0 + 1 } ?? bestMonth.month))
                         .yearFont(46)
-                        .foregroundColor(YearInk.gold)
+                        .foregroundColor(other == nil ? YearInk.gold : YearInk.cream)
                         .lineLimit(1)
                         .minimumScaleFactor(0.5)
-                    Text(verbatim: "\(YearFormat.distance(bestMonth.miles)) \(YearFormat.unitWord)")
+                    Text(verbatim: "\(YearFormat.distance(other.map { months[$0] } ?? bestMonth.miles)) \(YearFormat.unitWord)")
                         .yearFont(16, .heavy)
                         .foregroundColor(.white.opacity(0.7))
                 }
@@ -224,8 +273,18 @@ struct YearBestSlide: View {
                          labels: (1...12).map { String(YearFormat.monthName($0).prefix(1)) },
                          top: bestMonth.map { $0.month - 1 },
                          height: 104, tint: YearInk.red.opacity(0.9), spacing: 5,
-                         shown: shown, delay: 0.7)
+                         shown: shown, delay: 0.7,
+                         picked: picked,
+                         onPick: layout.live && bestMonth != nil ? { month in
+                             interact()
+                             MADHaptics.tap()
+                             picked = month
+                         } : nil)
                     .padding(.top, 14)
+                if layout.live, bestMonth != nil {
+                    YearTouchHint(text: String(localized: "Touch a month to read it"))
+                        .yearRise(shown, delay: 1.6)
+                }
             }
         }
         .yearReveal(layout, $on)
@@ -242,11 +301,16 @@ struct YearWeekdaySlide: View {
     private var shown: Bool { !layout.live || on }
 
     private var week: YearInReview.Weekdays? { content.review.weekdays }
+    /// The day being read off the bars (story only).
+    @State private var picked: Int?
+    @Environment(\.yearInteract) private var interact
 
     var body: some View {
         let miles = week?.miles ?? []
         let days = week?.days ?? []
-        let top = week?.top ?? 0
+        let best = week?.top ?? 0
+        // The day the slide is naming: the one touched, else the favourite.
+        let top = picked.flatMap { $0 < miles.count ? $0 : nil } ?? best
         let total = max(miles.reduce(0, +), 0.0001)
         YearScaffold(layout: layout) {
             ZStack(alignment: .bottomTrailing) {
@@ -274,13 +338,26 @@ struct YearWeekdaySlide: View {
                 .foregroundColor(YearInk.cream.opacity(0.9))
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 8)
+                // True of the favourite only; it keeps its room for the rest.
+                .opacity(top == best ? 1 : 0)
                 .yearRise(shown, delay: 0.45)
             Spacer(minLength: 0)
-            YearBars(values: miles, labels: (0..<7).map(YearFormat.weekdayLetter), top: top,
-                     height: 130, spacing: 9, shown: shown, delay: 0.6)
+            YearBars(values: miles, labels: (0..<7).map(YearFormat.weekdayLetter), top: best,
+                     height: 130, spacing: 9, shown: shown, delay: 0.6,
+                     picked: picked,
+                     onPick: layout.live ? { day in
+                         interact()
+                         MADHaptics.tap()
+                         picked = day
+                     } : nil)
+            if layout.live {
+                YearTouchHint(text: String(localized: "Touch a day to read it"))
+                    .yearRise(shown, delay: 1.5)
+            }
             HStack(alignment: .top, spacing: 12) {
                 if top < miles.count {
-                    YearFact(value: YearFormat.distance(miles[top]), label: YearFormat.unitWord, tint: YearInk.gold)
+                    YearFact(value: YearFormat.distance(miles[top]), label: YearFormat.unitWord,
+                             tint: top == best ? YearInk.gold : YearInk.cream)
                     YearFact(value: YearFormat.percent(miles[top] / total), label: String(localized: "Of your year"))
                 }
                 if top < days.count, days[top] > 0 {
@@ -433,8 +510,28 @@ struct YearRankSlide: View {
     let content: YearShareContent
     let layout: YearCardLayout
     @State private var on = false
+    /// The friend last tapped (story only): their face hops.
+    @State private var hopped: String?
+    @Environment(\.yearInteract) private var interact
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var shown: Bool { !layout.live || on }
+
+    private typealias Friend = YearInReview.FriendsRank.Friend
+    /// Rows on screen at once (the story scrolls the rest).
+    private static let rowsShown = 5
+    private static let rowHeight: CGFloat = 38
+    private static let rowGap: CGFloat = 6
+
+    private var friends: [Friend] { content.review.friendsRank?.friends ?? [] }
+    /// The list replaces the staircase once the server names the friends.
+    private var hasList: Bool { friends.count >= 2 && friends.contains(where: \.isMe) }
+    /// What a baked card shows: the rows around the user's own.
+    private var window: [Friend] {
+        let all = friends
+        guard all.count > Self.rowsShown, let me = all.firstIndex(where: \.isMe) else { return all }
+        let start = min(max(0, me - Self.rowsShown / 2), all.count - Self.rowsShown)
+        return Array(all[start..<start + Self.rowsShown])
+    }
 
     private var rank: Int { max(1, content.review.friendsRank?.rank ?? 1) }
     private var of: Int { max(rank, content.review.friendsRank?.of ?? 1) }
@@ -459,10 +556,10 @@ struct YearRankSlide: View {
             Spacer(minLength: 0)
             HStack(alignment: .firstTextBaseline, spacing: 2) {
                 Text(verbatim: "#")
-                    .yearFont(70)
+                    .yearFont(hasList ? 44 : 70)
                     .foregroundColor(YearInk.gold.opacity(0.8))
                 Text(YearFormat.whole(rank))
-                    .yearFont(168)
+                    .yearFont(hasList ? 100 : 168)
                     .foregroundColor(YearInk.gold)
             }
             .lineLimit(1)
@@ -476,6 +573,99 @@ struct YearRankSlide: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .yearRise(shown, delay: 0.6)
             Spacer(minLength: 0)
+            if hasList {
+                friendList
+            } else {
+                staircase(risen: risen)
+            }
+            Text(rank == 1
+                 ? String(localized: "Nobody in your crew went further.")
+                 : String(localized: "Further than \(YearFormat.whole(of - rank)) of your friends."))
+                .yearFont(17, .heavy)
+                .foregroundColor(.white.opacity(0.8))
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 16)
+                .yearRise(shown, delay: layout.live ? 1.6 : 0)
+        }
+        .yearReveal(layout, $on)
+    }
+
+    /// Friends in order, the user's own row in gold. No totals: a place and a
+    /// face is all anyone is shown. The story scrolls it; a baked card shows
+    /// the rows around the user's own.
+    @ViewBuilder
+    private var friendList: some View {
+        let height = CGFloat(Self.rowsShown) * (Self.rowHeight + Self.rowGap) - Self.rowGap
+        if layout.live {
+            ScrollViewReader { proxy in
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: Self.rowGap) {
+                        ForEach(Array(friends.enumerated()), id: \.element.id) { i, friend in
+                            row(friend, index: i).id(friend.id)
+                        }
+                    }
+                }
+                .frame(height: min(height, CGFloat(friends.count) * (Self.rowHeight + Self.rowGap) - Self.rowGap))
+                .simultaneousGesture(DragGesture(minimumDistance: 8).onChanged { _ in interact() })
+                .onAppear {
+                    if let me = friends.first(where: \.isMe) { proxy.scrollTo(me.id, anchor: .center) }
+                }
+            }
+            if friends.count > Self.rowsShown {
+                YearTouchHint(text: String(localized: "Scroll to see everyone"))
+                    .yearRise(shown, delay: 1.8)
+            }
+        } else {
+            VStack(spacing: Self.rowGap) {
+                ForEach(Array(window.enumerated()), id: \.element.id) { i, friend in
+                    row(friend, index: i)
+                }
+            }
+        }
+    }
+
+    private func row(_ friend: Friend, index: Int) -> some View {
+        let name = friend.isMe ? String(localized: "You") : friend.person.displayName
+        return HStack(spacing: 10) {
+            Text(verbatim: "\(friend.rank)")
+                .yearFont(15)
+                .foregroundColor(friend.isMe ? YearInk.gold : .white.opacity(0.6))
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .frame(width: 24)
+            YearAvatar(image: friend.isMe ? content.me : content.avatars[friend.person.userId],
+                       name: friend.isMe ? (content.review.firstName ?? name) : name,
+                       size: 28, ring: friend.isMe ? YearInk.gold : YearInk.cream.opacity(0.8))
+                .offset(y: hopped == friend.id ? -6 : 0)
+                .animation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.35), value: hopped)
+            Text(name)
+                .yearFont(16, friend.isMe ? .black : .heavy)
+                .foregroundColor(friend.isMe ? YearInk.gold : YearInk.cream)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10)
+        .frame(height: Self.rowHeight)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
+            .fill(friend.isMe ? YearInk.gold.opacity(0.2) : Color.white.opacity(0.08)))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+            .strokeBorder(friend.isMe ? YearInk.gold.opacity(0.8) : Color.clear, lineWidth: 1.5))
+        .contentShape(Rectangle())
+        .onTapGesture {
+            guard layout.live else { return }
+            interact()
+            MADHaptics.tap()
+            let key = friend.id
+            hopped = key
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { if hopped == key { hopped = nil } }
+        }
+        .yearRise(shown, delay: layout.live ? 0.8 + Double(min(index, 8)) * 0.06 : 0)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: "\(friend.rank). \(name)"))
+    }
+
+    private func staircase(risen: Bool) -> some View {
             HStack(alignment: .bottom, spacing: 6) {
                 ForEach(0..<steps, id: \.self) { i in
                     let tall = 26 + CGFloat(steps - 1 - i) / CGFloat(max(steps - 1, 1)) * 104
@@ -499,16 +689,6 @@ struct YearRankSlide: View {
             }
             .frame(height: 156, alignment: .bottom)
             .accessibilityHidden(true)
-            Text(rank == 1
-                 ? String(localized: "Nobody in your crew went further.")
-                 : String(localized: "Further than \(YearFormat.whole(of - rank)) of your friends."))
-                .yearFont(17, .heavy)
-                .foregroundColor(.white.opacity(0.8))
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 16)
-                .yearRise(shown, delay: layout.live ? 1.6 : 0)
-        }
-        .yearReveal(layout, $on)
     }
 }
 

@@ -231,11 +231,33 @@ struct YearInReview: Decodable, Equatable {
     struct FriendsRank: Decodable, Equatable {
         var rank: Int
         var of: Int
-        enum CodingKeys: String, CodingKey { case rank, of }
+        /// The user and their friends in order of miles: people and places,
+        /// never anyone's total. The server leaves out a friend whose
+        /// workouts are private and a friend with no miles, so places can
+        /// skip. Empty from an older server.
+        var friends: [Friend]
+
+        struct Friend: Decodable, Equatable, Identifiable {
+            var person: Person
+            var rank: Int
+            var isMe: Bool
+            var id: String { person.userId }
+            enum CodingKeys: String, CodingKey { case rank, is_me }
+            init(from decoder: Decoder) throws {
+                person = try Person(from: decoder)
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                rank = c.lossyInt(.rank) ?? 0
+                isMe = c.lossyBool(.is_me) ?? false
+            }
+        }
+
+        enum CodingKeys: String, CodingKey { case rank, of, friends }
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             rank = c.lossyInt(.rank) ?? 0
             of = c.lossyInt(.of) ?? 0
+            friends = ((try? c.decodeIfPresent([Friend].self, forKey: .friends)) ?? [])
+                .filter { !$0.person.userId.isEmpty && $0.rank >= 1 }
         }
     }
 
@@ -290,13 +312,47 @@ struct YearInReview: Decodable, Equatable {
         var bestMarginSeconds: Double
         var bestDate: String
         var friendWins: Int
-        enum CodingKeys: String, CodingKey { case wins, best_margin_seconds, best_date, friend_wins }
+        /// The year's finished races, newest first. Empty from an older server.
+        var races: [Race]
+
+        struct Race: Decodable, Equatable {
+            var date: String
+            var workoutType: String
+            /// The user's mile and the ghost's.
+            var seconds: Double
+            var ghostSeconds: Double
+            /// Positive = won by.
+            var marginSeconds: Double
+            var won: Bool
+            /// The ghost was a friend's mile; `friend` names them when the
+            /// server still may.
+            var friendGhost: Bool
+            var friend: Person?
+            enum CodingKeys: String, CodingKey {
+                case date, workout_type, seconds, ghost_seconds, margin_seconds, won, friend_ghost, friend
+            }
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                date = (try? c.decode(String.self, forKey: .date)) ?? ""
+                workoutType = (try? c.decode(String.self, forKey: .workout_type)) ?? ""
+                seconds = c.lossyDouble(.seconds) ?? 0
+                ghostSeconds = c.lossyDouble(.ghost_seconds) ?? 0
+                marginSeconds = c.lossyDouble(.margin_seconds) ?? 0
+                won = c.lossyBool(.won) ?? (marginSeconds > 0)
+                friendGhost = c.lossyBool(.friend_ghost) ?? false
+                friend = (try? c.decodeIfPresent(Person.self, forKey: .friend)).flatMap { $0.userId.isEmpty ? nil : $0 }
+            }
+        }
+
+        enum CodingKeys: String, CodingKey { case wins, best_margin_seconds, best_date, friend_wins, races }
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             wins = c.lossyInt(.wins) ?? 0
             bestMarginSeconds = c.lossyDouble(.best_margin_seconds) ?? 0
             bestDate = (try? c.decode(String.self, forKey: .best_date)) ?? ""
             friendWins = c.lossyInt(.friend_wins) ?? 0
+            races = ((try? c.decodeIfPresent([Race].self, forKey: .races)) ?? [])
+                .filter { $0.seconds > 0 && $0.ghostSeconds > 0 }
         }
     }
 
@@ -516,13 +572,24 @@ struct YearInReview: Decodable, Equatable {
         var received: Int
         var landed: Int
         var topNudged: Person?
-        enum CodingKeys: String, CodingKey { case sent, received, landed, top_nudged }
+        /// Up to five each, most first: who the user nudged, and who nudged
+        /// them. An older server sends neither: the first then holds just
+        /// `topNudged`, the second is empty.
+        var topNudgedList: [Person]
+        var topNudgers: [Person]
+        enum CodingKeys: String, CodingKey { case sent, received, landed, top_nudged, top_nudged_list, top_nudgers }
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             sent = c.lossyInt(.sent) ?? 0
             received = c.lossyInt(.received) ?? 0
             landed = c.lossyInt(.landed) ?? 0
             topNudged = try? c.decodeIfPresent(Person.self, forKey: .top_nudged)
+            let list: (CodingKeys) -> [Person] = { key in
+                ((try? c.decodeIfPresent([Person].self, forKey: key)) ?? []).filter { !$0.userId.isEmpty && $0.count > 0 }
+            }
+            let nudged = list(.top_nudged_list)
+            topNudgedList = nudged.isEmpty ? [topNudged].compactMap { $0 } : nudged
+            topNudgers = list(.top_nudgers)
         }
     }
 
