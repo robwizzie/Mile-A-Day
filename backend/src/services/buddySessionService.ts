@@ -50,6 +50,7 @@ import {
   buddySessionPost,
   type BuddySessionPost,
   buddySessionPostIds,
+  walkedBuddyWalkSql,
 } from "./postService.js";
 import {
   userOffsetMinutesOrNullSql,
@@ -2690,7 +2691,9 @@ export async function reconcileBuddySessions(
         WHERE p.session_id = s.id
           AND p.user_id = $1
           AND p.workout_id IS NULL
-          AND p.status = 'finished'
+          -- ...and a 'left' row that walked to the end (walkedBuddyWalkSql):
+          -- unlinked, its raw workout card stands beside the walk's post.
+          AND p.status <> 'active' AND ${walkedBuddyWalkSql("p")}
           AND s.status IN ('active', 'completed')
           AND s.started_at IS NOT NULL
           AND s.started_at > NOW() - INTERVAL '72 hours'
@@ -2760,7 +2763,7 @@ export async function linkSyncedWorkouts(sessionId: string): Promise<void> {
               AND (w.device_end_date - (w.total_duration || ' seconds')::interval)
                     <= COALESCE(s.ended_at, NOW()) + INTERVAL '10 minutes'
             WHERE bp.session_id = $1
-              AND bp.status = 'finished'
+              AND bp.status <> 'active' AND ${walkedBuddyWalkSql("bp")}
               AND bp.workout_id IS NULL
               AND s.started_at IS NOT NULL
             ORDER BY bp.user_id, w.device_end_date DESC

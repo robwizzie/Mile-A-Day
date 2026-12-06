@@ -19,6 +19,8 @@ import {
   updatePostController,
   reportPostController,
   addCrewPhotoController,
+  getWalkMoveController,
+  moveToWalkController,
   setCrewCaptionController,
   getTermsStatusController,
   acceptTermsController,
@@ -151,6 +153,11 @@ router.put("/:postId/crew-photo", postCreateLimiter, addCrewPhotoController);
 // because it is NOT a photo reaching the feed, so it does not answer to the
 // posting window the way adding the picture did.
 router.patch("/:postId/crew-photo", setCrewCaptionController);
+// A walker's own solo post, moved onto the buddy walk's shared post as their
+// slide (the repair for a photo that landed as a second card). GET says
+// whether it can and whose post it joins; POST does it.
+router.get("/:postId/walk-move", getWalkMoveController);
+router.post("/:postId/walk-move", postCreateLimiter, moveToWalkController);
 router.patch("/:postId", updatePostController);
 router.delete("/:postId", deletePostController);
 // One post, shaped like its feed entry — opening a post directly.

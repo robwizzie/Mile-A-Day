@@ -6,7 +6,7 @@ import {
   type PostRow,
   MAX_POST_COAUTHORS,
 } from "./postTypes.js";
-import { CREATED_POST_SELECT } from "./postSql.js";
+import { CREATED_POST_SELECT, walkedBuddyWalkSql } from "./postSql.js";
 import { attachMultiCoauthors } from "./coauthors.js";
 import { crewPhotoBlock } from "./crewPosts.js";
 
@@ -111,7 +111,10 @@ const WALK_SESSION_CTE = `
 		  LEFT JOIN workouts w
 		    ON w.workout_id = $2::varchar AND w.user_id = $1::varchar
 		 WHERE bsp.user_id = $1::varchar
-		   AND bsp.status IN ('active', 'finished')
+		   -- Everyone who WALKED it, including a 'left' row that stayed to the
+		   -- end (walkedBuddyWalkSql): a guard that skips them posts their
+		   -- photo as a second, solo card.
+		   AND ${walkedBuddyWalkSql("bsp")}
 		   AND s.started_at IS NOT NULL
 		   AND (
 		         bsp.session_id = $3::text
@@ -264,7 +267,7 @@ export async function createPost(input: CreatePostInput): Promise<PostRow> {
     const crew = await db.query<{ user_id: string }>(
       `SELECT bsp.user_id FROM buddy_session_participants bsp
 			  WHERE bsp.session_id = $1 AND bsp.user_id <> $2
-			    AND bsp.status IN ('active', 'finished')
+			    AND ${walkedBuddyWalkSql("bsp")}
 			  ORDER BY bsp.joined_at ASC NULLS LAST`,
       [resolvedSessionId, input.userId],
     );
