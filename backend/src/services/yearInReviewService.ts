@@ -8,6 +8,7 @@ import {
 } from "./streakFeatureCore.js";
 import { userOffsetMinutesSql } from "./dailyResetTime.js";
 import { getBlockedIds } from "./moderationService.js";
+import { OWNER_NOT_PRIVATE_SQL } from "./visibilityService.js";
 import { isPlusActive } from "./plusService.js";
 import { perfectMonths } from "./monthlyFlames.js";
 import { clientOwnedItemIds, ownedFlameyItemIds } from "./flameyCatalog.js";
@@ -46,6 +47,12 @@ const MAP_CELL_DEG = 0.001;
 const MAP_HALF_SPAN_DEG = 0.12;
 /** Coarse bucket that counts as one "place" (≈ 28 km). */
 const MAP_PLACE_DEG = 0.25;
+/** People on each nudge leaderboard. */
+const NUDGE_BOARD_MAX = 5;
+/** Friends on the friends list (the user's own row is always added). */
+const FRIENDS_LIST_MAX = 20;
+/** Ghost races sent to the phone, newest first. */
+const GHOST_RACES_MAX = 30;
 
 /**
  * A year of nudges, as the INBOX rows they left (recipient = `user_id`,
@@ -203,6 +210,13 @@ export interface YearInReview {
     /** Nudges after which that friend logged a workout within the day. */
     landed: number;
     top_nudged: (YearPerson & { count: number }) | null;
+    /**
+     * Additive. Up to five each, most first: the friends the user nudged most
+     * (`top_nudged` is its first row) and the friends who nudged the user
+     * most. Current friends only, never a blocked account.
+     */
+    top_nudged_list: (YearPerson & { count: number })[];
+    top_nudgers: (YearPerson & { count: number })[];
   } | null;
   flamey: {
     name: string | null;
@@ -259,7 +273,18 @@ export interface YearInReview {
     rival: (YearPerson & { won: number; lost: number; tied: number }) | null;
   } | null;
   /** Place by counted miles among the user and their friends. Null with no friends. */
-  friends_rank: { rank: number; of: number } | null;
+  friends_rank: {
+    rank: number;
+    of: number;
+    /**
+     * Additive. The user and their friends in order of counted miles: people
+     * and places, NEVER a total. Left out, not shown as zero: a friend whose
+     * workouts are private, and a friend with no miles this year. `rank` is
+     * the place among everyone counted in `of`, so places can skip. Capped at
+     * `FRIENDS_LIST_MAX` friends plus the user's own row (`is_me`).
+     */
+    friends: (YearPerson & { rank: number; is_me: boolean })[];
+  } | null;
   /** The year before, when it was a year at all. */
   previous: {
     year: number;
@@ -299,6 +324,27 @@ export interface YearInReview {
     best_date: string;
     /** Wins against a FRIEND's ghost rather than the user's own. */
     friend_wins: number;
+    /**
+     * Additive. The year's finished races that have a ghost time, newest
+     * first (capped). A race the app recorded as lost is here too, with
+     * `won: false`; `wins` above stays the count of wins.
+     */
+    races: {
+      date: string;
+      workout_type: string;
+      /** The whole workout the race was part of (the race itself is one mile). */
+      workout_miles: number;
+      /** The user's mile and the ghost's, in seconds. */
+      seconds: number;
+      ghost_seconds: number;
+      /** Signed: positive = won by. */
+      margin_seconds: number;
+      won: boolean;
+      /** The ghost was a friend's mile. */
+      friend_ghost: boolean;
+      /** That friend, while they are still a friend, not blocked and not private. */
+      friend: YearPerson | null;
+    }[];
   } | null;
 }
 
@@ -964,6 +1010,7 @@ async function build(
   const P0 = `${year - 1}-01-01`;
   const P1 = `${year - 1}-12-31`;
   const sameDay = upTo.slice(5) === "02-29" ? "02-28" : upTo.slice(5);
+<<<<<<< HEAD
   const pauseRows = await db.query<{
     n: number; days: number; frozen: number; first_day: string | null; back_on: string | null;
     active: boolean | null; miles: number; days_moved: number;
@@ -1004,6 +1051,23 @@ async function build(
         }
       : null;
   const [compRows, duelRows, rankRows, prevTotals, prevDone] = await Promise.all([
+=======
+  const friendOfViewer = (col: string) => `EXISTS (
+                 SELECT 1 FROM friendships f
+                  WHERE f.status = 'accepted'
+                    AND ((f.user_id = $1 AND f.friend_id = ${col})
+                      OR (f.friend_id = $1 AND f.user_id = ${col})))`;
+  const [
+    compRows,
+    duelRows,
+    rankRows,
+    prevTotals,
+    prevDone,
+    friendRows,
+    nudgerRows,
+    raceRows,
+  ] = await Promise.all([
+>>>>>>> origin/main
     db.query<{ n: number; wins: number; podiums: number }>(
       `SELECT COUNT(*)::int AS n,
               (COUNT(*) FILTER (WHERE c.winner = $1))::int AS wins,
@@ -1069,6 +1133,84 @@ async function build(
       [userId, P0, P1, `${year - 1}-${sameDay}`],
     ),
     year - 1 >= YEAR_IN_REVIEW_FIRST_YEAR ? fetchDoneDaysBetween(userId, P0, P1) : Promise.resolve([]),
+    // The same crew and totals as the rank above, so a place here is the
+    // place there. Totals stay inside the query: only the order leaves it.
+    db.query<YearPerson & { rank: number; is_me: boolean }>(
+      `WITH crew AS (
+         SELECT $1::text AS user_id
+         UNION
+         SELECT CASE WHEN f.user_id = $1 THEN f.friend_id ELSE f.user_id END
+           FROM friendships f
+          WHERE (f.user_id = $1 OR f.friend_id = $1) AND f.status = 'accepted'
+       ), totals AS (
+         SELECT c.user_id,
+                COALESCE((SELECT SUM(w.distance) FROM workouts w
+                           WHERE w.user_id = c.user_id
+                             AND w.local_date BETWEEN $2::date AND $3::date
+                             AND ${counted}), 0) AS miles
+           FROM crew c
+          WHERE NOT (c.user_id = ANY($4::text[]))
+       ), ranked AS (
+         SELECT t.user_id, t.miles, (RANK() OVER (ORDER BY t.miles DESC))::int AS rank
+           FROM totals t
+       ), vis AS (
+         SELECT r.user_id, r.rank, ROW_NUMBER() OVER (ORDER BY r.rank, r.user_id) AS rn
+           FROM ranked r
+          WHERE r.user_id <> $1 AND r.miles > 0 AND ${OWNER_NOT_PRIVATE_SQL("r.user_id")}
+       )
+       SELECT ${PERSON}, x.rank, (u.user_id = $1) AS is_me
+         FROM (SELECT v.user_id, v.rank FROM vis v WHERE v.rn <= $5::int
+               UNION ALL
+               SELECT r.user_id, r.rank FROM ranked r WHERE r.user_id = $1) x
+         JOIN users u ON u.user_id = x.user_id
+        ORDER BY x.rank, (u.user_id = $1) DESC, u.user_id`,
+      [userId, Y0, upTo, blocked, FRIENDS_LIST_MAX],
+    ),
+    db.query<YearPerson & { n: number }>(
+      `SELECT ${PERSON}, COUNT(*)::int AS n
+         FROM in_app_notifications i
+         JOIN users u ON u.user_id = i.data->>'user_id'
+        WHERE ${NUDGE_ROWS} AND i.user_id = $1 AND u.user_id <> $1
+          AND i.created_at >= $2::timestamptz AND i.created_at < $3::timestamptz
+          AND NOT (u.user_id = ANY($4::text[]))
+          AND ${friendOfViewer("u.user_id")}
+        GROUP BY ${PERSON}
+        ORDER BY n DESC, u.user_id LIMIT ${NUDGE_BOARD_MAX}`,
+      [userId, T0, T1, blocked],
+    ),
+    // The friend is joined only while they may still be named (a friend, not
+    // blocked, not gone private): the race stays, as "a friend's ghost", when they may not.
+    db.query<
+      Partial<YearPerson> & {
+        d: string;
+        workout_type: string;
+        miles: number;
+        margin: number;
+        target: number;
+        friend_ghost: boolean;
+      }
+    >(
+      `SELECT ${PERSON},
+              to_char(w.local_date, 'YYYY-MM-DD') AS d, w.workout_type,
+              w.distance::float AS miles,
+              w.ghost_margin_seconds::float AS margin,
+              w.ghost_target_seconds::float AS target,
+              (w.ghost_friend_user_id IS NOT NULL
+                AND w.ghost_friend_user_id <> $1) AS friend_ghost
+         FROM workouts w
+         LEFT JOIN users u
+           ON u.user_id = w.ghost_friend_user_id AND u.user_id <> $1
+          AND NOT (u.user_id = ANY($4::text[]))
+          AND ${friendOfViewer("u.user_id")}
+          AND ${OWNER_NOT_PRIVATE_SQL("u.user_id")}
+        WHERE ${inYear}
+          AND w.ghost_margin_seconds IS NOT NULL
+          AND w.ghost_target_seconds > 0
+          AND w.ghost_target_seconds - w.ghost_margin_seconds > 0
+        ORDER BY w.local_date DESC, w.device_end_date DESC, w.workout_id
+        LIMIT ${GHOST_RACES_MAX}`,
+      [userId, Y0, upTo, blocked],
+    ),
   ]);
   const duels = duelRows.reduce(
     (a, r) => ({ won: a.won + Number(r.won), lost: a.lost + Number(r.lost), tied: a.tied + Number(r.tied) }),
@@ -1094,7 +1236,15 @@ async function build(
       : null;
   const friendsRank: YearInReview["friends_rank"] =
     Number(rankRows[0]?.of ?? 0) >= 2
-      ? { rank: Number(rankRows[0].rank), of: Number(rankRows[0].of) }
+      ? {
+          rank: Number(rankRows[0].rank),
+          of: Number(rankRows[0].of),
+          friends: friendRows.map((f) => ({
+            ...person(f),
+            rank: Number(f.rank),
+            is_me: f.is_me === true,
+          })),
+        }
       : null;
   const previous: YearInReview["previous"] =
     prevDone.length >= YEAR_IN_REVIEW_MIN_ACTIVE_DAYS
@@ -1329,6 +1479,10 @@ async function build(
       received: Number(nudgesReceived[0]?.n ?? 0),
       landed: visible.reduce((a, r) => a + Number(r.landed), 0),
       top_nudged: visible[0] ? { ...person(visible[0]), count: Number(visible[0].sent) } : null,
+      top_nudged_list: visible
+        .slice(0, NUDGE_BOARD_MAX)
+        .map((r) => ({ ...person(r), count: Number(r.sent) })),
+      top_nudgers: nudgerRows.map((r) => ({ ...person(r), count: Number(r.n) })),
     };
   }
 
@@ -1429,6 +1583,17 @@ async function build(
             best_margin_seconds: Math.round(Number(ghostRows[0].best)),
             best_date: ghostRows[0].d,
             friend_wins: Number(ghostRows[0].friend_wins),
+            races: raceRows.map((g) => ({
+              date: g.d,
+              workout_type: g.workout_type,
+              workout_miles: r2(Number(g.miles)),
+              seconds: Math.round(Number(g.target)) - Math.round(Number(g.margin)),
+              ghost_seconds: Math.round(Number(g.target)),
+              margin_seconds: Math.round(Number(g.margin)),
+              won: Number(g.margin) > 0,
+              friend_ghost: g.friend_ghost === true,
+              friend: g.user_id ? person(g as YearPerson) : null,
+            })),
           }
         : null,
     wins: {
