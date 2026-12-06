@@ -10,6 +10,36 @@ import {
 } from "../clientFeatures.js";
 import { postHypedByViewerMatchSql, postHypeMatchSql } from "../hypeService.js";
 
+/**
+ * SQL: did this `buddy_session_participants` row WALK the walk, for every rule
+ * about the walk's one post (who the one-post guard hands to it, who may put
+ * a slide on it, who the auto card credits, whose miles its total counts).
+ *
+ * `active`/`finished`, plus a `left` row that walked to the end: it reported
+ * at least `0.2` mi and was still reporting within 15 minutes of the walk
+ * closing (or of now, while it is open). `left` is NOT only "walked off
+ * early": a phone whose Finish never reached the server shows the lobby again
+ * after the walk, and its exit is Leave. Those walkers were refused a place
+ * on the shared post and their photos went out as solo cards. Someone who
+ * left mid-walk to carry on alone stops reporting (progress 400s for a `left`
+ * row), falls outside the 15 minutes and keeps their own post.
+ *
+ * Post rules only. Rosters, history, medals and the pooled live total keep
+ * reading `IN ('active', 'finished')`.
+ */
+export const walkedBuddyWalkSql = (bsp: string) => `(
+	${bsp}.status IN ('active', 'finished')
+	OR (
+		${bsp}.status = 'left'
+		AND ${bsp}.last_progress_at IS NOT NULL
+		AND COALESCE(${bsp}.distance_miles, 0) >= 0.2
+		AND ${bsp}.last_progress_at >= COALESCE(
+			(SELECT wks.ended_at FROM buddy_sessions wks WHERE wks.id = ${bsp}.session_id),
+			NOW()
+		) - INTERVAL '15 minutes'
+	)
+)`;
+
 // Shared circle + symmetric-block fragment. `$1` is always the viewer id.
 // `circle` = the viewer's accepted friends plus the viewer themself; blocked
 // ids (either direction) are excluded so neither party sees the other.
@@ -612,7 +642,7 @@ const BUDDY_GROUP_JSON = `(
 			  WHERE pcg.post_id = p.post_id AND pcg.buddy_session_id IS NOT NULL
 			  LIMIT 1)
 		)
-		AND bsp.status IN ('active', 'finished')
+		AND ${walkedBuddyWalkSql("bsp")}
 	HAVING COUNT(*) > 1
 )`;
 
