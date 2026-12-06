@@ -379,7 +379,8 @@ try {
   check("rank among friends by miles (self included)", [r.friends_rank.rank, r.friends_rank.of], [1, 2]);
   const listed = (x) => x.friends_rank.friends.map((f) => [f.user_id, f.rank, f.is_me]);
   check("friends in order of miles, own row marked", listed(r), [[A, 1, true], [B, 2, false]]);
-  check("a friend on the list is a person and a place, never a total", Object.keys(r.friends_rank.friends[1]).sort(), ["first_name", "is_me", "profile_image_url", "rank", "user_id", "username"]);
+  check("a friend on the list is a person, a place and their miles", Object.keys(r.friends_rank.friends[1]).sort(), ["first_name", "is_me", "miles", "profile_image_url", "rank", "user_id", "username"]);
+  check("own row carries the year's total; a listed friend's is theirs and lower", [r.friends_rank.friends[0].miles === r.miles.total, r.friends_rank.friends[1].miles > 0 && r.friends_rank.friends[1].miles < r.miles.total], [true, true]);
   // A friend with no miles this year, and a friend who went private: both are
   // counted in `of` as before, neither is on the list.
   await db.query(`INSERT INTO friendships (user_id, friend_id, status, created_at) VALUES ($1, $2, 'accepted', $3::timestamptz), ($2, $1, 'accepted', $3::timestamptz)`, [A, C, `${day(1, 1, Y - 1)}T12:00:00Z`]);

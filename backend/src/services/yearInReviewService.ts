@@ -283,13 +283,14 @@ export interface YearInReview {
     rank: number;
     of: number;
     /**
-     * Additive. The user and their friends in order of counted miles: people
-     * and places, NEVER a total. Left out, not shown as zero: a friend whose
+     * Additive. The user and their friends in order of counted miles, each
+     * with their place and their `miles` for the year (the owner asked for
+     * the totals on the slide). Left out, not shown as zero: a friend whose
      * workouts are private, and a friend with no miles this year. `rank` is
      * the place among everyone counted in `of`, so places can skip. Capped at
      * `FRIENDS_LIST_MAX` friends plus the user's own row (`is_me`).
      */
-    friends: (YearPerson & { rank: number; is_me: boolean })[];
+    friends: (YearPerson & { rank: number; is_me: boolean; miles: number })[];
   } | null;
   /** The year before, when it was a year at all. */
   previous: {
@@ -1136,8 +1137,9 @@ async function build(
     ),
     year - 1 >= YEAR_IN_REVIEW_FIRST_YEAR ? fetchDoneDaysBetween(userId, P0, P1) : Promise.resolve([]),
     // The same crew and totals as the rank above, so a place here is the
-    // place there. Totals stay inside the query: only the order leaves it.
-    db.query<YearPerson & { rank: number; is_me: boolean }>(
+    // place there. A total leaves the query only for a listed friend: never
+    // for one who is private, blocked or has no miles.
+    db.query<YearPerson & { rank: number; is_me: boolean; miles: number }>(
       `WITH crew AS (
          SELECT $1::text AS user_id
          UNION
@@ -1156,14 +1158,14 @@ async function build(
          SELECT t.user_id, t.miles, (RANK() OVER (ORDER BY t.miles DESC))::int AS rank
            FROM totals t
        ), vis AS (
-         SELECT r.user_id, r.rank, ROW_NUMBER() OVER (ORDER BY r.rank, r.user_id) AS rn
+         SELECT r.user_id, r.rank, r.miles, ROW_NUMBER() OVER (ORDER BY r.rank, r.user_id) AS rn
            FROM ranked r
           WHERE r.user_id <> $1 AND r.miles > 0 AND ${OWNER_NOT_PRIVATE_SQL("r.user_id")}
        )
-       SELECT ${PERSON}, x.rank, (u.user_id = $1) AS is_me
-         FROM (SELECT v.user_id, v.rank FROM vis v WHERE v.rn <= $5::int
+       SELECT ${PERSON}, x.rank, x.miles::float AS miles, (u.user_id = $1) AS is_me
+         FROM (SELECT v.user_id, v.rank, v.miles FROM vis v WHERE v.rn <= $5::int
                UNION ALL
-               SELECT r.user_id, r.rank FROM ranked r WHERE r.user_id = $1) x
+               SELECT r.user_id, r.rank, r.miles FROM ranked r WHERE r.user_id = $1) x
          JOIN users u ON u.user_id = x.user_id
         ORDER BY x.rank, (u.user_id = $1) DESC, u.user_id`,
       [userId, Y0, upTo, blocked, FRIENDS_LIST_MAX],
@@ -1245,6 +1247,7 @@ async function build(
             ...person(f),
             rank: Number(f.rank),
             is_me: f.is_me === true,
+            miles: r2(Number(f.miles)),
           })),
         }
       : null;
