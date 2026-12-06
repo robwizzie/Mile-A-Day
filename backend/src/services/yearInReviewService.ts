@@ -294,6 +294,25 @@ export interface YearInReview {
     active_days: number;
     workouts: number;
   } | null;
+  /**
+   * Injury mode this year (`streak_pauses`). Null for anyone who never paused:
+   * the story then says nothing about it at all.
+   */
+  comeback: {
+    pauses: number;
+    /** Paused days inside the year. */
+    days: number;
+    /** The streak that was kept waiting (the longest, with several pauses). */
+    frozen_streak: number;
+    first_day: string;
+    /** The latest day the user came back, when they have. */
+    back_on: string | null;
+    /** A pause is still open (never true for a finished year). */
+    still_paused: boolean;
+    /** Counted miles logged, and days with any, while paused. */
+    miles: number;
+    days_moved: number;
+  } | null;
   wins: { ghost_wins: number; competition_wins: number };
   /**
    * Ghost races WON (the only ones recorded: `ghost_margin_seconds` is written
@@ -632,6 +651,7 @@ async function build(
     compete: null,
     friends_rank: null,
     previous: null,
+    comeback: null,
     wins: { ghost_wins: 0, competition_wins: 0 },
     ghost: null,
   };
@@ -990,6 +1010,45 @@ async function build(
   const P0 = `${year - 1}-01-01`;
   const P1 = `${year - 1}-12-31`;
   const sameDay = upTo.slice(5) === "02-29" ? "02-28" : upTo.slice(5);
+  const pauseRows = await db.query<{
+    n: number; days: number; frozen: number; first_day: string | null; back_on: string | null;
+    active: boolean | null; miles: number; days_moved: number;
+  }>(
+    `WITH p AS (
+       SELECT GREATEST(started_on, $2::date) AS s,
+              LEAST(COALESCE(resumed_on, $3::date + 1), $3::date + 1) AS e,
+              frozen_streak, resumed_on
+         FROM streak_pauses
+        WHERE user_id = $1 AND started_on <= $3::date
+          AND COALESCE(resumed_on, $3::date + 1) > $2::date
+     )
+     SELECT COUNT(*)::int AS n,
+            COALESCE(SUM(e - s), 0)::int AS days,
+            COALESCE(MAX(frozen_streak), 0)::int AS frozen,
+            to_char(MIN(s), 'YYYY-MM-DD') AS first_day,
+            to_char(MAX(resumed_on) FILTER (WHERE resumed_on <= $3::date), 'YYYY-MM-DD') AS back_on,
+            BOOL_OR(resumed_on IS NULL) AS active,
+            (SELECT COALESCE(SUM(w.distance), 0)::float FROM workouts w
+              WHERE ${inYear} AND EXISTS (SELECT 1 FROM p WHERE w.local_date >= p.s AND w.local_date < p.e)) AS miles,
+            (SELECT COUNT(DISTINCT w.local_date)::int FROM workouts w
+              WHERE ${inYear} AND EXISTS (SELECT 1 FROM p WHERE w.local_date >= p.s AND w.local_date < p.e)) AS days_moved
+       FROM p`,
+    [userId, Y0, upTo],
+  );
+  const pz = pauseRows[0];
+  const comeback: YearInReview["comeback"] =
+    pz && Number(pz.n) > 0 && Number(pz.days) > 0 && pz.first_day
+      ? {
+          pauses: Number(pz.n),
+          days: Number(pz.days),
+          frozen_streak: Number(pz.frozen),
+          first_day: pz.first_day,
+          back_on: pz.back_on ?? null,
+          still_paused: pz.active === true && !isComplete,
+          miles: r2(Number(pz.miles)),
+          days_moved: Number(pz.days_moved),
+        }
+      : null;
   const friendOfViewer = (col: string) => `EXISTS (
                  SELECT 1 FROM friendships f
                   WHERE f.status = 'accepted'
@@ -1512,6 +1571,7 @@ async function build(
     compete,
     friends_rank: friendsRank,
     previous,
+    comeback,
     ghost:
       Number(ghostRows[0]?.wins ?? 0) > 0 && ghostRows[0].d
         ? {
