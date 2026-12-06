@@ -112,6 +112,11 @@ struct PostDetailView: View {
             .sheet(item: $sharingURL) { share in
                 ShareLinkSheet(url: share.url)
             }
+            // A solo post moved onto its buddy walk's post is gone from here.
+            .onReceive(NotificationCenter.default.publisher(for: WalkMoveOffer.didMove)) { note in
+                guard let moved = note.userInfo?["postId"] as? String else { return }
+                posts.removeAll { $0.post_id == moved }
+            }
             .toolbarBackground(.black, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
             .toolbarColorScheme(.dark, for: .navigationBar)

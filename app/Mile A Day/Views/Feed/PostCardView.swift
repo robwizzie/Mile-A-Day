@@ -109,6 +109,10 @@ struct PostCardView: View {
     private var isMine: Bool {
         post.is_self
     }
+    /// One of my own solo posts that can move onto a buddy walk's shared post
+    /// (`WalkMoveOffer`); set by the menu, confirmed in `WalkMovePrompt`.
+    @ObservedObject private var walkMove = WalkMoveOffer.shared
+    @State private var walkMoveAsk: WalkMoveOption?
 
     /// My own row among the credited participants, if I'm one of them. The
     /// server only fills a participant's private switches (`on_feed`,
@@ -192,6 +196,7 @@ struct PostCardView: View {
 
     /// "Walk · 1.08 mi · 2d" under the name: what it was (in the walk-blue /
     /// run-red language), how far, how long ago. The distance carries the feed
+        .modifier(WalkMovePrompt(post: post, asking: $walkMoveAsk))
     /// role's framing ("+0.14 mi extra" once the goal was already banked), so
     /// the numbers no longer need a chip row of their own.
     private var subtitleLine: some View {
@@ -410,6 +415,15 @@ struct PostCardView: View {
                     Button(role: .destructive, action: onDelete) {
                         Label(post.share_to_feed == false ? "Delete story" : "Delete post",
                               systemImage: "trash")
+                    }
+                    // A photo from a buddy walk that landed as its own post:
+                    // put it where it belongs, as my slide on the walk's post.
+                    if let option = walkMove.options[post.post_id] {
+                        Button {
+                            walkMoveAsk = option
+                        } label: {
+                            Label("Move to buddy walk post", systemImage: "person.2.fill")
+                        }
                     }
                 } else if let onLeaveCollab {
                     // Accepted coauthor: the post is the AUTHOR's to edit or

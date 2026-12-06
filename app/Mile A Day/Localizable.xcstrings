@@ -1,6 +1,30 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Couldn't move it" : {
+
+    },
+    "Couldn't move the post. Check your connection and try again." : {
+
+    },
+    "Move" : {
+
+    },
+    "Move to buddy walk post" : {
+
+    },
+    "Move to the buddy walk post?" : {
+
+    },
+    "This post can't be moved to the walk's post any more." : {
+
+    },
+    "Your photo and caption become your slide on %@'s post for this walk, and this post is removed. Comments move with it; hypes on this post don't." : {
+
+    },
+    "Your photo and caption become your slide on the walk's shared post, and this post is removed. Comments move with it; hypes on this post don't." : {
+
+    },
     "%@ behind. So close." : {
       "localizations" : {
         "de" : {
