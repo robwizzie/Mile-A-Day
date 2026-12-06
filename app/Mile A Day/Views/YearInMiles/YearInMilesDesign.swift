@@ -373,6 +373,9 @@ struct YearFact: View {
 /// order, so the year fills in front of you.
 struct YearDotCalendar: View, Animatable {
     let days: [Character]
+    /// What was done each day (`r` ran, `w` walked, `b` both): a done day is
+    /// red, blue or half and half. Empty when the server sent none.
+    var kinds: [Character] = []
     let year: Int
     var reveal: Double = 1
     var animatableData: Double {
@@ -414,14 +417,26 @@ struct YearDotCalendar: View, Animatable {
                     let rect = CGRect(x: labelWidth + cell * CGFloat(day) + (cell - dot) / 2,
                                       y: y - dot / 2, width: dot, height: dot)
                     let color: Color
+                    var both = false
                     if index >= lit || mark == "0" || mark == "." {
                         color = .white.opacity(mark == "." ? 0.06 : 0.13)
                     } else if mark == "2" {
                         color = YearInk.gold
-                    } else {
+                    } else if kinds.isEmpty {
                         color = YearInk.red
+                    } else {
+                        // A done day with no run in it was walked (steps count).
+                        let kind: Character = index < kinds.count ? kinds[index] : "."
+                        both = kind == "b"
+                        color = kind == "r" || both ? YearInk.red : YearInk.blue
                     }
                     context.fill(Path(ellipseIn: rect), with: .color(color))
+                    if both {
+                        // Ran and walked: the right half is the walk's.
+                        var half = context
+                        half.clip(to: Path(CGRect(x: rect.midX, y: rect.minY, width: rect.width / 2, height: rect.height)))
+                        half.fill(Path(ellipseIn: rect), with: .color(YearInk.blue))
+                    }
                     index += 1
                 }
             }

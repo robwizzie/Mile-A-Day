@@ -245,6 +245,16 @@
         }
       }
     },
+    "Token" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Token"
+          }
+        }
+      }
+    },
     "Touch a day to read it" : {
       "localizations" : {
         "de" : {
@@ -2531,16 +2541,6 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "%@ salvo no Apple Saúde"
-          }
-        }
-      }
-    },
-    "%@ season" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "Saison %@"
           }
         }
       }
@@ -11371,6 +11371,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "beste Meile %@"
+          }
+        }
+      }
+    },
+    "Both" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Beides"
           }
         }
       }

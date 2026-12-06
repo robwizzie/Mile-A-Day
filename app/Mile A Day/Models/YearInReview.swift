@@ -398,6 +398,10 @@ struct YearInReview: Decodable, Equatable {
         /// One character per day of the year: `1` done, `2` covered by a
         /// token, `0` missed, `.` not yet.
         var days: String
+        /// What was done each day, one character per day like `days`: `r`
+        /// ran, `w` walked, `b` both, `.` no workout. Empty from a server
+        /// that doesn't send it (every done day is then drawn the one way).
+        var kinds: String
         var daysInYear: Int
         var daysElapsed: Int
         var activeDays: Int
@@ -406,12 +410,13 @@ struct YearInReview: Decodable, Equatable {
         var tokensUsed: Int
         var assistsGiven: Int
         enum CodingKeys: String, CodingKey {
-            case days, days_in_year, days_elapsed, active_days, covered_days, streaks_saved,
+            case days, kinds, days_in_year, days_elapsed, active_days, covered_days, streaks_saved,
                  tokens_used, assists_given
         }
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             days = (try? c.decode(String.self, forKey: .days)) ?? ""
+            kinds = (try? c.decode(String.self, forKey: .kinds)) ?? ""
             daysInYear = c.lossyInt(.days_in_year) ?? 365
             daysElapsed = c.lossyInt(.days_elapsed) ?? daysInYear
             activeDays = c.lossyInt(.active_days) ?? 0

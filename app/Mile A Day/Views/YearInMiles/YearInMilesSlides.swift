@@ -389,11 +389,17 @@ private struct YearCalendarSlide: View {
             .lineLimit(1)
             .minimumScaleFactor(0.5)
             .padding(.top, 2)
-            YearDotCalendar(days: Array(cal?.days ?? ""), year: content.review.year, reveal: shown ? 1 : 0)
+            YearDotCalendar(days: Array(cal?.days ?? ""), kinds: Array(cal?.kinds ?? ""),
+                            year: content.review.year, reveal: shown ? 1 : 0)
                 .frame(height: min(300, layout.height * 0.44))
                 .padding(.top, 14)
                 .animation(reduceMotion || !layout.live ? nil : .easeInOut(duration: 2.2), value: shown)
                 .accessibilityHidden(true)
+            if let cal, !cal.kinds.isEmpty {
+                legend(cal)
+                    .padding(.top, 10)
+                    .yearRise(shown, delay: layout.live ? 1.6 : 0)
+            }
             Spacer(minLength: 12)
             if let cal, cal.streaksSaved > 0 || cal.assistsGiven > 0 {
                 HStack(alignment: .top, spacing: 12) {
@@ -415,6 +421,39 @@ private struct YearCalendarSlide: View {
             }
         }
         .yearReveal(layout, $on)
+    }
+
+    /// What the dots' colours mean: only the kinds this year has.
+    private func legend(_ cal: YearInReview.DayCalendar) -> some View {
+        // Only days that count as done are coloured, so only they are named.
+        let done = zip(cal.days, cal.kinds).filter { $0.0 == "1" }.map(\.1)
+        let ran = done.contains("r")
+        let both = done.contains("b")
+        let walked = done.contains { $0 == "w" || $0 == "." }
+        return HStack(spacing: 14) {
+            if ran { key(String(localized: "Run"), left: YearInk.red, right: YearInk.red) }
+            if walked { key(String(localized: "Walk"), left: YearInk.blue, right: YearInk.blue) }
+            if both { key(String(localized: "Both"), left: YearInk.red, right: YearInk.blue) }
+            if cal.coveredDays > 0 { key(String(localized: "Token"), left: YearInk.gold, right: YearInk.gold) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func key(_ label: String, left: Color, right: Color) -> some View {
+        HStack(spacing: 5) {
+            HStack(spacing: 0) {
+                Rectangle().fill(left)
+                Rectangle().fill(right)
+            }
+            .frame(width: 9, height: 9)
+            .clipShape(Circle())
+            .accessibilityHidden(true)
+            Text(label)
+                .yearFont(11.5, .heavy)
+                .foregroundColor(.white.opacity(0.65))
+                .lineLimit(1)
+        }
     }
 }
 
