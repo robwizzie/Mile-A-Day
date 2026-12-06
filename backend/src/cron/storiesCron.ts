@@ -66,6 +66,8 @@ export async function sweepOrphanedMedia(): Promise<void> {
     //   * post_coauthors.media_url         — a crew member's slide on a
     //                                        buddy walk's shared post
     //   * post_coauthors.dual_media_url    — that slide's FRONT & BACK twin
+    //   * club_messages.image_url          — a picture on a club update (a
+    //                                        flyer), kept for deleted rows too
     // The last two were invisible to this query, so 72h after someone set a
     // highlight cover (or added their photo to a friend's buddy walk) this
     // job deleted the file while the row went on pointing at it. The symptom
@@ -88,6 +90,8 @@ export async function sweepOrphanedMedia(): Promise<void> {
 				UNION ALL
 				SELECT 1 FROM post_coauthors
 				 WHERE split_part(dual_media_url, '?', 1) = $1
+				UNION ALL
+				SELECT 1 FROM club_messages WHERE image_url = $1
 			) AS exists`,
       [mediaUrl],
     );

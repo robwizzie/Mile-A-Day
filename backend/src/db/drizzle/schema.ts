@@ -5175,6 +5175,9 @@ export const clubs = pgTable(
     joinPolicy: text("join_policy").notNull(),
     visibility: text().default("public").notNull(),
     membersCanInvite: boolean("members_can_invite").default(false).notNull(),
+    // Whether plain members may post messages in the club's Updates. Owners
+    // and admins always can; replies and votes are open to every member.
+    membersCanPost: boolean("members_can_post").default(true).notNull(),
     homeLabel: text("home_label"),
     homeLat: doublePrecision("home_lat"),
     homeLng: doublePrecision("home_lng"),
@@ -5347,5 +5350,190 @@ export const clubPosts = pgTable(
       foreignColumns: [users.userId],
       name: "club_posts_removed_by_fkey",
     }).onDelete("set null"),
+  ],
+);
+
+// Club Updates (docs/specs/run-clubs.md § Updates): what a club says to
+// itself. One row is a message, an announcement or a poll. Announcements and
+// polls are written by owners and admins; a message by any member the club
+// lets post. Soft-deleted only, so a reported message can still be reviewed.
+export const clubMessages = pgTable(
+  "club_messages",
+  {
+    messageId: uuid("message_id").defaultRandom().primaryKey().notNull(),
+    clubId: varchar("club_id", { length: 32 }).notNull(),
+    userId: text("user_id").notNull(),
+    kind: text().default("message").notNull(),
+    // What an announcement is about, so the app can say "Run cancelled"
+    // without parsing the words. NULL = a plain announcement.
+    notice: text(),
+    body: text().default("").notNull(),
+    // A bare /uploads/posts/ path (signed at read), e.g. a flyer.
+    imageUrl: text("image_url"),
+    // width / height, so the app lays the picture out before it loads.
+    imageAspect: doublePrecision("image_aspect"),
+    pollMulti: boolean("poll_multi").default(false).notNull(),
+    pollClosesAt: timestamp("poll_closes_at", { withTimezone: true, mode: "string" }),
+    pinnedAt: timestamp("pinned_at", { withTimezone: true, mode: "string" }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+    deletedAt: timestamp("deleted_at", { withTimezone: true, mode: "string" }),
+    // Set when an owner or admin took down someone else's message.
+    removedBy: text("removed_by"),
+  },
+  (table) => [
+    index("idx_club_messages_club").on(table.clubId, table.createdAt.desc()),
+    index("idx_club_messages_image").on(table.imageUrl),
+    foreignKey({
+      columns: [table.clubId],
+      foreignColumns: [clubs.clubId],
+      name: "club_messages_club_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.userId],
+      name: "club_messages_user_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.removedBy],
+      foreignColumns: [users.userId],
+      name: "club_messages_removed_by_fkey",
+    }).onDelete("set null"),
+    check(
+      "club_messages_kind_check",
+      sql`kind IN ('message', 'announcement', 'poll')`,
+    ),
+    check(
+      "club_messages_notice_check",
+      sql`notice IS NULL OR notice IN ('cancelled', 'changed')`,
+    ),
+  ],
+);
+
+export const clubPollOptions = pgTable(
+  "club_poll_options",
+  {
+    optionId: uuid("option_id").defaultRandom().primaryKey().notNull(),
+    messageId: uuid("message_id").notNull(),
+    position: integer().notNull(),
+    label: text().notNull(),
+  },
+  (table) => [
+    uniqueIndex("uq_club_poll_options_position").on(table.messageId, table.position),
+    foreignKey({
+      columns: [table.messageId],
+      foreignColumns: [clubMessages.messageId],
+      name: "club_poll_options_message_id_fkey",
+    }).onDelete("cascade"),
+  ],
+);
+
+export const clubPollVotes = pgTable(
+  "club_poll_votes",
+  {
+    optionId: uuid("option_id").notNull(),
+    userId: text("user_id").notNull(),
+    messageId: uuid("message_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.optionId, table.userId],
+      name: "club_poll_votes_pkey",
+    }),
+    index("idx_club_poll_votes_message").on(table.messageId, table.userId),
+    foreignKey({
+      columns: [table.optionId],
+      foreignColumns: [clubPollOptions.optionId],
+      name: "club_poll_votes_option_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.messageId],
+      foreignColumns: [clubMessages.messageId],
+      name: "club_poll_votes_message_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.userId],
+      name: "club_poll_votes_user_id_fkey",
+    }).onDelete("cascade"),
+  ],
+);
+
+export const clubMessageReplies = pgTable(
+  "club_message_replies",
+  {
+    replyId: uuid("reply_id").defaultRandom().primaryKey().notNull(),
+    messageId: uuid("message_id").notNull(),
+    userId: text("user_id").notNull(),
+    content: text().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+    deletedAt: timestamp("deleted_at", { withTimezone: true, mode: "string" }),
+    removedBy: text("removed_by"),
+  },
+  (table) => [
+    index("idx_club_message_replies_message").on(table.messageId, table.createdAt),
+    foreignKey({
+      columns: [table.messageId],
+      foreignColumns: [clubMessages.messageId],
+      name: "club_message_replies_message_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.userId],
+      name: "club_message_replies_user_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.removedBy],
+      foreignColumns: [users.userId],
+      name: "club_message_replies_removed_by_fkey",
+    }).onDelete("set null"),
+  ],
+);
+
+// Abuse reports on a club message or a reply to one (App Store Guideline
+// 1.2). `target_id` is the message's or the reply's id; one per reporter.
+export const clubMessageReports = pgTable(
+  "club_message_reports",
+  {
+    id: uuid().defaultRandom().primaryKey().notNull(),
+    messageId: uuid("message_id").notNull(),
+    targetType: text("target_type").notNull(),
+    targetId: uuid("target_id").notNull(),
+    reporterId: text("reporter_id").notNull(),
+    reason: text().notNull(),
+    details: text(),
+    status: text().default("open").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("club_message_reports_dedupe_idx").on(table.targetId, table.reporterId),
+    index("idx_club_message_reports_status").on(table.status, table.createdAt),
+    index("idx_club_message_reports_reporter").on(table.reporterId, table.targetId),
+    foreignKey({
+      columns: [table.messageId],
+      foreignColumns: [clubMessages.messageId],
+      name: "club_message_reports_message_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.reporterId],
+      foreignColumns: [users.userId],
+      name: "club_message_reports_reporter_id_fkey",
+    }).onDelete("cascade"),
+    check(
+      "club_message_reports_target_check",
+      sql`target_type IN ('message', 'reply')`,
+    ),
+    check(
+      "club_message_reports_reason_check",
+      sql`reason IN ('spam', 'nudity', 'harassment', 'violence', 'other')`,
+    ),
   ],
 );
