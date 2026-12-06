@@ -19,7 +19,14 @@ export {
   CIRCLE_CTE,
   clubPostLiveSql,
   postCommentMatchSql,
+  walkedBuddyWalkSql,
 } from "./posts/postSql.js";
+export { resolveWalkMove, moveOwnPostToWalk } from "./posts/moveToWalk.js";
+export type {
+  WalkMoveRefusal,
+  WalkMoveResolution,
+  WalkMoveTarget,
+} from "./posts/moveToWalk.js";
 export {
   POST_WINDOW_MS,
   photoSourceRequiresCameraWindow,

@@ -237,6 +237,11 @@ jobs:
       # routes that draw before the link lands, and per-slide captions.
       - name: Buddy post doors check
         run: node scripts/buddy-post-doors-check.mjs
+      # A walker whose row ended `left` at the END of the walk (a Finish that
+      # never reached the server) still lands on the walk's one post, and a
+      # solo post can be moved onto it afterwards (POST /posts/:id/walk-move).
+      - name: Buddy left walker check
+        run: node scripts/buddy-left-walker-check.mjs
       # Profile-grid controls, the collab reach/route switches and Story
       # Highlights. The reach switch lives inside collabReachSql — the fragment
       # getFeed, the unified feed and direct post access all ask — so too
