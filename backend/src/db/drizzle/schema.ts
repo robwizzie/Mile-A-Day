@@ -4947,6 +4947,9 @@ export const runEffortRatings = pgTable(
     guess: smallint().notNull(),
     userRating: smallint("user_rating"),
     ratedAt: timestamp("rated_at", { withTimezone: true, mode: "string" }),
+    /** The runner's own words about the run (Dec 6 2026): how it felt, why they stopped. */
+    note: text("note"),
+    notedAt: timestamp("noted_at", { withTimezone: true, mode: "string" }),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
       .defaultNow()
       .notNull(),

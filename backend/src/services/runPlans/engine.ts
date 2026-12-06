@@ -3369,6 +3369,66 @@ export function effortFatigueProposal(ctx: AdaptContext, rated: RatedEffort): Pr
   };
 }
 
+// ── The runner's note about a run (Dec 6 2026) ──
+
+const BODY_PARTS: [RegExp, string][] = [
+  [/achill/i, "achilles"], [/\bcal(f|ves)\b/i, "calves"], [/\bshin/i, "shins"], [/\bknee/i, "knees"], [/\bhip/i, "hips"],
+  [/\bankle/i, "ankles"], [/\bfoot|\bfeet|\bplantar|\barch\b/i, "feet"], [/hamstring/i, "hamstrings"], [/\bquad/i, "quads"],
+  [/\bback\b/i, "back"], [/\bglute/i, "glutes"],
+];
+const HURT = /\b(hurt|hurts|hurting|pain|painful|sore|ache|aching|achy|tight|strain|injur|tweak|twing|feeling it|niggle)/i;
+const TIRED = /\b(tired|exhaust|fatigu|no energy|sluggish|dead legs|heavy legs|wiped|gassed|drained|didn'?t have it|ran out|ended (it )?early|stopped early|cut it short)/i;
+
+export interface NoteSignal { parts: string[]; hurt: boolean; tired: boolean }
+
+/** What a note says about the body: the parts named with a hurt word, and tiredness. */
+export function noteSignal(note: string): NoteSignal {
+  const hurt = HURT.test(note);
+  const parts = hurt ? BODY_PARTS.filter(([re]) => re.test(note)).map(([, p]) => p) : [];
+  return { parts: [...new Set(parts)], hurt, tired: TIRED.test(note) };
+}
+
+/**
+ * A sore body part or a tired note → the next hard session in the next 3 days becomes an easy run of the
+ * same distance (a body part), or lighter like `effortFatigueProposal` (tired only). A proposal: the runner
+ * decides. None when nothing hard is coming up.
+ */
+export function noteLighterProposal(ctx: AdaptContext, workoutId: string, ranOn: string, sig: NoteSignal): ProposalDraft | null {
+  const next = dateRange(addDays(ctx.today, 1), addDays(ctx.today, 3)).find((d) => {
+    const x = ctx.days.get(d);
+    return x?.is_hard && x.kind !== "race" && !ctx.pendingDates.has(d);
+  });
+  if (!next) return null;
+  const day = ctx.days.get(next)!;
+  const said = sig.parts.length ? `You said your ${listWords(sig.parts)} ${sig.parts.length > 1 || sig.parts[0].endsWith("s") ? "were" : "was"} sore` : "You said you were tired";
+  const after = sig.parts.length
+    ? rebuild(day, { kind: "easy", distance_mi: Math.max(1, round025(Math.min(day.distance_mi, 3))), reps: null, rep_mi: null, rep_s: null, work_mi: null, recover_s: null, pace_factor: null, strides: null, for_goal: null, test: null }, ctx.bctx)
+    : day.kind === "intervals"
+      ? rebuild(day, { reps: Math.max(2, Math.round((day.spec.reps ?? 4) * 0.75)), distance_mi: null, pace_factor: clamp(round2((day.spec.pace_factor ?? 1) * 1.03), 0.85, 1.15) }, ctx.bctx)
+      : rebuild(day, { work_mi: Math.max(0.5, round025((day.spec.work_mi ?? 1) * 0.75)), distance_mi: null, pace_factor: clamp(round2((day.spec.pace_factor ?? 1) * 1.03), 0.85, 1.15) }, ctx.bctx);
+  return {
+    kind: "effort_fatigue",
+    title: sig.parts.length ? `Easy ${weekdayName(next)} instead of ${day.title}` : `Lighter ${weekdayName(next)}: ${after.title}`,
+    reason: `${said} after ${weekdayName(ranOn)}'s run. ${sig.parts.length ? `${weekdayName(next)}'s ${day.title} becomes an easy run so it can settle.` : `${weekdayName(next)}'s session gets a little lighter.`}`,
+    changes: [{ local_date: next, after }],
+    goal_impact: null,
+    deviation_reason: null,
+    dedupe_key: `effort_note:${workoutId}`,
+  };
+}
+
+/** Flamey's short answer to a note (plain, no medical claims). */
+export function noteReply(sig: NoteSignal | null, afterLong: boolean, lighterDay: string | null): string {
+  if (!sig || (!sig.parts.length && !sig.tired && !sig.hurt)) return "Thanks, I'll keep that in mind for your next runs.";
+  const parts: string[] = ["Thanks for telling me."];
+  if (afterLong) parts.push("A hard run the day after your long run is a tough ask.");
+  if (sig.parts.length) parts.push(`Sore ${listWords(sig.parts)} ${sig.parts.length > 1 || sig.parts[0].endsWith("s") ? "are" : "is"} worth backing off for.`);
+  else if (sig.tired) parts.push("Some days the legs just aren't there; one run doesn't change your fitness.");
+  parts.push(lighterDay ? `I've suggested an easier ${lighterDay}: it's yours to accept.` : "Keep the next runs easy.");
+  if (sig.parts.length) parts.push("If it still hurts in a few days, or hurts to walk, rest it.");
+  return parts.join(" ");
+}
+
 /**
  * Repeatedly easier than the run type's target → that type's paces 3% faster for 14 days (rule 20 step),
  * per day. Only that type's days: an easy run feeling easy says nothing about interval paces, and easy

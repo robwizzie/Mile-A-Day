@@ -855,6 +855,13 @@
       "when": 1796509539711,
       "tag": "0121_club_updates",
       "breakpoints": true
+    },
+    {
+      "idx": 122,
+      "version": "7",
+      "when": 1796583962082,
+      "tag": "0122_bouncy_gladiator",
+      "breakpoints": true
     }
   ]
 }
