@@ -1010,7 +1010,6 @@ async function build(
   const P0 = `${year - 1}-01-01`;
   const P1 = `${year - 1}-12-31`;
   const sameDay = upTo.slice(5) === "02-29" ? "02-28" : upTo.slice(5);
-<<<<<<< HEAD
   const pauseRows = await db.query<{
     n: number; days: number; frozen: number; first_day: string | null; back_on: string | null;
     active: boolean | null; miles: number; days_moved: number;
@@ -1050,8 +1049,6 @@ async function build(
           days_moved: Number(pz.days_moved),
         }
       : null;
-  const [compRows, duelRows, rankRows, prevTotals, prevDone] = await Promise.all([
-=======
   const friendOfViewer = (col: string) => `EXISTS (
                  SELECT 1 FROM friendships f
                   WHERE f.status = 'accepted'
@@ -1067,7 +1064,6 @@ async function build(
     nudgerRows,
     raceRows,
   ] = await Promise.all([
->>>>>>> origin/main
     db.query<{ n: number; wins: number; podiums: number }>(
       `SELECT COUNT(*)::int AS n,
               (COUNT(*) FILTER (WHERE c.winner = $1))::int AS wins,
