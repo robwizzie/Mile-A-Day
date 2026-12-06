@@ -4,6 +4,8 @@ import path from "path";
 import sharp from "sharp";
 import { AuthenticatedRequest } from "../middleware/auth.js";
 import * as clubs from "../services/clubService.js";
+import * as updates from "../services/clubUpdatesService.js";
+import crypto from "crypto";
 import {
   clampLimit,
   clampOffset,
@@ -198,3 +200,126 @@ export const uploadAvatar = wrap(async (req) => {
 export const deleteAvatar = wrap(async (req) => {
   removeClubImage(await clubs.setClubAvatar(req.userId!, req.params.clubId, null));
 });
+
+// ─── Updates: messages, announcements, polls, replies ──────────────────
+
+const POSTS_DIR = "posts";
+/** Longest side of a message picture. A flyer has small print, so not tiny. */
+const MESSAGE_IMAGE_MAX = 1600;
+
+export const messages = wrap(async (req) =>
+  signMediaUrlsDeep(
+    await updates.listClubMessages(
+      req.userId!,
+      req.params.clubId,
+      clampLimit(Number(req.query.limit)),
+      str(req.query.before) ?? null,
+    ),
+  ),
+);
+
+export const message = wrap(async (req) =>
+  signMediaUrlsDeep(
+    await updates.getClubMessage(req.userId!, req.params.clubId, req.params.messageId),
+  ),
+);
+
+/** JSON, or multipart with an `image` (a flyer, with or without words). */
+export const createMessage = wrap(async (req) => {
+  const clubId = req.params.clubId;
+  const parsed = updates.parseMessage(req.body, Boolean(req.file));
+  // Refuse before writing a file, so a refused post leaves nothing on disk.
+  await updates.assertCanPostMessage(req.userId!, clubId, parsed.kind);
+  let image: updates.MessageImage | null = null;
+  let file: string | null = null;
+  if (req.file) {
+    const filename = `club-${clubId}-${crypto.randomUUID()}.jpg`;
+    file = path.join(process.cwd(), "uploads", POSTS_DIR, filename);
+    const info = await sharp(req.file.buffer)
+      .rotate()
+      .resize(MESSAGE_IMAGE_MAX, MESSAGE_IMAGE_MAX, { fit: "inside", withoutEnlargement: true })
+      .jpeg({ quality: 82 })
+      .toFile(file);
+    image = {
+      url: `/uploads/${POSTS_DIR}/${filename}`,
+      aspect: info.height > 0 ? info.width / info.height : 1,
+    };
+  }
+  try {
+    return signMediaUrlsDeep(
+      await updates.createClubMessage(req.userId!, clubId, parsed, image),
+    );
+  } catch (e) {
+    if (file && fs.existsSync(file)) fs.unlinkSync(file);
+    throw e;
+  }
+}, 201);
+
+export const deleteMessage = wrap((req) =>
+  updates.deleteClubMessage(req.userId!, req.params.clubId, req.params.messageId),
+);
+
+export const pinMessage = wrap(async (req) =>
+  signMediaUrlsDeep(
+    await updates.pinClubMessage(
+      req.userId!,
+      req.params.clubId,
+      req.params.messageId,
+      req.body?.pinned,
+    ),
+  ),
+);
+
+export const voteMessage = wrap(async (req) =>
+  signMediaUrlsDeep(
+    await updates.voteOnClubPoll(
+      req.userId!,
+      req.params.clubId,
+      req.params.messageId,
+      req.body?.option_ids,
+    ),
+  ),
+);
+
+export const replies = wrap(async (req) =>
+  signMediaUrlsDeep(
+    await updates.listClubReplies(
+      req.userId!,
+      req.params.clubId,
+      req.params.messageId,
+      clampLimit(Number(req.query.limit)),
+      clampOffset(Number(req.query.offset)),
+    ),
+  ),
+);
+
+export const addReply = wrap(
+  (req) =>
+    updates.addClubReply(
+      req.userId!,
+      req.params.clubId,
+      req.params.messageId,
+      req.body?.content,
+    ),
+  201,
+);
+
+export const deleteReply = wrap((req) =>
+  updates.deleteClubReply(
+    req.userId!,
+    req.params.clubId,
+    req.params.messageId,
+    req.params.replyId,
+  ),
+);
+
+export const reportMessage = wrap((req) =>
+  updates.reportClubMessage(
+    req.userId!,
+    req.params.clubId,
+    req.params.messageId,
+    req.params.replyId ?? null,
+    req.body?.reason,
+    req.body?.details,
+  ),
+);

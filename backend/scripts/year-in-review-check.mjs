@@ -331,6 +331,17 @@ const codeOf = async (fn) => {
 try {
   await cleanup();
   await seed();
+  // Ghost races: March 1 was won by 12 s against an 8:00 ghost; a February
+  // run beat the BLOCKED E's ghost by 3 s; March 2 lost to Bea's by 5 s.
+  const ghostRace = (date, margin, target, friend = null) =>
+    db.query(
+      `UPDATE workouts SET ghost_margin_seconds = $2, ghost_target_seconds = $3, ghost_friend_user_id = $4
+        WHERE user_id = $5 AND local_date = $1::date AND exclusion_reason IS NULL`,
+      [date, margin, target, friend, A],
+    );
+  await ghostRace(day(3, 1), 12, 480);
+  await ghostRace(day(2, 1), 3, 520, E);
+  await ghostRace(day(3, 2), -5, 600, B);
   clearYearInReviewCache();
 
   const r = await getYearInReview(A, String(Y));
@@ -365,7 +376,20 @@ try {
     [r.compete.competitions, r.compete.competition_wins, r.compete.podiums], [3, 1, 2]);
   check("duels: re-scored from miles, blocked and open ones left out", r.compete.duels, { won: 2, lost: 1, tied: 1 });
   check("rival is whoever was duelled most", [r.compete.rival.user_id, r.compete.rival.won, r.compete.rival.lost, r.compete.rival.tied], [B, 1, 1, 1]);
-  check("rank among friends by miles (self included)", r.friends_rank, { rank: 1, of: 2 });
+  check("rank among friends by miles (self included)", [r.friends_rank.rank, r.friends_rank.of], [1, 2]);
+  const listed = (x) => x.friends_rank.friends.map((f) => [f.user_id, f.rank, f.is_me]);
+  check("friends in order of miles, own row marked", listed(r), [[A, 1, true], [B, 2, false]]);
+  check("a friend on the list is a person and a place, never a total", Object.keys(r.friends_rank.friends[1]).sort(), ["first_name", "is_me", "profile_image_url", "rank", "user_id", "username"]);
+  // A friend with no miles this year, and a friend who went private: both are
+  // counted in `of` as before, neither is on the list.
+  await db.query(`INSERT INTO friendships (user_id, friend_id, status, created_at) VALUES ($1, $2, 'accepted', $3::timestamptz), ($2, $1, 'accepted', $3::timestamptz)`, [A, C, `${day(1, 1, Y - 1)}T12:00:00Z`]);
+  await db.query(`UPDATE notification_settings SET workout_visibility = 'private' WHERE user_id = $1`, [B]);
+  clearYearInReviewCache();
+  const hidden = await getYearInReview(A, String(Y));
+  check("a private friend and a friend with no miles are left off the list", [listed(hidden), hidden.friends_rank.rank, hidden.friends_rank.of], [[[A, 1, true]], 1, 3]);
+  await db.query(`UPDATE notification_settings SET workout_visibility = 'friends' WHERE user_id = $1`, [B]);
+  await db.query(`DELETE FROM friendships WHERE (user_id = $1 AND friend_id = $2) OR (user_id = $2 AND friend_id = $1)`, [A, C]);
+  clearYearInReviewCache();
   check("last year, when it was a year", r.previous, { year: Y - 1, miles: 7, miles_to_date: 7, active_days: 4, workouts: 4 });
   check("no friends, no rank; no last year, no comparison", [(await getYearInReview(ADMIN, String(Y))).friends_rank, (await getYearInReview(ADMIN, String(Y))).previous], [null, null]);
 
@@ -421,6 +445,8 @@ try {
   check("nudges sent / received", [r.nudges.sent, r.nudges.received], [5, 2]);
   check("landed counts friends only", r.nudges.landed, 1);
   check("most nudged", [r.nudges.top_nudged.user_id, r.nudges.top_nudged.count], [B, 4]);
+  check("nudged most: friends only (D is not one)", r.nudges.top_nudged_list.map((n) => [n.user_id, n.count]), [[B, 4]]);
+  check("nudged the user most", r.nudges.top_nudgers.map((n) => [n.user_id, n.count]), [[B, 2]]);
 
   // ── Flamey ───────────────────────────────────────────────────────────
   check("Flamey's name", r.flamey.name, "Sparky");
@@ -454,8 +480,12 @@ try {
   check("buildHeatMap: a trip is a second place, not on the home map", [far.places, far.cells.length, far.bounds.max_lat], [2, 20, 40]);
 
   // ── Wins ─────────────────────────────────────────────────────────────
-  check("ghost wins", r.wins.ghost_wins, 1);
-  check("ghost: wins, best margin and its day", r.ghost, { wins: 1, best_margin_seconds: 12, best_date: day(3, 1), friend_wins: 0 });
+  check("ghost wins", r.wins.ghost_wins, 2);
+  check("ghost: wins, best margin and its day", [r.ghost.wins, r.ghost.best_margin_seconds, r.ghost.best_date, r.ghost.friend_wins], [2, 12, day(3, 1), 1]);
+  check("ghost races, newest first: a loss to a friend's ghost, a solo win, a win over a ghost whose owner is blocked (unnamed)",
+    r.ghost.races.map((g) => [g.date, g.seconds, g.ghost_seconds, g.margin_seconds, g.won, g.friend_ghost, g.friend?.user_id ?? null]),
+    [[day(3, 2), 605, 600, -5, false, true, B], [day(3, 1), 468, 480, 12, true, false, null], [day(2, 1), 517, 520, 3, true, true, null]]);
+  check("a race carries its workout", [r.ghost.races[1].workout_type, r.ghost.races[1].workout_miles], ["running", 3.1]);
 
   // ── Gates ────────────────────────────────────────────────────────────
   check("two days is not a year", [(await getYearInReview(NEW, String(Y))).available, (await getYearInReview(NEW, String(Y))).miles], [false, null]);

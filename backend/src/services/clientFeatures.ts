@@ -255,6 +255,11 @@ export const CLIENT_FEATURES = {
    * older build has a screen for them, so they are sent only here.
    */
   runClubsV1: "run_clubs_v1",
+  /**
+   * The build has a club's Updates (messages, announcements, polls, replies)
+   * and routes `club_announcement`, `club_message` and `club_reply` there.
+   */
+  clubUpdatesV1: "club_updates_v1",
 } as const;
 
 export type ClientFeature =
