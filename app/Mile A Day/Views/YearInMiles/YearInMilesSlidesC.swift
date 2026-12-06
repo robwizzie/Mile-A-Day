@@ -590,8 +590,8 @@ struct YearRankSlide: View {
         .yearReveal(layout, $on)
     }
 
-    /// Friends in order, the user's own row in gold. No totals: a place and a
-    /// face is all anyone is shown. The story scrolls it; a baked card shows
+    /// Friends in order, the user's own row in gold: a place, a face and the
+    /// year's distance. The story scrolls it; a baked card shows
     /// the rows around the user's own.
     @ViewBuilder
     private var friendList: some View {
@@ -643,7 +643,20 @@ struct YearRankSlide: View {
                 .foregroundColor(friend.isMe ? YearInk.gold : YearInk.cream)
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
-            Spacer(minLength: 0)
+            Spacer(minLength: 6)
+            if let miles = friend.isMe ? (friend.miles ?? content.review.miles?.total) : friend.miles, miles > 0 {
+                HStack(alignment: .firstTextBaseline, spacing: 3) {
+                    Text(verbatim: YearFormat.distance(miles))
+                        .yearFont(16)
+                        .monospacedDigit()
+                    Text(verbatim: DistanceUnits.current.abbreviation)
+                        .yearFont(11, .heavy)
+                        .opacity(0.7)
+                }
+                .foregroundColor(friend.isMe ? YearInk.gold : YearInk.cream)
+                .lineLimit(1)
+                .fixedSize()
+            }
         }
         .padding(.horizontal, 10)
         .frame(height: Self.rowHeight)
@@ -662,7 +675,10 @@ struct YearRankSlide: View {
         }
         .yearRise(shown, delay: layout.live ? 0.8 + Double(min(index, 8)) * 0.06 : 0)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: "\(friend.rank). \(name)"))
+        .accessibilityLabel(Text(verbatim: [
+            "\(friend.rank). \(name)",
+            friend.miles.map { "\(YearFormat.distance($0)) \(DistanceUnits.current.abbreviation)" },
+        ].compactMap { $0 }.joined(separator: ", ")))
     }
 
     private func staircase(risen: Bool) -> some View {
@@ -703,8 +719,15 @@ struct YearComebackSlide: View {
     @State private var on = false
     /// The pause has turned back into play (story only; baked = already has).
     @State private var resumed = false
+    /// Flamey rocks and the crosses drift (story only).
+    @State private var drifting = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var shown: Bool { !layout.live || on }
+    private var moves: Bool { layout.live && !reduceMotion }
+
+    private static let crosses: [(x: CGFloat, y: CGFloat, size: CGFloat, opacity: Double)] = [
+        (-112, -58, 16, 0.5), (-86, 18, 10, 0.32), (104, -70, 12, 0.4), (122, -18, 8, 0.28),
+    ]
 
     private var comeback: YearInReview.Comeback? { content.review.comeback }
     private var healing: Bool { comeback?.stillPaused ?? false }
@@ -732,27 +755,54 @@ struct YearComebackSlide: View {
                 .padding(.top, 10)
                 .yearRise(shown, delay: 0.15)
             Spacer(minLength: 0)
-            // A pause button that becomes play.
+            // Flamey as he was all that time: head wrapped, on his crutches.
             ZStack {
                 Circle()
-                    .fill(Color.white.opacity(0.12))
-                    .frame(width: 168, height: 168)
-                Circle()
-                    .strokeBorder(YearInk.cream.opacity(0.9), lineWidth: 5)
-                    .frame(width: 168, height: 168)
-                Image(systemName: "pause.fill")
-                    .font(.system(size: 76, weight: .black))
-                    .foregroundColor(YearInk.cream)
-                    .scaleEffect(playing ? 0.2 : 1)
-                    .opacity(playing ? 0 : 1)
-                Image(systemName: "play.fill")
-                    .font(.system(size: 76, weight: .black))
-                    .foregroundColor(YearInk.gold)
-                    .offset(x: 6)
-                    .scaleEffect(playing ? 1 : 0.2)
-                    .opacity(playing ? 1 : 0)
+                    .fill(RadialGradient(colors: [YearInk.cream.opacity(0.22), YearInk.cream.opacity(0)],
+                                         center: .center, startRadius: 0, endRadius: 124))
+                    .frame(width: 248, height: 248)
+                Ellipse()
+                    .fill(Color.black.opacity(0.22))
+                    .frame(width: 136, height: 14)
+                    .offset(y: 72)
+                // Getting better: little crosses drifting up around him.
+                ForEach(Array(Self.crosses.enumerated()), id: \.offset) { i, cross in
+                    Image(systemName: "cross.fill")
+                        .font(.system(size: cross.size, weight: .black))
+                        .foregroundColor(YearInk.cream.opacity(cross.opacity))
+                        .offset(x: cross.x, y: cross.y + (moves ? (drifting ? -7 : 7) : 0))
+                        .animation(moves ? .easeInOut(duration: 1.7 + Double(i) * 0.35).repeatForever(autoreverses: true) : nil,
+                                   value: drifting)
+                        .yearRise(shown, delay: layout.live ? 0.7 + Double(i) * 0.12 : 0)
+                }
+                InjuredFlameBuddyView(size: 150, look: FlameyFacts.look())
+                    // Rocking on his crutches, a little impatient.
+                    .rotationEffect(.degrees(moves ? (drifting ? 2.5 : -2.5) : 0), anchor: .bottom)
+                    .animation(moves ? .easeInOut(duration: 1.4).repeatForever(autoreverses: true) : nil, value: drifting)
+                // Paused, and (for someone who came back) pressed play again.
+                ZStack {
+                    Circle().fill(Color(red: 0.04, green: 0.22, blue: 0.3))
+                    Circle().strokeBorder(playing ? YearInk.gold : YearInk.cream.opacity(0.9), lineWidth: 3)
+                    Image(systemName: "pause.fill")
+                        .font(.system(size: 24, weight: .black))
+                        .foregroundColor(YearInk.cream)
+                        .scaleEffect(playing ? 0.2 : 1)
+                        .opacity(playing ? 0 : 1)
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 24, weight: .black))
+                        .foregroundColor(YearInk.gold)
+                        .offset(x: 2)
+                        .scaleEffect(playing ? 1 : 0.2)
+                        .opacity(playing ? 1 : 0)
+                }
+                .frame(width: 58, height: 58)
+                .scaleEffect(playing && layout.live ? 1.12 : 1)
+                .rotationEffect(.degrees(8))
+                .shadow(color: .black.opacity(0.3), radius: 8, x: 0, y: 5)
+                .offset(x: 84, y: 44)
+                .animation(reduceMotion || !layout.live ? nil : .spring(response: 0.5, dampingFraction: 0.5), value: resumed)
             }
-            .animation(reduceMotion || !layout.live ? nil : .spring(response: 0.5, dampingFraction: 0.55), value: resumed)
+            .frame(height: 210)
             .scaleEffect(shown || reduceMotion ? 1 : 0.5)
             .opacity(shown ? 1 : 0)
             .animation(reduceMotion ? nil : .spring(response: 0.6, dampingFraction: 0.65).delay(0.3), value: shown)
@@ -795,6 +845,7 @@ struct YearComebackSlide: View {
         }
         .yearReveal(layout, $on)
         .onChange(of: on) { _, isOn in
+            if isOn, moves { drifting = true }
             guard isOn, !healing else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
                 if !reduceMotion { MADHaptics.success() }

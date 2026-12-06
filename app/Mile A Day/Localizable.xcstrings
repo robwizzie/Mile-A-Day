@@ -53152,16 +53152,6 @@
         }
       }
     },
-    "Tap the medal to spin it" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "Tippe auf die Medaille, um sie zu drehen"
-          }
-        }
-      }
-    },
     "Tap the stack to flip through." : {
       "localizations" : {
         "de" : {

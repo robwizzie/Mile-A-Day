@@ -275,8 +275,8 @@ struct YearInMilesStoryView: View {
            let template = slides[index].shareTemplate {
             Button {
                 MADHaptics.action()
-                // The last slide shares the look of the card that is showing.
-                shareTemplate = slides[index] == .card ? (YearCardStyle.saved.slide.shareTemplate ?? template) : template
+                // The last slide always opens on the bib; the card is one swipe away.
+                shareTemplate = template
                 share = MADStoryContent(year: content)
             } label: {
                 HStack(spacing: 8) {

@@ -33,7 +33,7 @@ extension YearSlide {
     /// `YearCardLayout.clock` may return one.
     var video: YearSlideVideo? {
         switch self {
-        case .card, .cardMedal, .cardTrading: return YearSlideVideo(lead: 0.3, duration: 5)
+        case .card, .cardTrading: return YearSlideVideo(lead: 0.3, duration: 5)
         default: return nil
         }
     }

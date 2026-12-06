@@ -178,7 +178,12 @@ struct YearShareContent: Equatable {
             }
             content.photos = photos.keys.sorted().compactMap { photos[$0] }
         }
-        if let path = await MainActor.run(body: { UserManager.shared.currentUser.profileImageUrl }), !path.isEmpty {
+        // The user's own picture: the signed-in profile's, else the one the
+        // server put on their own row of the friends list (the local profile
+        // can be stale or not loaded yet when the story opens).
+        let local = await MainActor.run(body: { UserManager.shared.currentUser.profileImageUrl })
+        let listed = review.friendsRank?.friends.first(where: \.isMe)?.person.profileImageUrl
+        for path in [local, listed].compactMap({ $0 }).filter({ !$0.isEmpty }) where content.me == nil {
             content.me = await RouteAvatarImageLoader.loadImage(for: path)
         }
         if let map = review.map {

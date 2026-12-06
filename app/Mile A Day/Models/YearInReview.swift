@@ -231,23 +231,26 @@ struct YearInReview: Decodable, Equatable {
     struct FriendsRank: Decodable, Equatable {
         var rank: Int
         var of: Int
-        /// The user and their friends in order of miles: people and places,
-        /// never anyone's total. The server leaves out a friend whose
-        /// workouts are private and a friend with no miles, so places can
-        /// skip. Empty from an older server.
+        /// The user and their friends in order of miles, each with their place
+        /// and (from a server that sends it) their miles for the year. The
+        /// server leaves out a friend whose workouts are private and a friend
+        /// with no miles, so places can skip. Empty from an older server.
         var friends: [Friend]
 
         struct Friend: Decodable, Equatable, Identifiable {
             var person: Person
             var rank: Int
             var isMe: Bool
+            /// Their miles for the year; nil from a server that sends none.
+            var miles: Double?
             var id: String { person.userId }
-            enum CodingKeys: String, CodingKey { case rank, is_me }
+            enum CodingKeys: String, CodingKey { case rank, is_me, miles }
             init(from decoder: Decoder) throws {
                 person = try Person(from: decoder)
                 let c = try decoder.container(keyedBy: CodingKeys.self)
                 rank = c.lossyInt(.rank) ?? 0
                 isMe = c.lossyBool(.is_me) ?? false
+                miles = c.lossyDouble(.miles)
             }
         }
 

@@ -100,7 +100,7 @@ enum ShareTemplate: String, CaseIterable, Identifiable {
     case yearCard, yearLongest, yearGhost
     case yearVersus, yearBest, yearWeekday, yearCompete, yearRank
     case yearCardBack, yearComeback
-    case yearCardMedal, yearCardTrading
+    case yearCardTrading
 
     var id: String { rawValue }
 
@@ -119,7 +119,7 @@ enum ShareTemplate: String, CaseIterable, Identifiable {
              .yearMedals, .yearCrew, .yearNudges, .yearBuddy, .yearMap, .yearFlamey, .yearPhotos,
              .yearCard, .yearLongest, .yearGhost,
              .yearVersus, .yearBest, .yearWeekday, .yearCompete, .yearRank,
-             .yearCardBack, .yearComeback, .yearCardMedal, .yearCardTrading:
+             .yearCardBack, .yearComeback, .yearCardTrading:
             return .year
         }
     }
@@ -170,7 +170,6 @@ enum ShareTemplate: String, CaseIterable, Identifiable {
         case .yearFlamey: return "Flamey"
         case .yearPhotos: return "Photos"
         case .yearCard: return "Race bib"
-        case .yearCardMedal: return "Finisher's medal"
         case .yearCardTrading: return "Trading card"
         case .yearLongest: return "Longest day"
         case .yearGhost: return "Ghost races"
@@ -203,7 +202,7 @@ enum ShareTemplate: String, CaseIterable, Identifiable {
              .yearMedals, .yearCrew, .yearNudges, .yearBuddy, .yearMap, .yearFlamey, .yearPhotos,
              .yearCard, .yearLongest, .yearGhost,
              .yearVersus, .yearBest, .yearWeekday, .yearCompete, .yearRank,
-             .yearCardBack, .yearComeback, .yearCardMedal, .yearCardTrading:
+             .yearCardBack, .yearComeback, .yearCardTrading:
             return false
         default:
             return true
@@ -233,7 +232,7 @@ enum ShareTemplate: String, CaseIterable, Identifiable {
         // posted).
         if let year = content.year {
             let cards = YearSlide.slides(for: year).compactMap(\.shareTemplate)
-            return [.yearCard, .yearCardMedal, .yearCardTrading, .yearCardBack, .yearSummary]
+            return [.yearCard, .yearCardTrading, .yearCardBack, .yearSummary]
                 + cards.filter { $0 != .yearSummary && $0 != .yearCard }
         }
         if content.medal != nil { return [.medalStory] }
@@ -420,7 +419,7 @@ struct ShareCardView: View {
                  .yearMedals, .yearCrew, .yearNudges, .yearBuddy, .yearMap, .yearFlamey, .yearPhotos,
                  .yearCard, .yearLongest, .yearGhost,
              .yearVersus, .yearBest, .yearWeekday, .yearCompete, .yearRank,
-             .yearCardBack, .yearComeback, .yearCardMedal, .yearCardTrading:
+             .yearCardBack, .yearComeback, .yearCardTrading:
                 if let year = content.year, let slide = template.yearSlide {
                     YearCard(slide: slide, content: year,
                              layout: clock.map { YearCardLayout(clock: $0) } ?? .share)
