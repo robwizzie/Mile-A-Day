@@ -575,7 +575,8 @@ struct YearCollectibleSlide: View {
 
 // MARK: - 2 · The finisher's medal
 
-/// A gold medal on the app's ribbon, the year's miles struck into it.
+/// A gold medal on a straight ribbon, the year's miles struck into it. Little
+/// else on the card: the medal, whose it is, one line under the name.
 struct YearMedalCardSlide: View {
     let content: YearShareContent
     let layout: YearCardLayout
@@ -596,18 +597,14 @@ struct YearMedalCardSlide: View {
     private var facts: YearCardFacts { YearCardFacts(content: content) }
 
     private static let engraved = Color(red: 0.29, green: 0.173, blue: 0.024)
+    private static let shade = Color(red: 0.71, green: 0.478, blue: 0.11)
+    private static let light = Color(red: 1, green: 0.94, blue: 0.745)
     private static let foil = LinearGradient(stops: [
-        .init(color: Color(red: 1, green: 0.94, blue: 0.745), location: 0),
+        .init(color: light, location: 0),
         .init(color: YearInk.gold, location: 0.35),
         .init(color: Color(red: 0.79, green: 0.54, blue: 0.13), location: 0.7),
         .init(color: YearInk.gold, location: 1),
     ], startPoint: .topLeading, endPoint: .bottomTrailing)
-
-    /// The words round the rim.
-    private var rim: String {
-        let year = String(content.review.year)
-        return "MILE A DAY ★ \(String(localized: "Year in Miles").uppercased()) ★ \(String(localized: "\(year) finisher").uppercased()) ★ "
-    }
 
     /// The line under the name: the streak when there is one, then their type.
     private var sub: (String?, String) {
@@ -625,40 +622,41 @@ struct YearMedalCardSlide: View {
         let videoSpin = layout.clock.map { YearMotion.curve($0, delay: 3.5, duration: 0.9, .easeInOut) * 360 } ?? 0
         ZStack {
             LinearGradient(colors: [YearInk.ground, YearInk.groundDeep], startPoint: .top, endPoint: .bottom)
-            RadialGradient(colors: [Color(red: 0.36, green: 0.19, blue: 0.1), Color(red: 0.36, green: 0.19, blue: 0.1).opacity(0)],
-                           center: UnitPoint(x: 0.5, y: 0.5), startRadius: 10, endRadius: 330)
+            // One warm pool of light behind the medal, nothing else.
+            RadialGradient(colors: [YearInk.gold.opacity(0.2), YearInk.gold.opacity(0)],
+                           center: UnitPoint(x: 0.5, y: 0.46), startRadius: 20, endRadius: 300)
             VStack(spacing: 0) {
-                YearFit(height: 400) {
+                YearFit(height: 416) {
                     VStack(spacing: 0) {
                         medal(spin: Double(spins) * 360 + videoSpin)
-                            .rotationEffect(.degrees(-30 * (1 - hang) + sway + Double(swing / 6)),
-                                            anchor: UnitPoint(x: 0.5, y: -1.6))
+                            .rotationEffect(.degrees(-26 * (1 - hang) + sway + Double(swing / 6)),
+                                            anchor: UnitPoint(x: 0.5, y: -1.8))
                             .animation(moves ? .spring(response: 1.0, dampingFraction: 0.32).delay(0.1) : nil, value: shown)
                             .offset(y: -layout.height * CGFloat(1 - fall))
                             .animation(moves ? .spring(response: 0.6, dampingFraction: 0.85).delay(0.1) : nil, value: shown)
-                            .padding(.top, 60)
+                            .padding(.top, 70)
                         HStack(spacing: 10) {
                             if let me = content.me {
                                 Image(uiImage: me)
                                     .resizable()
                                     .scaledToFill()
-                                    .frame(width: 34, height: 34)
+                                    .frame(width: 32, height: 32)
                                     .clipShape(Circle())
                                     .accessibilityHidden(true)
                             }
                             Text(facts.name.uppercased())
-                                .yearFont(30)
-                                .tracking(1)
+                                .yearFont(28)
+                                .tracking(2)
                                 .foregroundColor(YearInk.cream)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.4)
                         }
-                        .frame(height: 38)
-                        .padding(.top, 28)
+                        .frame(height: 36)
+                        .padding(.top, 34)
                         .yearRise(shown, delay: layout.live || layout.clock != nil ? 1.5 : 0, clock: layout.clock)
-                        (Text(verbatim: sub.0.map { "\($0) · " } ?? "").foregroundColor(YearInk.gold)
+                        (Text(verbatim: sub.0.map { "\($0)  ·  " } ?? "").foregroundColor(YearInk.gold)
                          + Text(verbatim: sub.1).foregroundColor(YearInk.cream.opacity(0.62)))
-                            .yearFont(13.5, .heavy)
+                            .yearFont(13, .heavy)
                             .lineLimit(1)
                             .minimumScaleFactor(0.6)
                             .padding(.top, 10)
@@ -670,7 +668,7 @@ struct YearMedalCardSlide: View {
                     ShareLockup()
                 }
             }
-            .padding(.horizontal, 20)
+            .padding(.horizontal, 24)
             .padding(.top, layout.top)
             .padding(.bottom, layout.bottom)
             .contentShape(Rectangle())
@@ -696,116 +694,119 @@ struct YearMedalCardSlide: View {
         .accessibilityElement(children: .combine)
     }
 
-    /// The ribbon, the loop it hangs from and the disc, 240 across. The
-    /// ribbon runs on up past the top of the card.
+    /// The ribbon, the bar it hangs from and the disc (240 across). The
+    /// ribbon runs straight up past the top of the card.
     private func medal(spin: Double) -> some View {
         let count = progress(shown) { YearMotion.curve($0, delay: 0.8, duration: 1.3) }
         return ZStack {
-            // Two tails of the ribbon, crossing into the loop.
-            YearMedalRibbon(side: 1)
-                .stroke(YearInk.redDeep, style: StrokeStyle(lineWidth: 58))
-            YearMedalRibbon(side: 1)
-                .stroke(YearInk.gold, style: StrokeStyle(lineWidth: 14))
-            YearMedalRibbon(side: -1)
-                .stroke(YearInk.red, style: StrokeStyle(lineWidth: 58))
-            YearMedalRibbon(side: -1)
-                .stroke(YearInk.gold, style: StrokeStyle(lineWidth: 14))
-            Circle()
-                .strokeBorder(Self.foil, lineWidth: 7)
-                .frame(width: 37, height: 37)
-                .offset(y: -118)
-            ZStack {
-                Circle().fill(Self.foil)
-                Circle()
-                    .fill(RadialGradient(colors: [Color(red: 0.984, green: 0.847, blue: 0.451), Color(red: 0.878, green: 0.647, blue: 0.192)],
-                                         center: UnitPoint(x: 0.4, y: 0.35), startRadius: 0, endRadius: 150))
-                    .overlay(Circle().strokeBorder(Color(red: 0.71, green: 0.478, blue: 0.11), lineWidth: 2))
-                    .frame(width: 180, height: 180)
-                YearRingText(text: rim, radius: 105)
-                    .foregroundColor(Self.engraved)
-                VStack(spacing: -4) {
-                    ZStack {
-                        // Struck in: a lit edge under the dark figure.
-                        YearCount(value: Double(facts.total) * count)
-                            .foregroundColor(Color(red: 1, green: 0.94, blue: 0.745).opacity(0.7))
-                            .offset(y: 1.5)
-                        YearCount(value: Double(facts.total) * count)
-                            .foregroundColor(Self.engraved)
+            // The ribbon: one red band, a gold stripe near each edge.
+            Rectangle()
+                .fill(LinearGradient(colors: [YearInk.red, YearInk.redDeep], startPoint: .leading, endPoint: .trailing))
+                .overlay {
+                    HStack(spacing: 0) {
+                        Rectangle().fill(YearInk.gold).frame(width: 4)
+                        Spacer(minLength: 0)
+                        Rectangle().fill(YearInk.gold).frame(width: 4)
                     }
-                    .yearFont(80)
-                    .tracking(-2)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.3)
-                    .frame(width: 150, height: 84)
-                    .animation(moves ? .easeOut(duration: 1.3).delay(0.8) : nil, value: shown)
-                    Text(verbatim: YearFormat.unitWord.uppercased())
-                        .yearFont(15)
-                        .tracking(5)
-                        .foregroundColor(Self.engraved)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.6)
-                        .padding(.leading, 5)
-                        .frame(width: 150)
+                    .padding(.horizontal, 9)
                 }
-                .offset(y: 4)
-                if (layout.live && !reduceMotion) || layout.clock != nil {
-                    YearSheen(progress: progress(swept) { YearMotion.curve($0, delay: 2.1, duration: 0.9, .easeInOut) }, reach: 220)
+                .frame(width: 68, height: 1000)
+                .offset(y: -146 - 500)
+            // The bar the ribbon is sewn round, and the link to the disc.
+            Capsule()
+                .fill(Self.foil)
+                .frame(width: 14, height: 24)
+                .offset(y: -128)
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(Self.foil)
+                .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Self.shade.opacity(0.6), lineWidth: 1))
+                .frame(width: 88, height: 12)
+                .offset(y: -142)
+            disc(count: count)
+                .rotation3DEffect(.degrees(spin), axis: (x: 0, y: 1, z: 0), perspective: 0.4)
+                .animation(moves ? .spring(response: 0.9, dampingFraction: 0.7) : nil, value: spins)
+                .onTapGesture {
+                    guard moves else { return }
+                    interact()
+                    MADHaptics.action()
+                    spins += 1
                 }
-            }
-            .clipShape(Circle())
-            .rotation3DEffect(.degrees(spin), axis: (x: 0, y: 1, z: 0), perspective: 0.4)
-            .animation(moves ? .spring(response: 0.9, dampingFraction: 0.7) : nil, value: spins)
-            .onTapGesture {
-                guard moves else { return }
-                interact()
-                MADHaptics.action()
-                spins += 1
-            }
         }
         .frame(width: 240, height: 240)
     }
-}
 
-/// One tail of the medal's ribbon: from the loop at the top of the disc up and
-/// out, far past the top of the card.
-private struct YearMedalRibbon: Shape {
-    /// +1 leans right, -1 left.
-    let side: CGFloat
-
-    func path(in rect: CGRect) -> Path {
-        var p = Path()
-        let foot = CGPoint(x: rect.midX + side * 8, y: rect.minY + 6)
-        p.move(to: foot)
-        p.addLine(to: CGPoint(x: foot.x + side * 58 * 4, y: foot.y - 246 * 4))
-        return p
-    }
-}
-
-/// Words set round a circle, starting at the top and reading clockwise.
-private struct YearRingText: View {
-    let text: String
-    let radius: CGFloat
-
-    var body: some View {
-        let letters = Array(text)
-        // Sized so the line closes on itself whatever the language's length.
-        let size = min(12.5, 2 * .pi * radius / CGFloat(max(1, letters.count)) * 0.86)
+    /// The disc: a polished rim, a beaded ring, a matte face with the number.
+    private func disc(count: Double) -> some View {
         ZStack {
-            ForEach(letters.indices, id: \.self) { i in
-                Text(verbatim: String(letters[i]))
-                    .font(.system(size: size, weight: .black, design: .rounded))
-                    .offset(y: -radius)
-                    .rotationEffect(.degrees(Double(i) / Double(letters.count) * 360))
+            Circle().fill(Self.foil)
+            Circle().strokeBorder(Self.light.opacity(0.7), lineWidth: 1.5)
+            // Beads round the rim, as on a struck medal.
+            Canvas { context, size in
+                let center = CGPoint(x: size.width / 2, y: size.height / 2)
+                for i in 0..<72 {
+                    let angle = Double(i) / 72 * 2 * .pi
+                    let point = CGPoint(x: center.x + 107 * CGFloat(cos(angle)), y: center.y + 107 * CGFloat(sin(angle)))
+                    context.fill(Path(ellipseIn: CGRect(x: point.x - 1.7, y: point.y - 1.7, width: 3.4, height: 3.4)),
+                                 with: .color(Self.shade.opacity(0.75)))
+                }
+            }
+            .accessibilityHidden(true)
+            Circle()
+                .fill(RadialGradient(colors: [Color(red: 0.984, green: 0.847, blue: 0.451), Color(red: 0.878, green: 0.647, blue: 0.192)],
+                                     center: UnitPoint(x: 0.4, y: 0.32), startRadius: 0, endRadius: 150))
+                .overlay(Circle().strokeBorder(Self.shade, lineWidth: 1.5))
+                .overlay(Circle().strokeBorder(Self.light.opacity(0.55), lineWidth: 1).padding(1.5))
+                .frame(width: 190, height: 190)
+            VStack(spacing: 0) {
+                Text(verbatim: String(localized: "\(String(content.review.year)) finisher").uppercased())
+                    .yearFont(10.5)
+                    .tracking(2.6)
+                    .foregroundColor(Self.engraved.opacity(0.8))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                    .frame(width: 130)
+                ZStack {
+                    // Struck in: a lit edge under the dark figure.
+                    YearCount(value: Double(facts.total) * count)
+                        .foregroundColor(Self.light.opacity(0.75))
+                        .offset(y: 1.5)
+                    YearCount(value: Double(facts.total) * count)
+                        .foregroundColor(Self.engraved)
+                }
+                .yearFont(76)
+                .tracking(-2)
+                .lineLimit(1)
+                .minimumScaleFactor(0.3)
+                .frame(width: 156, height: 80)
+                .animation(moves ? .easeOut(duration: 1.3).delay(0.8) : nil, value: shown)
+                Text(verbatim: YearFormat.unitWord.uppercased())
+                    .yearFont(14)
+                    .tracking(5)
+                    .foregroundColor(Self.engraved)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                    .padding(.leading, 5)
+                    .frame(width: 150)
+                Image(systemName: "star.fill")
+                    .font(.system(size: 9, weight: .black))
+                    .foregroundColor(Self.engraved.opacity(0.7))
+                    .padding(.top, 9)
+                    .accessibilityHidden(true)
+            }
+            .offset(y: 2)
+            if (layout.live && !reduceMotion) || layout.clock != nil {
+                YearSheen(progress: progress(swept) { YearMotion.curve($0, delay: 2.1, duration: 0.9, .easeInOut) }, reach: 220)
             }
         }
-        .accessibilityHidden(true)
+        .frame(width: 240, height: 240)
+        .clipShape(Circle())
     }
 }
 
 // MARK: - 3 · The trading card
 
-/// The user's own Flamey as a foil collector's card: the miles on the corner
-/// tab, their type as his, three numbers underneath.
+/// The user's own Flamey as a foil collector's card. Read top to bottom:
+/// whose it is, the picture, the miles, three numbers.
 struct YearTradingCardSlide: View {
     let content: YearShareContent
     let layout: YearCardLayout
@@ -846,7 +847,7 @@ struct YearTradingCardSlide: View {
         let rock = layout.clock.map { sin($0 * 1.4) * 5 * YearMotion.unit(deal) } ?? 0
         ZStack {
             LinearGradient(colors: [YearInk.ground, YearInk.groundDeep], startPoint: .top, endPoint: .bottom)
-            RadialGradient(colors: [YearInk.redDeep.opacity(0.3), YearInk.redDeep.opacity(0)],
+            RadialGradient(colors: [YearInk.redDeep.opacity(0.28), YearInk.redDeep.opacity(0)],
                            center: UnitPoint(x: 0.5, y: 0.42), startRadius: 10, endRadius: 340)
             VStack(spacing: 0) {
                 YearFit(height: 478) {
@@ -854,8 +855,8 @@ struct YearTradingCardSlide: View {
                         .modifier(YearFlipFace(angle: flipped ? 180 : 0, front: true))
                         .overlay {
                             YearCardResultsBack(content: content)
-                                .padding(8)
-                                .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(foil))
+                                .padding(6)
+                                .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(foil))
                                 .modifier(YearFlipFace(angle: flipped ? 180 : 0, front: false))
                         }
                         .animation(moves ? .spring(response: 0.7, dampingFraction: 0.72) : nil, value: flipped)
@@ -896,12 +897,12 @@ struct YearTradingCardSlide: View {
         .yearReveal(layout, $on)
         .onChange(of: on) { _, isOn in
             guard isOn, moves else { return }
-            // It lands, the tab is stamped, each line arrives, the light crosses.
-            let beats: [Double] = [0.6, 1.15] + facts.stats.indices.map { 1.55 + Double($0) * 0.18 }
+            // It lands, each number arrives, the light crosses.
+            let beats: [Double] = [0.6] + facts.stats.indices.map { 1.7 + Double($0) * 0.18 }
             for beat in beats {
                 DispatchQueue.main.asyncAfter(deadline: .now() + beat) { MADHaptics.tap() }
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.3) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) {
                 withAnimation(.easeInOut(duration: 0.9)) { swept = true }
             }
         }
@@ -912,120 +913,131 @@ struct YearTradingCardSlide: View {
         let stats = facts.stats
         let timed = layout.live || layout.clock != nil
         let flameyUp = progress(shown || reduceMotion) { YearMotion.spring($0, delay: 0.7, response: 0.5, damping: 0.55) }
-        let stamp: (Double) -> Double = { YearMotion.spring($0, delay: 1.1, response: 0.35, damping: 0.55) }
+        let count = progress(shown) { YearMotion.curve($0, delay: 0.9, duration: 1.2) }
         return VStack(spacing: 0) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(facts.name.uppercased())
-                    .yearFont(20)
-                    .tracking(1)
-                    .foregroundColor(YearInk.cream)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.5)
-                Spacer(minLength: 4)
-                Text(verbatim: String(localized: "\(String(content.review.year)) season").uppercased())
-                    .yearFont(13)
-                    .foregroundColor(YearInk.gold)
-                    .lineLimit(1)
-                    .fixedSize()
-            }
-            .padding(.horizontal, 16)
-            .frame(height: 42)
-            // The picture: Flamey, in what he is wearing today.
-            ZStack {
-                RadialGradient(colors: [Color(red: 1, green: 0.878, blue: 0.54), YearInk.orange, YearInk.redDeep],
-                               center: UnitPoint(x: 0.5, y: 0.78), startRadius: 0, endRadius: 215)
-                YearSunburst(rays: 18)
-                    .fill(Color.white.opacity(0.14))
-                    .frame(width: 640, height: 640)
-                    .rotationEffect(.degrees(layout.clock.map { $0 * 5 } ?? 0))
-                    .offset(y: 40)
-                ShareFlamey(size: 122, mood: .party, maxWidth: 240, maxHeight: 176)
-                    .frame(width: 240)
-                    .scaleEffect(0.4 + 0.6 * CGFloat(flameyUp), anchor: .bottom)
-                    .offset(y: 8 + 190 * CGFloat(1 - flameyUp))
-                    .animation(moves ? .spring(response: 0.5, dampingFraction: 0.55).delay(0.7) : nil, value: shown)
-            }
-            .frame(width: 256, height: 206)
-            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-            // Whose card it is.
-            .overlay(alignment: .bottomTrailing) {
+            // Whose card it is, and the year.
+            HStack(spacing: 8) {
                 if let me = content.me {
                     Image(uiImage: me)
                         .resizable()
                         .scaledToFill()
-                        .frame(width: 44, height: 44)
+                        .frame(width: 24, height: 24)
                         .clipShape(Circle())
-                        .overlay(Circle().strokeBorder(Self.inside, lineWidth: 3))
-                        .padding(8)
                         .accessibilityHidden(true)
                 }
+                Text(facts.name.uppercased())
+                    .yearFont(17)
+                    .tracking(1.5)
+                    .foregroundColor(YearInk.cream)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
+                Spacer(minLength: 4)
+                Text(verbatim: String(content.review.year))
+                    .yearFont(17)
+                    .foregroundColor(YearInk.gold)
+                    .fixedSize()
             }
-            // The corner tab: every mile of the year.
-            .overlay(alignment: .topLeading) {
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text(verbatim: YearFormat.whole(facts.total))
-                        .yearFont(24)
-                    Text(verbatim: DistanceUnits.current.abbreviation.uppercased())
-                        .yearFont(10)
-                        .tracking(1.5)
+            .padding(.horizontal, 14)
+            .frame(height: 46)
+            // The picture: Flamey, in what he is wearing today, on a calm sky.
+            ZStack(alignment: .bottom) {
+                RadialGradient(colors: [Color(red: 1, green: 0.878, blue: 0.54), YearInk.orange, YearInk.redDeep],
+                               center: UnitPoint(x: 0.5, y: 0.8), startRadius: 0, endRadius: 230)
+                // The ground he stands on.
+                Ellipse()
+                    .fill(Color.black.opacity(0.16))
+                    .frame(width: 130, height: 16)
+                    .padding(.bottom, 14)
+                ShareFlamey(size: 126, mood: .party, maxWidth: 244, maxHeight: 178)
+                    .frame(width: 244)
+                    .scaleEffect(0.4 + 0.6 * CGFloat(flameyUp), anchor: .bottom)
+                    .offset(y: 200 * CGFloat(1 - flameyUp))
+                    .animation(moves ? .spring(response: 0.5, dampingFraction: 0.55).delay(0.7) : nil, value: shown)
+                    .padding(.bottom, 10)
+            }
+            .frame(width: 260, height: 208)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.white.opacity(0.14), lineWidth: 1))
+            // The number the card is about, and his type under it.
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    YearCount(value: Double(facts.total) * count)
+                        .yearFont(50)
+                        .tracking(-1)
+                        .foregroundColor(YearInk.cream)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.4)
+                        .animation(moves ? .easeOut(duration: 1.2).delay(0.9) : nil, value: shown)
+                    Text(verbatim: YearFormat.unitWord.uppercased())
+                        .yearFont(14)
+                        .tracking(4)
+                        .foregroundColor(YearInk.orange)
+                        .lineLimit(1)
+                        .fixedSize()
                 }
-                .foregroundColor(.white)
-                .lineLimit(1)
-                .fixedSize()
-                .padding(.leading, 10)
-                .padding(.trailing, 12)
-                .padding(.vertical, 6)
-                .background(
-                    UnevenRoundedRectangle(topLeadingRadius: 9, bottomLeadingRadius: 0,
-                                           bottomTrailingRadius: 12, topTrailingRadius: 0, style: .continuous)
-                        .fill(YearInk.red)
-                )
-                .scaleEffect(1 + 0.8 * (1 - progress(shown || reduceMotion, stamp)), anchor: .topLeading)
-                .opacity(YearMotion.unit(progress(shown, stamp)))
-                .animation(moves ? .spring(response: 0.35, dampingFraction: 0.55).delay(1.1) : nil, value: shown)
+                .frame(height: 52)
+                Text(verbatim: facts.tag.uppercased())
+                    .yearFont(11.5)
+                    .tracking(3)
+                    .foregroundColor(YearInk.gold)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
             }
-            // His type, as on any collector's card.
-            Text(verbatim: facts.tag.uppercased())
-                .yearFont(12.5)
-                .tracking(3)
-                .foregroundColor(.white)
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
-                .padding(.horizontal, 10)
-                .frame(width: 256, height: 30)
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(LinearGradient(colors: [YearInk.red, YearInk.orange], startPoint: .leading, endPoint: .trailing))
-                )
-                .padding(.top, 8)
-                .yearRise(shown, delay: timed ? 1.3 : 0, from: 10, clock: layout.clock)
-            VStack(spacing: 14) {
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14)
+            .padding(.top, 12)
+            Rectangle()
+                .fill(Color.white.opacity(0.12))
+                .frame(height: 1)
+                .padding(.horizontal, 14)
+                .padding(.top, 14)
+            HStack(alignment: .top, spacing: 0) {
                 ForEach(Array(stats.enumerated()), id: \.offset) { i, stat in
-                    YearLeaderRow(label: stat.1, value: stat.0, gold: i == 1, labelSize: 12.5, valueSize: 19)
-                        .yearRise(shown, delay: timed ? 1.5 + Double(i) * 0.18 : 0, from: 10, clock: layout.clock)
+                    VStack(spacing: 5) {
+                        Text(verbatim: stat.0)
+                            .yearFont(20)
+                            .foregroundColor(YearInk.cream)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.5)
+                        Text(stat.1.uppercased())
+                            .yearFont(9, .heavy)
+                            .tracking(1.1)
+                            .foregroundColor(YearInk.cream.opacity(0.55))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.6)
+                    }
+                    .padding(.horizontal, 4)
+                    .frame(maxWidth: .infinity)
+                    .yearRise(shown, delay: timed ? 1.7 + Double(i) * 0.18 : 0, from: 10, clock: layout.clock)
+                    .overlay(alignment: .leading) {
+                        if i > 0 {
+                            Rectangle().fill(Color.white.opacity(0.12)).frame(width: 1)
+                        }
+                    }
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 18)
+            .padding(.horizontal, 8)
+            .padding(.top, 14)
             Spacer(minLength: 0)
-            Text(verbatim: "\(String(localized: "Year in Miles").uppercased()) · No. \(facts.total)/\(String(content.review.year))")
+            Text(verbatim: "\(String(localized: "Year in Miles").uppercased())  ·  No. \(facts.total)/\(String(content.review.year))")
                 .yearFont(8.5, .heavy)
                 .tracking(2)
-                .foregroundColor(YearInk.cream.opacity(0.4))
+                .foregroundColor(YearInk.cream.opacity(0.38))
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
                 .padding(.horizontal, 12)
-                .padding(.bottom, 11)
+                .padding(.bottom, 12)
         }
-        .frame(width: 280, height: 454)
+        .frame(width: 284, height: 458)
         .background(Self.inside)
         .overlay {
             if (layout.live && !reduceMotion) || layout.clock != nil {
-                YearSheen(progress: progress(swept) { YearMotion.curve($0, delay: 2.3, duration: 0.9, .easeInOut) }, reach: 250)
+                YearSheen(progress: progress(swept) { YearMotion.curve($0, delay: 2.4, duration: 0.9, .easeInOut) }, reach: 250)
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
-        .padding(8)
-        .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(foil))
+        .clipShape(RoundedRectangle(cornerRadius: 17, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 17, style: .continuous).strokeBorder(Color.black.opacity(0.35), lineWidth: 1))
+        .padding(6)
+        .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(foil))
     }
 }
