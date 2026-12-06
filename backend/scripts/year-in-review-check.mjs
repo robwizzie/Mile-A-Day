@@ -405,6 +405,9 @@ try {
   check("calendar length", r.calendar.days.length, r.calendar.days_in_year);
   check("Jan 1 done, Jan 11 missed, Jan 12 covered", [r.calendar.days[0], r.calendar.days[10], r.calendar.days[11]], ["1", "0", "2"]);
   check("no day left as 'not yet' in a finished year", r.calendar.days.includes("."), false);
+  const march1 = Math.round((Date.UTC(Y, 2, 1) - Date.UTC(Y, 0, 1)) / 86400000);
+  check("kinds: one per day, and only r/w/b/.", [r.calendar.kinds.length, /^[rwb.]+$/.test(r.calendar.kinds)], [r.calendar.days_in_year, true]);
+  check("kinds: Jan 1 walked, Jan 11 nothing, Mar 1 ran", [r.calendar.kinds[0], r.calendar.kinds[10], r.calendar.kinds[march1]], ["w", ".", "r"]);
   check("covered days, streaks saved, tokens", [r.calendar.covered_days, r.calendar.streaks_saved, r.calendar.tokens_used], [1, 1, 1]);
 
   // ── Fastest mile ─────────────────────────────────────────────────────

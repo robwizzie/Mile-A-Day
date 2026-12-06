@@ -146,6 +146,12 @@ export interface YearInReview {
   calendar: {
     /** One char per day of the year: 1 goal met, 2 covered by a token, 0 missed, . not yet. */
     days: string;
+    /**
+     * What the user did each day, one char per day like `days`: r ran, w walked,
+     * b both, . no workout. Every counted workout of the day, whether or not the
+     * goal was met; a client colours a done day by it. Absent on older servers.
+     */
+    kinds: string;
     days_in_year: number;
     days_elapsed: number;
     active_days: number;
@@ -1342,8 +1348,15 @@ async function build(
       coveredDays++;
     }
   }
+  const kinds = new Array<string>(daysInYear).fill(".");
+  for (const r of dayRows) {
+    const ran = Number(r.ran);
+    const walked = Number(r.miles) - ran;
+    kinds[dayOfYear(r.d)] = ran > 0.005 ? (walked > 0.005 ? "b" : "r") : "w";
+  }
   const calendar: YearInReview["calendar"] = {
     days: marks.join(""),
+    kinds: kinds.join(""),
     days_in_year: daysInYear,
     days_elapsed: elapsed,
     active_days: doneDays.length,
