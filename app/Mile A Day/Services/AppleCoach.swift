@@ -745,6 +745,8 @@ enum AppleCoachPrompt {
                 if let p = f.pace_vs_predicted_pct { s += ", pace \(p)% vs predicted" }
                 if let d = f.hr_drift_pct { s += ", drift \(d)%" }
             }
+            // The runner's own words (Dec 6 2026): soreness, energy, why they stopped.
+            if let n = r.note, !n.isEmpty { s += ". Runner wrote: \"\(String(n.prefix(wide ? 300 : 140)))\"" }
             return s
         }
         if !recent.isEmpty { out.append("Effort (newest first):\n" + recent.joined(separator: "\n")) }

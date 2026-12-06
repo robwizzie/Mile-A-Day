@@ -1661,6 +1661,9 @@ struct RunPlanV2Effort: Codable, Equatable, Hashable, Sendable {
     var reason: String?
     @RunPlanV2Int var user_rating: Int? = nil
     var rated_at: String?
+    /// The runner's own words about the run (Dec 6 2026); nil = none.
+    var note: String?
+    var noted_at: String?
     /// user_rating − guess.
     @RunPlanV2Int var delta: Int? = nil
     var features: RunPlanV2EffortFeatures?
@@ -1691,6 +1694,14 @@ struct RunPlanV2EffortResult: Codable, Equatable, Sendable {
 struct RunPlanV2RatingResult: Codable, Equatable, Sendable {
     var effort: RunPlanV2Effort?
     @RunPlanV2List var calibration: [RunPlanV2Calibration] = []
+    @RunPlanV2List var proposals: [RunPlanV2Proposal] = []
+}
+
+/// `POST /effort/:workoutId/note` (Dec 6 2026): the saved note, Flamey's
+/// reply, and any proposal it made (pending: the runner decides).
+struct RunPlanV2NoteResult: Codable, Equatable, Sendable {
+    var effort: RunPlanV2Effort?
+    var reply: String?
     @RunPlanV2List var proposals: [RunPlanV2Proposal] = []
 }
 

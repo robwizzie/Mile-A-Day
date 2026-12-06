@@ -19,6 +19,15 @@ final class RunPlanEffortModel {
     private(set) var error: String?
     private(set) var loaded = false
     var adjusting = false
+    /// The note being written (Dec 6 2026: "Anything else?").
+    var noteDraft = ""
+    /// The note as saved on the server; nil = none yet.
+    private(set) var savedNote: String?
+    /// Flamey's answer to the note just sent.
+    private(set) var noteReply: String?
+    private(set) var sendingNote = false
+    private(set) var noteError: String?
+    var editingNote = false
 
     init(workoutId: String) { self.workoutId = workoutId }
 
@@ -57,6 +66,32 @@ final class RunPlanEffortModel {
     private func adopt(_ r: RunPlanV2EffortResult) {
         effort = r.effort
         if !r.calibration.isEmpty { calibration = r.calibration }
+        if let n = r.effort?.note, !n.isEmpty {
+            savedNote = n
+            if noteDraft.isEmpty { noteDraft = n }
+        }
+    }
+
+    // MARK: Note
+
+    func sendNote() async {
+        let text = noteDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !sendingNote, !text.isEmpty else { return }
+        sendingNote = true
+        noteError = nil
+        defer { sendingNote = false }
+        do {
+            let result = try await RunPlanV2Store.shared.noteEffort(workoutId: workoutId, note: text)
+            if let e = result.effort { effort = e }
+            savedNote = result.effort?.note ?? text
+            noteReply = result.reply
+            editingNote = false
+            MADHaptics.success()
+        } catch let e as RunPlanV2Error {
+            noteError = e.message
+        } catch {
+            noteError = RunPlanV2Error.offline.message
+        }
     }
 
     private func phraseIfNeeded(day: RunPlanV2Day) async {
@@ -122,16 +157,19 @@ struct RunPlanEffortCard: View {
 
     var body: some View {
         if let effort = model.effort, let guess = effort.guess {
-            RPV2Card(radius: 18, padding: 12) {
-                header(effort, guess: guess)
-                message(effort, guess: guess)
-                    .padding(.top, 8)
-                RunPlanEffortScale(guess: guess, rating: effort.user_rating, busy: model.busyRating) { n in
-                    Task { await model.rate(n) }
+            VStack(spacing: 12) {
+                RPV2Card(radius: 18, padding: 12) {
+                    header(effort, guess: guess)
+                    message(effort, guess: guess)
+                        .padding(.top, 8)
+                    RunPlanEffortScale(guess: guess, rating: effort.user_rating, busy: model.busyRating) { n in
+                        Task { await model.rate(n) }
+                    }
+                    .padding(.top, 12)
+                    footer(effort, guess: guess)
+                        .padding(.top, 10)
                 }
-                .padding(.top, 12)
-                footer(effort, guess: guess)
-                    .padding(.top, 10)
+                RunPlanEffortNoteCard(model: model)
             }
         }
     }
@@ -271,5 +309,129 @@ struct RunPlanEffortScale: View {
         if selected { return .black }
         if isGuess { return .white }
         return n <= picked ? .white.opacity(0.7) : .white.opacity(0.4)
+    }
+}
+
+
+/// "Anything else?" (Dec 6 2026; mockup /m/mad-run-plan-run-notes): the
+/// runner's own words about the run, optional. Sent to
+/// `POST /effort/:workoutId/note`; the coach reads it with the rating, Flamey
+/// answers, and anything it suggests arrives as a change to accept.
+struct RunPlanEffortNoteCard: View {
+    @Bindable var model: RunPlanEffortModel
+    @FocusState private var focused: Bool
+
+    private var showsEditor: Bool { model.savedNote == nil || model.editingNote }
+    private var canSend: Bool {
+        let text = model.noteDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !text.isEmpty && text != model.savedNote && !model.sendingNote
+    }
+
+    var body: some View {
+        RPV2Card(radius: 18, padding: 12) {
+            RPV2Eyebrow(text: String(localized: "Anything else?"), color: .white.opacity(0.5))
+            if showsEditor {
+                editor.padding(.top, 8)
+            } else if let note = model.savedNote {
+                sent(note).padding(.top, 8)
+            }
+            if let error = model.noteError {
+                RPV2Notice(icon: "exclamationmark.triangle.fill", text: error, tint: RPV2Colors.orange)
+                    .padding(.top, 8)
+            }
+        }
+    }
+
+    private var editor: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            TextField(String(localized: "How your legs felt, your energy, why you stopped…"),
+                      text: $model.noteDraft, axis: .vertical)
+                .madFont(size: 15, weight: .semibold, design: .rounded)
+                .foregroundStyle(.white)
+                .lineLimit(3...8)
+                .focused($focused)
+                .padding(12)
+                .frame(minHeight: 84, alignment: .topLeading)
+                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.black.opacity(0.35)))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
+                .onChange(of: model.noteDraft) { _, v in
+                    if v.count > 1000 { model.noteDraft = String(v.prefix(1000)) }
+                }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    hint
+                    Spacer(minLength: 8)
+                    sendButton.fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    hint
+                    sendButton
+                }
+            }
+        }
+    }
+
+    private var hint: some View {
+        Text(String(localized: "Your coach reads this with your rating."))
+            .madFont(size: 11, weight: .bold, design: .rounded)
+            .foregroundStyle(.white.opacity(0.5))
+            .madBodyLines(2)
+    }
+
+    private var sendButton: some View {
+        Button {
+            focused = false
+            Task { await model.sendNote() }
+        } label: {
+            Group {
+                if model.sendingNote {
+                    ProgressView().tint(.white)
+                } else {
+                    Text(String(localized: "Send"))
+                        .madFont(size: 14, weight: .black, design: .rounded, maxScale: 1.4)
+                        .lineLimit(1)
+                }
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 18)
+            .frame(minHeight: 40)
+            .background(Capsule().fill(canSend ? RPV2Colors.red : Color.white.opacity(0.1)))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(!canSend)
+    }
+
+    private func sent(_ note: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Button {
+                model.noteDraft = note
+                model.editingNote = true
+                focused = true
+            } label: {
+                Text(note)
+                    .madFont(size: 14, weight: .semibold, design: .rounded)
+                    .foregroundStyle(.white.opacity(0.85))
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.06)))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint(String(localized: "Edits your note"))
+            if let reply = model.noteReply, !reply.isEmpty {
+                HStack(alignment: .top, spacing: 10) {
+                    FlameyAvatar(size: 24)
+                    Text(reply)
+                        .madFont(size: 13, weight: .bold, design: .rounded)
+                        .foregroundStyle(.white.opacity(0.85))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
     }
 }

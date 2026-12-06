@@ -328,6 +328,18 @@ enum RunPlanV2Service {
         return try await run(endpoint, as: RunPlanV2EffortList.self)
     }
 
+    private struct NoteBody: Encodable {
+        let today: String
+        let note: String
+    }
+
+    /// The runner's note about the run; "" clears it.
+    static func noteEffort(workoutId: String, note: String,
+                           today: String = RunPlanV2Date.todayKey()) async throws -> RunPlanV2NoteResult {
+        try await run("/run-plans/effort/\(path(workoutId))/note", method: .POST,
+                      body: try encode(NoteBody(today: today, note: note)), as: RunPlanV2NoteResult.self)
+    }
+
     /// `rating` nil clears it (sent as an explicit null).
     private struct RatingBody: Encodable {
         let today: String
@@ -834,6 +846,15 @@ final class RunPlanV2Store: ObservableObject {
 
     /// The user's 1–10 answer. The server may answer with an
     /// `effort_fatigue` / `effort_progression` proposal; the plan is refetched.
+    /// Saves the runner's note; a proposal it makes lands with the others.
+    func noteEffort(workoutId: String, note: String) async throws -> RunPlanV2NoteResult {
+        let started = session
+        let result = try await call { try await RunPlanV2Service.noteEffort(workoutId: workoutId, note: note) }
+        if isCurrent(started) { result.proposals.forEach(absorb) }
+        if !result.proposals.isEmpty { await refreshQuietly() }
+        return result
+    }
+
     func rateEffort(workoutId: String, rating: Int?) async throws -> RunPlanV2RatingResult {
         let started = session
         let result = try await call { try await RunPlanV2Service.rateEffort(workoutId: workoutId, rating: rating) }
