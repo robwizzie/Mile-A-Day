@@ -1398,6 +1398,16 @@
         }
       }
     },
+    "%@ finisher" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Finisher %@"
+          }
+        }
+      }
+    },
     "%@ given" : {
       "localizations" : {
         "de" : {
@@ -2521,6 +2531,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "%@ salvo no Apple Saúde"
+          }
+        }
+      }
+    },
+    "%@ season" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Saison %@"
           }
         }
       }
@@ -11415,6 +11435,16 @@
         }
       }
     },
+    "Bib" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Startnummer"
+          }
+        }
+      }
+    },
     "Big day tmrw" : {
       "localizations" : {
         "de" : {
@@ -12698,6 +12728,26 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "Cancelar caminhada"
+          }
+        }
+      }
+    },
+    "Card" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Karte"
+          }
+        }
+      }
+    },
+    "Card style" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Kartenstil"
           }
         }
       }
@@ -53124,6 +53174,26 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "Tippe auf die Startnummer"
+          }
+        }
+      }
+    },
+    "Tap the card to flip it" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Tippe auf die Karte, um sie umzudrehen"
+          }
+        }
+      }
+    },
+    "Tap the medal to spin it" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Tippe auf die Medaille, um sie zu drehen"
           }
         }
       }

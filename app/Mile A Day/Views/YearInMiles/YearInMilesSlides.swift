@@ -11,6 +11,9 @@ enum YearSlide: String, CaseIterable, Identifiable {
     case card
     /// The back of that card: only ever a share card.
     case cardBack
+    /// The card's other two looks (`YearCardStyle`): share cards; in the story
+    /// they are drawn on `.card`, by the look the user picked.
+    case cardMedal, cardTrading
 
     var id: String { rawValue }
 
@@ -42,6 +45,8 @@ enum YearSlide: String, CaseIterable, Identifiable {
         case .summary: return .yearSummary
         case .card: return .yearCard
         case .cardBack: return .yearCardBack
+        case .cardMedal: return .yearCardMedal
+        case .cardTrading: return .yearCardTrading
         case .comeback: return .yearComeback
         }
     }
@@ -54,7 +59,7 @@ enum YearSlide: String, CaseIterable, Identifiable {
         return allCases.filter { slide in
             switch slide {
             case .intro, .summary, .card: return true
-            case .cardBack: return false
+            case .cardBack, .cardMedal, .cardTrading: return false
             case .comeback: return (r.comeback?.days ?? 0) >= 1
             case .longest:
                 return (r.miles?.longestWorkout?.miles ?? 0) >= 1 || (r.miles?.biggestDay?.miles ?? 0) >= 1
@@ -156,7 +161,15 @@ struct YearCard: View {
             case .flamey: YearFlameySlide(content: content, layout: layout)
             case .photos: YearPhotosSlide(content: content, layout: layout)
             case .summary: YearSummarySlide(content: content, layout: layout)
-            case .card: YearCollectibleSlide(content: content, layout: layout)
+            case .card:
+                // The story offers all three looks; baked, `.card` is the bib.
+                if layout.live {
+                    YearCardShowcase(content: content, layout: layout)
+                } else {
+                    YearCollectibleSlide(content: content, layout: layout)
+                }
+            case .cardMedal: YearMedalCardSlide(content: content, layout: layout)
+            case .cardTrading: YearTradingCardSlide(content: content, layout: layout)
             case .cardBack: YearCollectibleSlide(content: content, layout: layout, startsOnBack: true)
             case .comeback: YearComebackSlide(content: content, layout: layout)
             }
