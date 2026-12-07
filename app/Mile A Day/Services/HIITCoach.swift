@@ -134,7 +134,7 @@ struct HIITPlan: Equatable {
 
     var workLow: Int? { maxHR.map { Int((Double($0) * 0.85).rounded()) } }
     var workHigh: Int? { maxHR.map { Int((Double($0) * 0.95).rounded()) } }
-    var recoverBelow: Int? { maxHR.map { Int((Double($0) * 0.70).rounded()) } }
+    var recoverBelow: Int? { maxHR.map { Int((Double($0) * 0.75).rounded()) } }
 
     /// Easy jog for the second half of the warm-up.
     var jogMph: Double {
