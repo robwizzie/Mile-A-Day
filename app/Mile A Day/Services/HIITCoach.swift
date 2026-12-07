@@ -186,7 +186,7 @@ enum HIITPlanner {
             run = 6.0
         }
         let runMph = tenth(run.clamped(runRange.lowerBound, runRange.upperBound))
-        let walk = profile.walkMph ?? min(3.5, runMph - 1.5)
+        let walk = profile.walkMph ?? min(3.0, runMph - 1.5)
         return HIITPlan(
             reps: (profile.reps ?? firstReps).clampedTo(repRange),
             runMph: runMph,
@@ -372,6 +372,8 @@ final class HIITCoach {
     @ObservationIgnored private var lastClock: TimeInterval = -1
     @ObservationIgnored private var startedAt = Date()
     @ObservationIgnored private var runMph = 0.0
+    /// The walk speed now: eased mid-session when heart rate won't come down.
+    @ObservationIgnored private var walkMph = 0.0
     @ObservationIgnored private var records: [HIITRepRecord] = []
     @ObservationIgnored private var stoppedEarly = false
     @ObservationIgnored private var slowStreak = 0
@@ -402,6 +404,7 @@ final class HIITCoach {
         plan = pending
         isActive = true
         runMph = pending.runMph
+        walkMph = pending.walkMph
         records = []
         stoppedEarly = false
         slowStreak = 0
@@ -419,7 +422,7 @@ final class HIITCoach {
         guard isActive, let plan else { return }
         if !records.isEmpty {
             let session = HIITSessionRecord(
-                date: startedAt, plannedReps: plan.reps, runMph: plan.runMph, walkMph: plan.walkMph,
+                date: startedAt, plannedReps: plan.reps, runMph: plan.runMph, walkMph: walkMph,
                 maxHR: plan.maxHR, reps: records, stoppedEarly: stoppedEarly, feel: nil)
             var profile = HIITStore.load()
             HIITPlanner.learn(session, into: &profile)
@@ -478,7 +481,7 @@ final class HIITCoach {
                 let last = records.count + 1 >= plan.reps
                 say(last
                     ? String(localized: "10 seconds. Last one.")
-                    : String(localized: "10 seconds. Then walk at \(PlanRunLines.speedText(plan.walkMph))."))
+                    : String(localized: "10 seconds. Then walk at \(PlanRunLines.speedText(walkMph))."))
             }
             if left <= 0 { finishRep(at: clock) }
         case .recover:
@@ -546,17 +549,31 @@ final class HIITCoach {
         } else if !sawHeartRate, t >= Double(plan.recoverTimedSeconds) - lead {
             callNextRun(at: clock, heartRateDown: false)
         } else if capped {
-            if reading {
-                slowStreak += 1
-                if let index = records.indices.last { records[index].slowRecovery = true }
+            guard reading else {
+                callNextRun(at: clock, heartRateDown: false)
+                return
             }
-            if slowStreak >= 2 {
+            // Heart rate still up at the cap. First time: an easier walk.
+            // Second in a row: an easier run too. Third: the hard work is done.
+            slowStreak += 1
+            if let index = records.indices.last { records[index].slowRecovery = true }
+            if slowStreak >= 3 {
                 if let index = records.indices.last { records[index].recoverSeconds = Int(t.rounded()) }
                 stoppedEarly = true
                 enter(.cooldown, at: clock)
-            } else {
-                callNextRun(at: clock, heartRateDown: false)
+                return
             }
+            if slowStreak == 2 {
+                runMph = max(HIITPlanner.runRange.lowerBound, ((runMph - 0.3) * 10).rounded() / 10)
+            }
+            let easier = max(HIITPlanner.walkRange.lowerBound, ((walkMph - 0.5) * 10).rounded() / 10)
+            let eased = easier < walkMph - 0.05
+            walkMph = easier
+            goAt = clock + Double(plan.leadSeconds)
+            let run = PlanRunLines.speedText(runMph)
+            say(eased
+                ? String(localized: "Heart rate is still up. Run in \(plan.leadSeconds) seconds at \(run), then walk slower: \(PlanRunLines.speedText(easier)).")
+                : String(localized: "Heart rate is still up. Run in \(plan.leadSeconds) seconds at \(run), then take the walk easy."))
         }
     }
 
@@ -600,7 +617,7 @@ final class HIITCoach {
         endCued = false
         goAt = nil
         nudged = false
-        let walk = PlanRunLines.speedText(plan.walkMph)
+        let walk = PlanRunLines.speedText(walkMph)
         switch next {
         case .warmWalk:
             say(String(localized: "HIIT. Warm up first: walk at \(walk) for \(plan.warmWalkSeconds / 60) minutes."))
@@ -634,7 +651,8 @@ final class HIITCoach {
         guard let plan else { return }
         let t = max(0, clock - phaseStart)
         var remaining: Int?
-        var target = plan.walkMph
+        var target = walkMph
+        let lead = Double(plan.leadSeconds)
         var nextPhase: HIITPhase?
         var nextMph: Double?
         var low: Int?
@@ -648,18 +666,20 @@ final class HIITCoach {
             nextPhase = .warmJog; nextMph = plan.jogMph
         case .warmJog:
             remaining = left(plan.warmJogSeconds)
-            target = plan.jogMph
+            // The belt is being brought up to the run's speed by now.
+            target = Double(plan.warmJogSeconds) - t <= lead ? runMph : plan.jogMph
             nextPhase = .work; nextMph = runMph
         case .work:
             remaining = left(plan.workSeconds)
             target = runMph
             low = plan.workLow; high = plan.workHigh
             let last = records.count + 1 >= plan.reps
-            nextPhase = last ? .cooldown : .recover; nextMph = plan.walkMph
+            nextPhase = last ? .cooldown : .recover; nextMph = walkMph
         case .recover:
             high = plan.recoverBelow
             if let goAt {
                 remaining = max(0, Int((goAt - clock).rounded(.up)))
+                target = runMph
             } else if sawHeartRate || (bpm != nil && plan.recoverBelow != nil) {
                 led = true
             } else {
@@ -668,7 +688,6 @@ final class HIITCoach {
             nextPhase = .work; nextMph = runMph
         case .cooldown:
             remaining = left(plan.cooldownSeconds)
-            nextPhase = .done
         case .done:
             remaining = 0
         }

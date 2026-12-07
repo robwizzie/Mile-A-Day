@@ -57,7 +57,8 @@ struct HIITModeOption: View {
                 HIITPreStartSheet {
                     startedOnce = true
                     showSheet = false
-                    onStart()
+                    // After the sheet is gone, so the wizard's slide is seen.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { onStart() }
                 }
                 .presentationDragIndicator(.visible)
                 .madTypeCap(.madCardCap)
@@ -186,6 +187,7 @@ struct HIITPreStartSheet: View {
                         .madFont(size: 13, weight: .bold, design: .rounded, maxScale: 1.3)
                         .foregroundStyle(PlanRunPalette.gold)
                 }
+                timeline(plan)
                 step(PlanRunPalette.blue, String(localized: "Warm up"),
                      String(localized: "\((plan.warmWalkSeconds + plan.warmJogSeconds) / 60) min: walk, then an easy jog"))
                 step(PlanRunPalette.gold, String(localized: "\(plan.reps) hard runs"),
@@ -202,6 +204,39 @@ struct HIITPreStartSheet: View {
                      String(localized: "\(plan.cooldownSeconds / 60) min walk"))
             }
         }
+    }
+
+    /// The session drawn to scale: warm-up, tall bars for the runs, walks
+    /// between, cool-down.
+    private func timeline(_ plan: HIITPlan) -> some View {
+        GeometryReader { box in
+            let warm = CGFloat(plan.warmWalkSeconds + plan.warmJogSeconds)
+            let work = CGFloat(plan.workSeconds)
+            let rest = CGFloat(plan.recoverTimedSeconds)
+            let cool = CGFloat(plan.cooldownSeconds)
+            let reps = max(1, plan.reps)
+            let total = warm + work * CGFloat(reps) + rest * CGFloat(reps - 1) + cool
+            let scale = max(0, box.size.width - CGFloat(reps * 2) * 2) / max(1, total)
+            HStack(alignment: .bottom, spacing: 2) {
+                timelineBar(PlanRunPalette.blue, width: warm * scale, height: 10)
+                ForEach(1...reps, id: \.self) { n in
+                    timelineBar(PlanRunPalette.gold, width: work * scale, height: 24)
+                    if n < reps {
+                        timelineBar(PlanRunPalette.green, width: rest * scale, height: 10)
+                    }
+                }
+                timelineBar(PlanRunPalette.blue, width: cool * scale, height: 10)
+            }
+            .frame(width: box.size.width, height: box.size.height, alignment: .bottomLeading)
+        }
+        .frame(height: 24)
+        .accessibilityHidden(true)
+    }
+
+    private func timelineBar(_ tint: Color, width: CGFloat, height: CGFloat) -> some View {
+        RoundedRectangle(cornerRadius: 3, style: .continuous)
+            .fill(tint)
+            .frame(width: max(2, width), height: height)
     }
 
     private func step(_ tint: Color, _ title: String, _ detail: String) -> some View {
@@ -376,91 +411,128 @@ struct HIITLivePage: View {
     @AppStorage(RunPlanCoachMode.key) private var coachMode = true
 
     var body: some View {
-        GeometryReader { box in
+        GeometryReader { geo in
             if let live = coach.live {
-                page(live, width: box.size.width, height: box.size.height)
+                let width = max(0, geo.size.width - 40)
+                let heartRow = live.bpm != nil
+                let number = rowNumber(rows: heartRow ? 2 : 1, width: width, height: geo.size.height)
+                VStack(spacing: 10) {
+                    header(live)
+                    hero(live)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    if !coachMode { voiceOffRow }
+                    PlanRunTargetRowView(row: speedRow(live), width: width, number: number)
+                    if heartRow {
+                        PlanRunTargetRowView(row: heartRateRow(live), width: width, number: number)
+                    } else {
+                        Label(String(localized: "No heart rate, so the walks are timed"), systemImage: "heart.slash")
+                            .madFont(size: 12, weight: .bold, design: .rounded, maxScale: 1.3)
+                            .foregroundColor(.white.opacity(0.65))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 18)
+                    }
+                    nextStrip(live)
+                }
+                .animation(.easeInOut(duration: 0.25), value: live.phase)
+                .padding(.horizontal, 20)
+                .padding(.bottom, 6)
+                .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
             }
         }
-        .padding(.horizontal, 16)
     }
 
-    private func page(_ live: HIITLive, width w: CGFloat, height h: CGFloat) -> some View {
-        let heartRow = live.bpm != nil
-        let rows: CGFloat = heartRow ? 2 : 1
-        let noteHeight: CGFloat = heartRow ? 0 : 38
-        let lineHeight: CGFloat = coachMode ? 0 : 44
-        // Header 44, caption 22, footer 24, gaps of 10.
-        let chrome: CGFloat = 44 + 22 + 24 + noteHeight + lineHeight + 10 * (rows + 4)
-        let free: CGFloat = h - chrome
-        let fitted: CGFloat = (free * 0.62 / rows - 40) / 1.2
-        let number: CGFloat = max(28, min(w * 0.16, min(58, fitted)))
-        let rowHeight: CGFloat = number * 1.2 + 40
-        let heroRoom: CGFloat = (free - rowHeight * rows) * 0.8
-        let hero: CGFloat = max(34, min(w * 0.34, heroRoom))
-        let tint = HIITText.tint(live.phase)
+    /// The page is a fixed height (nothing scrolls mid-run): the rows get
+    /// what's left once the header, the next strip and a readable clock are
+    /// paid for. Same arithmetic as `PlanRunGlancePage.rowFit`.
+    private func rowNumber(rows: CGFloat, width: CGFloat, height: CGFloat) -> CGFloat {
+        // Header 56, next strip 44, bottom 6, a gap of 10 under each block.
+        var chrome: CGFloat = 56 + 44 + 6 + 10 * (rows + 2)
+        if !coachMode { chrome += 54 }
+        if rows < 2 { chrome += 28 }
+        let heroFloor: CGFloat = 110
+        let perRow = (height - chrome - heroFloor) / rows
+        return max(28, min(width * 0.16, (perRow - 40) / 1.2))
+    }
 
-        return VStack(spacing: 10) {
-            header(live, tint: tint)
-            VStack(spacing: 0) {
+    // MARK: Header
+
+    private func header(_ live: HIITLive) -> some View {
+        let tint = HIITText.tint(live.phase)
+        return VStack(spacing: 6) {
+            HStack(spacing: 10) {
+                Text(verbatim: paused ? String(localized: "PAUSED") : HIITText.name(live.phase))
+                    .madFont(size: 15, weight: .black, design: .rounded, maxScale: 1.2)
+                    .tracking(1)
+                    .foregroundColor(.black)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .padding(.horizontal, 14)
+                    .frame(height: 32)
+                    .background(Capsule().fill(paused ? Color.orange : tint))
+                Text(repText(live))
+                    .madFont(size: 15, weight: .bold, design: .rounded, maxScale: 1.2)
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                Spacer(minLength: 0)
+                Button {
+                    MADHaptics.tap()
+                    coachMode.toggle()
+                } label: {
+                    Image(systemName: coachMode ? "speaker.wave.2.fill" : "speaker.slash.fill")
+                        .madFont(size: 15, weight: .bold, maxScale: 1.15)
+                        .foregroundColor(coachMode ? .white : .black)
+                        .frame(width: 44, height: 44)
+                        .background(Circle().fill(coachMode ? Color.white.opacity(0.12) : Color.orange))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(coachMode ? String(localized: "Voice cues on") : String(localized: "Voice cues off")))
+            }
+            .frame(height: 44)
+            // One pip per hard run: done, the one being run, still to come.
+            HStack(spacing: 4) {
+                ForEach(1...max(1, live.reps), id: \.self) { n in
+                    Capsule()
+                        .fill(n <= live.completedReps ? PlanRunPalette.gold
+                              : (live.phase == .work && n == live.rep)
+                              ? PlanRunPalette.gold.opacity(0.55) : Color.white.opacity(0.2))
+                        .frame(height: 6)
+                }
+            }
+            .accessibilityHidden(true)
+        }
+    }
+
+    // MARK: Clock
+
+    /// The clock on a panel in the phase's colour, so the whole page changes
+    /// when it's time to run or walk.
+    private func hero(_ live: HIITLive) -> some View {
+        let tint = HIITText.tint(live.phase)
+        return GeometryReader { box in
+            VStack(spacing: 2) {
                 Text(verbatim: HIITText.clock(live.remaining ?? live.elapsedInPhase))
-                    .font(.system(size: hero, weight: .black, design: .rounded))
+                    .font(.system(size: max(34, min(box.size.width * 0.34, (box.size.height - 42) * 0.8)),
+                                  weight: .black, design: .rounded))
                     .monospacedDigit()
                     .foregroundColor(tint)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.5)
-                    .frame(maxWidth: w * 0.8)
-                    .contentTransition(.numericText())
+                    .minimumScaleFactor(0.4)
+                    .frame(maxWidth: box.size.width * 0.8)
                 Text(caption(live))
-                    .madFont(size: 14, weight: .bold, design: .rounded, maxScale: 1.2)
-                    .foregroundColor(.white.opacity(0.75))
+                    .madFont(size: 16, weight: .heavy, design: .rounded, maxScale: 1.3)
+                    .foregroundColor(.white.opacity(0.8))
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
-                    .frame(height: 22)
+                    .padding(.horizontal, 12)
             }
-            .accessibilityElement(children: .combine)
-            PlanRunTargetRowView(row: speedRow(live), width: w, number: number)
-            if heartRow {
-                PlanRunTargetRowView(row: heartRateRow(live), width: w, number: number)
-            } else {
-                RPV2Notice(icon: "heart.slash", text: String(localized: "No heart rate, so the walks are timed."))
-                    .frame(height: noteHeight)
-            }
-            if !coachMode { voiceOffRow }
-            footer(live)
+            .frame(width: box.size.width, height: box.size.height)
+            .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(tint.opacity(0.14)))
         }
-        .frame(width: w, height: h, alignment: .top)
-    }
-
-    private func header(_ live: HIITLive, tint: Color) -> some View {
-        HStack(spacing: 10) {
-            Text(verbatim: paused ? String(localized: "PAUSED") : HIITText.name(live.phase))
-                .madFont(size: 15, weight: .black, design: .rounded, maxScale: 1.2)
-                .tracking(1)
-                .foregroundColor(.black)
-                .lineLimit(1)
-                .padding(.horizontal, 14)
-                .frame(height: 34)
-                .background(Capsule().fill(tint))
-            Text(repText(live))
-                .madFont(size: 15, weight: .bold, design: .rounded, maxScale: 1.2)
-                .foregroundColor(.white)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-            Spacer(minLength: 0)
-            Button {
-                MADHaptics.tap()
-                coachMode.toggle()
-            } label: {
-                Image(systemName: coachMode ? "speaker.wave.2.fill" : "speaker.slash.fill")
-                    .madFont(size: 15, weight: .bold, maxScale: 1.15)
-                    .foregroundColor(coachMode ? .white : .black)
-                    .frame(width: 44, height: 44)
-                    .background(Circle().fill(coachMode ? Color.white.opacity(0.12) : Color.orange))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(Text(coachMode ? String(localized: "Voice cues on") : String(localized: "Voice cues off")))
-        }
-        .frame(height: 44)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: "\(HIITText.name(live.phase).capitalized), \(HIITText.clock(live.remaining ?? live.elapsedInPhase)). \(caption(live))"))
     }
 
     private func repText(_ live: HIITLive) -> String {
@@ -481,9 +553,9 @@ struct HIITLivePage: View {
         case .work: return String(localized: "Hard run")
         case .recover:
             if live.heartRateLed, let below = live.hrHigh {
-                return String(localized: "Walking until heart rate is under \(below)")
+                return String(localized: "Walk until heart rate is under \(below)")
             }
-            return String(localized: "Next run starts in")
+            return String(localized: "Walk. Next run starts in")
         case .cooldown:
             return live.stoppedEarly
                 ? String(localized: "Hard work done early. Easy walk")
@@ -510,9 +582,9 @@ struct HIITLivePage: View {
         if abs(gap) <= 0.15 {
             call = String(localized: "On speed"); tone = .good
         } else if gap < 0 {
-            call = String(localized: "Speed up"); tone = live.phase == .work ? .off : .close
+            call = String(localized: "Speed up"); tone = .close
         } else {
-            call = String(localized: "Slow down"); tone = live.phase == .work ? .close : .off
+            call = String(localized: "Slow down"); tone = .close
         }
         return PlanRunTargetRow(
             id: "speed", title: String(localized: "BELT SPEED TARGET"), target: target, targetUnit: unit,
@@ -574,29 +646,37 @@ struct HIITLivePage: View {
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity, minHeight: 44, maxHeight: 44, alignment: .leading)
+            .padding(.horizontal, 4)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
 
-    private func footer(_ live: HIITLive) -> some View {
-        HStack(spacing: 8) {
+    /// What's next and the workout's own distance and time. In the last 10
+    /// seconds of a block it fills with the next block's colour.
+    private func nextStrip(_ live: HIITLive) -> some View {
+        let soon = live.phase != .done && (live.remaining ?? 99) <= 10 && live.nextPhase != nil
+        let tint = live.nextPhase.map(HIITText.tint) ?? Color.white
+        return HStack(spacing: 8) {
             if let next = live.nextPhase {
                 Text(nextText(next, mph: live.nextMph))
-                    .madFont(size: 14, weight: .bold, design: .rounded, maxScale: 1.2)
-                    .foregroundColor(HIITText.tint(next))
+                    .madFont(size: 15, weight: .black, design: .rounded, maxScale: 1.2)
+                    .foregroundColor(soon ? .black : tint)
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
             }
             Spacer(minLength: 4)
             Text(verbatim: "\(miles.distanceFormatted) · \(time)")
-                .madFont(size: 14, weight: .bold, design: .rounded, maxScale: 1.2)
+                .madFont(size: 13, weight: .bold, design: .rounded, maxScale: 1.2)
                 .monospacedDigit()
-                .foregroundColor(.white.opacity(0.7))
+                .foregroundColor(soon ? .black.opacity(0.65) : .white.opacity(0.65))
                 .lineLimit(1)
                 .fixedSize()
         }
-        .frame(height: 24)
+        .padding(.horizontal, 14)
+        .frame(height: 44)
+        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(soon ? tint : PlanRunPalette.panel))
+        .accessibilityElement(children: .combine)
     }
 
     private func nextText(_ phase: HIITPhase, mph: Double?) -> String {
