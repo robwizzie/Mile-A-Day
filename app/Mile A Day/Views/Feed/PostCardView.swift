@@ -192,11 +192,11 @@ struct PostCardView: View {
                             link: post.share_to_feed == false
                                 ? nil : PostShareLink.url(for: post.post_id))
         }
+        .modifier(WalkMovePrompt(post: post, asking: $walkMoveAsk))
     }
 
     /// "Walk · 1.08 mi · 2d" under the name: what it was (in the walk-blue /
     /// run-red language), how far, how long ago. The distance carries the feed
-        .modifier(WalkMovePrompt(post: post, asking: $walkMoveAsk))
     /// role's framing ("+0.14 mi extra" once the goal was already banked), so
     /// the numbers no longer need a chip row of their own.
     private var subtitleLine: some View {
