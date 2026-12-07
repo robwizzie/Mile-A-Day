@@ -587,6 +587,26 @@ Phase 1 of `docs/specs/run-clubs.md` on iOS (Dec 2026). Backend: `/clubs` (PR #5
 
 ## Auth / Session
 
+
+### HIIT (`HIITCoach`, Dec 2026)
+
+A guided run/walk interval session on the start wizard's mode step (`HIITModeOption`, running only, after Just Track It), startable with or without a run plan. Files: `Services/HIITCoach.swift` (records, `HIITPlanner`, `HIITStore`, the coach) and `Views/HIIT/HIITViews.swift` (card, `HIITPreStartSheet`, `HIITLivePage`).
+
+Why it is not a `PlanRunDay` run through `PlanRunCoachEngine`: that engine's contract is that the phone invents no plan number, and its segments have fixed lengths. HIIT's numbers are set on the phone and a walk's length is decided by the heart, live. It reuses everything around the engine instead: `GhostCoach.sayPlanLine` (voice follows `RunPlanCoachMode`), `LiveHeartRate`, `TreadmillLink.speedKmh` for the belt's own speed, `PlanRunTargetRowView` for the live rows.
+
+The session (chosen from the research below): 2 min walk + 3 min easy jog, then 6 to 10 runs of 1 minute aiming for 85–95% of max heart rate, a walk after each until heart rate is under 70% of max (never under 45 s, never over 180 s; 90 s when there is no reading), then a 4 min walk. About 24–33 minutes. Every run is announced 10 s ahead with its speed, because a belt takes seconds to change.
+
+- One-minute runs are the most studied time-efficient format (10 × 1 min at about 90% of max with 1 min easy between) and are far easier to hold on a treadmill than 4-minute reps; 6–10 of them bank the hard minutes those studies used.
+- Pooled trials find HIIT and steady running lose about the same fat, HIIT in less time and with a bigger fitness gain. So the copy says exactly that and never "lose weight faster" (App Review 1.4.1).
+- No trial we found tests "start the next rep when heart rate is under X"; the 70% line is the top of the recovery range the fixed-rest protocols use (50–70%), with caps so it can't run away. Treat it as a tunable (`HIITPlan.recoverBelow`).
+- Heart rate lags: the first two runs read low for their speed, so they are left out of every judgement (`HIITPlanner.learn`, `nudgeSpeed`), and a run's peak is taken through the first 15 s of the walk after it. A peak must hold for three ticks, so one strap glitch can't become the runner's max.
+
+Learning, all on the phone (`HIITStore`, UserDefaults `MAD_HIITProfileV1`, last 40 sessions): each `end()` with at least one finished run calls `HIITPlanner.learn`. Mean peak under 85% of max → faster next time; over 95%, or the coach ended the hard work early → slower; in the zone and every run finished → one more run (to 10), then faster once walks are 90 s or less. Once six scored runs span 0.4 mph, a line fitted through (belt speed, peak heart rate) aims the speed at 90% of max, half a mph at most per session. The highest peak ever seen raises a max-heart-rate estimate that was too low. With no heart rate the next pre-start sheet asks how the last one felt (`HIITPlanner.rate`). Mid-session, from the third run on, the next run moves 0.2 up or 0.3 down when the last peak missed the zone.
+
+Safety and frequency: two walks in a row that hit the 180 s cap with heart rate still up end the hard work and go to the cool-down. `HIITPreStartSheet.caution` shows a notice at 3+ sessions in 7 days, or when the last was today or yesterday (guidance is 2–3 a week with a day between); it never blocks Start.
+
+Not done yet: a killed app does not restore the session (the workout resumes as a plain tracked run), and the "Burn more calories" plan does not schedule HIIT days.
+
 ### Notification switches off, pushes still arriving (Nov 2026)
 A user switched every notification off and still got "Patty got their mile in!". The server gates that push on `friend_activity_enabled` (also at the 10-minute delayed send), and the iOS "When a friend completes a mile" switch maps to it, so the server never got the change. Two app bugs made that easy: the Notifications screen saved ONLY on its toolbar Save (toggling and tapping Back kept nothing, silently), and Save's server call was fire-and-forget, so a failed PUT still showed "Settings saved". The phone then hid alerts while the app was open (`MADNotificationService` filters foreground presentation by the local prefs) and nothing else, so it looked off and wasn't. The screen now autosaves (debounced, flushed on leave, like `PrivacyHubView`), says "Saved" only once the server confirms, shows "Couldn't save… Retrying" otherwise, and keeps `NotificationPreferences.alertsSyncPending` until the server has it; `retryPendingAlertSync()` runs on every foreground and when the screen opens.
 

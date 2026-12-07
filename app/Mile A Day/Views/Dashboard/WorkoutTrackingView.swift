@@ -613,6 +613,10 @@ struct WorkoutTrackingView: View {
             // nothing until a plan is cached), so the plan read is kicked here.
             .task { await PlanRunModeOption.refreshIfPlus() }
 
+            // HIIT: a guided interval session, with or without a run plan.
+            // Renders nothing for a walk.
+            HIITModeOption(isRunning: selectedActivityType == .running) { chooseHIIT() }
+
             workoutOptionButton(
                 leading: {
                     GhostSprite(size: 34, glancesBack: true)
@@ -868,6 +872,8 @@ struct WorkoutTrackingView: View {
                 HStack(spacing: 0) {
                 if showsPlanRunPager {
                     planRunPagerContent
+                } else if showsHIITPage {
+                    hiitPageContent
                 } else {
                 ScrollView {
                     VStack(spacing: metricSpacing(for: screen.size.height)) {
@@ -1467,6 +1473,24 @@ struct WorkoutTrackingView: View {
     /// page, nor on the Duo command center.
     private var showsPlanRunPager: Bool {
         PlanRunCoachV2.shared.isActive && !showingPhoneRoute && !showsBuddyCommandCenter
+    }
+
+    /// A live HIIT session takes the middle the same way (`HIITLivePage`).
+    private var showsHIITPage: Bool {
+        HIITCoach.shared.isActive && !showingPhoneRoute && !showsBuddyCommandCenter
+    }
+
+    private var hiitPageContent: some View {
+        VStack(spacing: 8) {
+            trackingHealthBanner
+            if isTracking, !isStopping, locationManager.acceptsTreadmill {
+                TreadmillTrackerRow()
+            }
+            HIITLivePage(miles: currentDistance, time: formattedTime,
+                         paused: locationManager.isPaused || locationManager.isAutoPaused)
+        }
+        .padding(.top, 4)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var planRunPagerContent: some View {
@@ -2362,7 +2386,7 @@ struct WorkoutTrackingView: View {
                 // Not mid plan run: the runner is reading the plan card, and
                 // the day's mile is beside the point of the session. Marked
                 // shown all the same, so it never fires late.
-                if !PlanRunCoachV2.shared.isActive {
+                if !PlanRunCoachV2.shared.isActive, !HIITCoach.shared.isActive {
                     withAnimation {
                         showCompletion = true
                     }
@@ -2668,6 +2692,7 @@ struct WorkoutTrackingView: View {
         UserDefaults.standard.removeObject(forKey: BuddyGhostArming.legacyArmedKey)
         // A buddy walk skips the mode step, so a plan armed earlier is stale.
         PlanRunCoachV2.shared.disarm()
+        HIITCoach.shared.disarm()
         isTracking = true
         // Handed off LATE — the phone was locked through the countdown and
         // this is the walker opening the app a few minutes in: credit the
@@ -2793,6 +2818,7 @@ struct WorkoutTrackingView: View {
         // Plan mode and the ghost race are exclusive; either answer here
         // replaces a plan armed earlier (wizard or plan screen).
         PlanRunCoachV2.shared.disarm()
+        HIITCoach.shared.disarm()
         guard ghost else {
             raceArmed = false
             advance {
@@ -2811,6 +2837,19 @@ struct WorkoutTrackingView: View {
     /// Step 3's plan answer (Run Plans v2): the coach is already armed by
     /// `PlanRunModeOption`; go. Exclusive with the ghost race.
     private func choosePlanRun() {
+        HIITCoach.shared.disarm()
+        raceArmed = false
+        advance {
+            showRaceModeSelection = false
+            showGhostOptions = false
+            proceedPastRaceChoice()
+        }
+    }
+
+    /// Step 3's HIIT answer: `HIITPreStartSheet` armed the session; go.
+    /// Exclusive with a plan run and the ghost race.
+    private func chooseHIIT() {
+        PlanRunCoachV2.shared.disarm()
         raceArmed = false
         advance {
             showRaceModeSelection = false
@@ -2970,6 +3009,7 @@ struct WorkoutTrackingView: View {
         countdownTimer?.invalidate()
         countdownTimer = nil
         PlanRunCoachV2.shared.disarm()
+        HIITCoach.shared.disarm()
         MADHaptics.tap()
         wizardGoingBack = true
         withAnimation(.easeInOut(duration: 0.28)) {
@@ -3104,18 +3144,21 @@ struct WorkoutTrackingView: View {
         // step. Never alongside a ghost race; consumes the arm either way.
         // Keyed to this workout so a relaunch resumes into it, not another.
         PlanRunCoachV2.shared.begin(allowed: raceGhost == nil, workoutKey: initialState.workoutUUID)
+        // HIIT, when its sheet armed one. Never beside a ghost race or a plan run.
+        HIITCoach.shared.begin(allowed: raceGhost == nil && !PlanRunCoachV2.shared.isActive)
+        let coachedRun = PlanRunCoachV2.shared.isActive || HIITCoach.shared.isActive
         // A plan run asks the paired Watch for live heart rate and puts the
         // plan on the wrist (`WatchWorkoutLink`); any indoor workout asks it
         // for its steps too (`IndoorMotionFusion`). Not on a buddy walk (the
         // Watch may be recording that one itself). No Watch = no change.
-        if WatchWorkoutLink.wantsWatch(planRun: PlanRunCoachV2.shared.isActive, locationType: selectedLocationType),
+        if WatchWorkoutLink.wantsWatch(planRun: coachedRun, locationType: selectedLocationType),
            effectiveBuddySessionId == nil {
             WatchWorkoutLink.shared.runStarted(
                 activityType: selectedActivityType ?? .running, locationType: selectedLocationType)
         }
         // No Watch needed: a saved Bluetooth heart-rate sensor (a strap, or a
         // band sharing its heart rate) feeds the plan coach the same way.
-        if PlanRunCoachV2.shared.isActive { HeartRateSensorLink.shared.runStarted() }
+        if coachedRun { HeartRateSensorLink.shared.runStarted() }
         // What Start My Mile pre-answers next time.
         TrackerLaunchPreference.record(selectedActivityType)
 
@@ -3228,6 +3271,7 @@ struct WorkoutTrackingView: View {
                 distance: locationManager.liveDistance, clock: elapsedTime, heartRate: LiveHeartRate.bpm)
             watch.tick(miles: locationManager.liveDistance, elapsed: elapsedTime,
                        paused: locationManager.isPaused, events: planEvents)
+            HIITCoach.shared.update(clock: elapsedTime, heartRate: LiveHeartRate.bpm)
             // Foreground heartbeat driver (self-throttled to ~45s). The
             // background driver is the location/pedometer callback path.
             livePresence.tick()
@@ -3409,6 +3453,8 @@ struct WorkoutTrackingView: View {
         // (before `stopTracking()` resets the distance it was measured on).
         PlanRunCoachV2.shared.end(distance: finalDistance, clock: elapsedTime, sessionKey: pendingSessionId,
                                   distanceSource: locationManager.distanceSource)
+        // HIIT: keep the session it learns from.
+        HIITCoach.shared.end()
         // The Watch ends and DISCARDS its heart-rate session: this phone's
         // workout is the one saved.
         WatchWorkoutLink.shared.runEnded()
@@ -3758,6 +3804,7 @@ struct WorkoutTrackingView: View {
         endLiveActivity()
         InProgressWorkoutStore.clear()
         PlanRunCoachV2.shared.stop()
+        HIITCoach.shared.stop()
         WatchWorkoutLink.shared.runEnded()
         HeartRateSensorLink.shared.runEnded()
         workoutSession = nil
@@ -3800,6 +3847,7 @@ struct WorkoutTrackingView: View {
         pendingRaceStamp = nil
         GhostCoach.shared.stop()
         PlanRunCoachV2.shared.stop()
+        HIITCoach.shared.stop()
         WatchWorkoutLink.shared.runEnded()
         HeartRateSensorLink.shared.runEnded()
 
@@ -4025,7 +4073,7 @@ struct WorkoutTrackingView: View {
                 // staleDate lets the system dim the activity if the app dies and
                 // stops sending updates, instead of showing confident stale data.
                 let content = ActivityContent(state: updatedState, staleDate: Date().addingTimeInterval(180))
-                let planRunLive = PlanRunCoachV2.shared.isActive
+                let planRunLive = PlanRunCoachV2.shared.isActive || HIITCoach.shared.isActive
 
                 Task {
                     // A plan run gets no "Mile complete!" alert (sound,
