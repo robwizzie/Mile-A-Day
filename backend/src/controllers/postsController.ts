@@ -43,6 +43,8 @@ import {
   getPostWindowStatus,
   photoSourceRequiresCameraWindow,
   addCrewPhoto,
+  resolveWalkMove,
+  moveOwnPostToWalk,
   setCrewCaption,
   notifyCrewPhoto,
   POST_WINDOW_MS,
@@ -1184,6 +1186,78 @@ export async function addCrewPhotoController(
   } catch (error: any) {
     console.error("Error adding crew photo:", error.message);
     res.status(500).json({ error: "Error adding crew photo" });
+  }
+}
+
+/**
+ * GET /posts/:postId/walk-move — can the caller's own solo post move onto the
+ * buddy walk's shared post, and whose post is that?
+ * POST /posts/:postId/walk-move — do it.
+ *
+ * The repair for a walker whose photo went out as a second card beside the
+ * walk's post. The server decides everything (`resolveWalkMove`): the post is
+ * the caller's, they walked a session whose clock lines up with it, and the
+ * walk's post will have them. Both verbs answer 200 with `available` /
+ * `ok`, plus a `reason` when it can't be done, so the app can stay quiet
+ * (GET) or say why (POST) without parsing error bodies; a malformed id or a
+ * post that isn't the caller's is 404, never confirming someone else's post.
+ */
+export async function getWalkMoveController(
+  req: AuthenticatedRequest,
+  res: Response,
+) {
+  const userId = req.userId!;
+  const postId = req.params.postId;
+  try {
+    if (!isUuid(postId)) {
+      return res.status(404).json({ error: "Post not found" });
+    }
+    const resolved = await resolveWalkMove(userId, postId);
+    if (!resolved.ok) {
+      if (resolved.reason === "not_movable") {
+        return res.status(404).json({ error: "Post not found" });
+      }
+      return res.json({ available: false, reason: resolved.reason });
+    }
+    res.json({
+      available: true,
+      post_id: resolved.target.post_id,
+      buddy_session_id: resolved.target.buddy_session_id,
+      author: resolved.target.author,
+    });
+  } catch (error: any) {
+    console.error("Error resolving walk move:", error.message);
+    res.status(500).json({ error: "Error resolving walk move" });
+  }
+}
+
+export async function moveToWalkController(
+  req: AuthenticatedRequest,
+  res: Response,
+) {
+  const userId = req.userId!;
+  const postId = req.params.postId;
+  try {
+    if (!isUuid(postId)) {
+      return res.status(404).json({ error: "Post not found" });
+    }
+    const moved = await moveOwnPostToWalk(userId, postId);
+    if (!moved.ok) {
+      if (moved.reason === "not_movable") {
+        return res.status(404).json({ error: "Post not found" });
+      }
+      return res.status(409).json({ error: "walk_move_unavailable", reason: moved.reason });
+    }
+    // Same push the crew gets for any slide landing on their walk's post.
+    void notifyCrewPhoto(moved.target.post_id, userId);
+    res.json({
+      ok: true,
+      post_id: moved.target.post_id,
+      buddy_session_id: moved.target.buddy_session_id,
+    });
+  } catch (error: any) {
+    console.error("Error moving post to walk:", error.message);
+    res.status(500).json({ error: "Error moving post to walk" });
   }
 }
 

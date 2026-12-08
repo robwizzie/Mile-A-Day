@@ -11,6 +11,7 @@ import { stripMediaQuery } from "../mediaSigningService.js";
 import { getDailyGoalStatus } from "../workoutService.js";
 import { getPostWindowStatus } from "./postWindow.js";
 import { DIRECT_POST_ACCESS_SQL } from "./postAccess.js";
+import { walkedBuddyWalkSql } from "./postSql.js";
 
 const db = PostgresService.getInstance();
 
@@ -202,7 +203,7 @@ export async function buddySessionPost(
 							AND pcp.media_url IS NOT NULL AND pcp.media_url <> ''
 					)) AS photo_count,
 					(SELECT COUNT(*)::int FROM buddy_session_participants bsp
-					  WHERE bsp.session_id = $1 AND bsp.status IN ('active', 'finished')) AS crew_size
+					  WHERE bsp.session_id = $1 AND ${walkedBuddyWalkSql("bsp")}) AS crew_size
 			 FROM posts p
 			 JOIN users u ON u.user_id = p.user_id
 			WHERE p.deleted_at IS NULL AND p.share_to_feed
@@ -287,7 +288,7 @@ export async function addCrewPhoto(
 		   AND EXISTS (
 		         SELECT 1 FROM buddy_session_participants bsp
 		          WHERE bsp.session_id = t.session_id AND bsp.user_id = $2
-		            AND bsp.status IN ('active', 'finished')
+		            AND ${walkedBuddyWalkSql("bsp")}
 		       )
 		   AND EXISTS (
 		         SELECT 1 FROM friendships f
@@ -402,7 +403,7 @@ export async function sweepCrewPhotoNudges(): Promise<number> {
     `SELECT pca.post_id, pca.user_id, pca.buddy_session_id AS session_id,
             (SELECT COUNT(*) FROM buddy_session_participants bsp
               WHERE bsp.session_id = pca.buddy_session_id
-                AND bsp.status IN ('active', 'finished'))::text AS crew_size,
+                AND ${walkedBuddyWalkSql("bsp")})::text AS crew_size,
             (1 + (SELECT COUNT(*) FROM post_coauthors done
                    WHERE done.post_id = pca.post_id
                      AND done.status = 'accepted'
@@ -533,7 +534,7 @@ export async function crewPhotoBlock(
 	          WHERE pc.post_id = p.post_id AND pc.user_id = $2) AS my_status,
 	        EXISTS (
 	          SELECT 1 FROM buddy_session_participants bsp
-	           WHERE bsp.user_id = $2 AND bsp.status IN ('active', 'finished')
+	           WHERE bsp.user_id = $2 AND ${walkedBuddyWalkSql("bsp")}
 	             AND bsp.session_id = COALESCE(p.buddy_session_id,
 	                   (SELECT pc.buddy_session_id FROM post_coauthors pc
 	                     WHERE pc.post_id = p.post_id AND pc.buddy_session_id IS NOT NULL
