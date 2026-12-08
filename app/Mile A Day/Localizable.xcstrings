@@ -135,6 +135,136 @@
         }
       }
     },
+    "%lld days walked or run" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld Tage gegangen oder gelaufen"
+          }
+        }
+      }
+    },
+    "%lld of %lld days walked or run" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$lld von %2$lld Tagen gegangen oder gelaufen"
+          }
+        }
+      }
+    },
+    "%lld of 1 day" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld von 1 Tag"
+          }
+        }
+      }
+    },
+    "%lld of 1 day walked or run" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld von 1 Tag gegangen oder gelaufen"
+          }
+        }
+      }
+    },
+    "1 day walked or run" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1 Tag gegangen oder gelaufen"
+          }
+        }
+      }
+    },
+    "Earned. It's yours to keep." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verdient. Es gehört für immer dir."
+          }
+        }
+      }
+    },
+    "Full set earned" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Komplettes Set verdient"
+          }
+        }
+      }
+    },
+    "Now easier" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jetzt leichter"
+          }
+        }
+      }
+    },
+    "Now just %lld days, was %lld" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jetzt nur %1$lld Tage, vorher %2$lld"
+          }
+        }
+      }
+    },
+    "Now just 1 day, was %lld" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jetzt nur 1 Tag, vorher %lld"
+          }
+        }
+      }
+    },
+    "Walk or run %lld days to earn" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Geh oder lauf %lld Tage, um es zu verdienen"
+          }
+        }
+      }
+    },
+    "Walk or run 1 day to earn" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Geh oder lauf 1 Tag, um es zu verdienen"
+          }
+        }
+      }
+    },
+    "You added %@ · %@" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Du hast %1$@ hinzugefügt · %2$@"
+          }
+        }
+      }
+    },
     "–" : {
 
     },

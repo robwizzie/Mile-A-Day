@@ -60,8 +60,22 @@ struct CommunityGoal: Codable {
         let name: String
         let earned: Bool
         var rarity: String? = nil
+        /// What this tier asked for at launch, when it has since been made
+        /// easier. Display only: `days` is what counts.
+        var was_days: Int? = nil
 
         var id: String { badge_id }
+
+        /// The launch requirement, only when it was higher than today's.
+        var easedFrom: Int? {
+            guard let was_days, was_days > days else { return nil }
+            return was_days
+        }
+
+        /// "1 day", "15 days".
+        static func dayCount(_ n: Int) -> String {
+            n == 1 ? String(localized: "1 day") : String(localized: "\(n) days")
+        }
     }
 
     /// Nil unless the goal is running.
@@ -295,6 +309,9 @@ struct CommunityGoal: Codable {
 
     /// The next tier still ahead of someone with this many days.
     func nextReward(days: Int) -> Reward? { rewards.first { !$0.earned && days < $0.days } }
+
+    /// Some tier asks for fewer days than it did at launch.
+    var rewardsEased: Bool { rewards.contains { $0.easedFrom != nil } }
 
     /// The next checkpoint ahead, or nil once they've all been reached.
     var nextCheckpoint: Checkpoint? { checkpoints.first { !$0.reached } }
