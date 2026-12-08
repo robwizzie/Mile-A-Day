@@ -135,6 +135,13 @@ enum StickerPlacement {
         case .text: base = CGSize(width: 0.6, height: 0.12)
         case .emoji: base = CGSize(width: 0.25, height: 0.2)
         case .pack: base = CGSize(width: 0.42, height: 0.42)
+        case .training(let t):
+            switch t {
+            case .hiitIntervals, .planProgress: base = CGSize(width: 0.66, height: 0.38)
+            case .hiitPill: base = CGSize(width: 0.6, height: 0.14)
+            case .hiitCount, .planCountdown: base = CGSize(width: 0.56, height: 0.42)
+            case .planStamp: base = CGSize(width: 0.62, height: 0.24)
+            }
         }
         return CGSize(width: base.width * scale, height: base.height * scale)
     }
@@ -281,6 +288,7 @@ extension PostStickerKind {
         case .text(let t): return "text.\(t.rawValue)"
         case .emoji(let e): return "emoji.\(e)"
         case .pack(let p): return "pack.\(p.rawValue)"
+        case .training(let t): return "training.\(t.rawValue)"
         }
     }
 
@@ -308,6 +316,9 @@ extension PostStickerKind {
         case "pack":
             guard let p = FlameyPackSticker(rawValue: raw) else { return nil }
             self = .pack(p)
+        case "training":
+            guard let t = TrainingSticker(rawValue: raw) else { return nil }
+            self = .training(t)
         case "route":
             guard let s = RouteStickerStyle(rawValue: raw) else { return nil }
             self = .route(s)

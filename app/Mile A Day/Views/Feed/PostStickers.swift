@@ -21,6 +21,19 @@ import UIKit
 /// Raw values are persisted (`StickerMemory`): add cases, never rename.
 enum FlameySticker: String, CaseIterable, Identifiable {
     case mileDone, onFire, highFive, letsGo, tooEasy, noDaysOff, closeCall, riseAndRun, fiveMore, justFlamey
+    /// Training lines: offered only on a HIIT session or with a run plan
+    /// (`PostComposerViewModel.offeredFlameys`).
+    case intervalsDone, oneMoreRep, trustThePlan, weekDown
+
+    enum Training { case hiit, plan }
+    /// nil = an everyday line.
+    var training: Training? {
+        switch self {
+        case .intervalsDone, .oneMoreRep: return .hiit
+        case .trustThePlan, .weekDown: return .plan
+        default: return nil
+        }
+    }
     var id: String { rawValue }
 
     /// The picker tile's label.
@@ -36,6 +49,10 @@ enum FlameySticker: String, CaseIterable, Identifiable {
         case .riseAndRun: return "Rise & run"
         case .fiveMore: return "5 more min"
         case .justFlamey: return "Just him"
+        case .intervalsDone: return "Intervals done"
+        case .oneMoreRep: return "One more rep"
+        case .trustThePlan: return "Trust the plan"
+        case .weekDown: return "Week down"
         }
     }
 
@@ -44,9 +61,9 @@ enum FlameySticker: String, CaseIterable, Identifiable {
     /// a picture reads as a caption nobody wrote.
     var mood: FlameMood.Kind? {
         switch self {
-        case .mileDone, .highFive, .tooEasy: return .done
-        case .onFire: return .party
-        case .letsGo: return .halfway
+        case .mileDone, .highFive, .tooEasy, .intervalsDone, .trustThePlan: return .done
+        case .onFire, .weekDown: return .party
+        case .letsGo, .oneMoreRep: return .halfway
         case .noDaysOff: return .going
         case .closeCall: return .nervous
         case .riseAndRun: return .sleepy
@@ -58,8 +75,8 @@ enum FlameySticker: String, CaseIterable, Identifiable {
     /// How he holds his arms; nil = the mood's own pose.
     var arms: FlameArmPose? {
         switch self {
-        case .highFive, .noDaysOff: return .highFive
-        case .letsGo, .tooEasy: return .cheer
+        case .highFive, .noDaysOff, .weekDown: return .highFive
+        case .letsGo, .tooEasy, .intervalsDone, .oneMoreRep: return .cheer
         case .fiveMore: return .tucked
         default: return nil
         }
@@ -79,6 +96,10 @@ enum FlameySticker: String, CaseIterable, Identifiable {
         case .riseAndRun: return "RISE & RUN"
         case .fiveMore: return "5 MORE MINUTES"
         case .justFlamey: return nil
+        case .intervalsDone: return "INTERVALS DONE"
+        case .oneMoreRep: return "ONE MORE REP!"
+        case .trustThePlan: return "TRUST THE PLAN"
+        case .weekDown: return "WEEK DOWN"
         }
     }
 
@@ -92,6 +113,9 @@ enum FlameySticker: String, CaseIterable, Identifiable {
 /// Raw values are persisted (`StickerMemory`): add cases, never rename.
 enum FunBadge: String, CaseIterable, Identifiable {
     case dayCount, clock, buddies, noDaysOff, rainOrShine, touchedGrass, streakMode, mileADay
+    /// Training badges: offered only on a HIIT session or with a run plan
+    /// (`PostComposerViewModel.offeredBadges`).
+    case hiitDay, onPlan, trustThePlan, planWeek, treadmillClub, restDayEarned
     var id: String { rawValue }
 
     var title: String {
@@ -104,6 +128,12 @@ enum FunBadge: String, CaseIterable, Identifiable {
         case .touchedGrass: return "Touched grass"
         case .streakMode: return "Streak mode"
         case .mileADay: return "Mile a Day"
+        case .hiitDay: return "HIIT day"
+        case .onPlan: return "On plan"
+        case .trustThePlan: return "Trust the plan"
+        case .planWeek: return "Plan week"
+        case .treadmillClub: return "Treadmill club"
+        case .restDayEarned: return "Rest day earned"
         }
     }
 
@@ -112,7 +142,11 @@ enum FunBadge: String, CaseIterable, Identifiable {
         case .dayCount, .streakMode: return "flame.fill"
         case .clock: return "clock.fill"
         case .buddies: return "person.2.fill"
-        case .noDaysOff: return "bolt.fill"
+        case .noDaysOff, .hiitDay: return "bolt.fill"
+        case .onPlan: return "checkmark.seal.fill"
+        case .trustThePlan, .planWeek: return "calendar"
+        case .treadmillClub: return "figure.run"
+        case .restDayEarned: return "moon.zzz.fill"
         case .rainOrShine: return "cloud.sun.rain.fill"
         case .touchedGrass: return "leaf.fill"
         case .mileADay: return "figure.walk"
@@ -133,10 +167,23 @@ enum FunBadge: String, CaseIterable, Identifiable {
         case .touchedGrass: return "TOUCHED GRASS ✓"
         case .streakMode: return "STREAK MODE"
         case .mileADay: return "MILE A DAY"
+        case .hiitDay: return "HIIT DAY"
+        case .onPlan: return "ON PLAN ✓"
+        case .trustThePlan: return "TRUST THE PLAN"
+        case .planWeek: return "RUN PLAN"
+        case .treadmillClub: return "TREADMILL CLUB"
+        case .restDayEarned: return "REST DAY EARNED"
         }
     }
 
     var keywords: String { "text badge \(title) \(text(captured: nil))".lowercased() }
+
+    var isTraining: Bool {
+        switch self {
+        case .hiitDay, .onPlan, .trustThePlan, .planWeek, .treadmillClub, .restDayEarned: return true
+        default: return false
+        }
+    }
 }
 
 /// How the route sticker draws the walk's trace.
@@ -191,10 +238,13 @@ enum PostStickerKind: Hashable {
     case emoji(String)
     /// One of the drawn Flamey sticker-pack images (`FlameyPackSticker`).
     case pack(FlameyPackSticker)
+    /// A HIIT or run plan sticker (`TrainingStickerView`).
+    case training(TrainingSticker)
 
     enum Slot: Hashable {
         case stats, flamey, basicFlamey, route, badge, text, emoji, pack
         case number(RunStatKind)
+        case training(TrainingSticker)
     }
 
     var slot: Slot {
@@ -208,13 +258,14 @@ enum PostStickerKind: Hashable {
         case .text: return .text
         case .emoji: return .emoji
         case .pack: return .pack
+        case .training(let t): return .training(t)
         }
     }
 
     /// One per photo: adding it again restyles the one already there.
     var isSingleton: Bool {
         switch self {
-        case .stats, .route, .number: return true
+        case .stats, .route, .number, .training: return true
         case .flamey, .basicFlamey, .badge, .text, .emoji, .pack: return false
         }
     }
@@ -232,6 +283,7 @@ enum PostStickerKind: Hashable {
         case .badge, .text: return CGPoint(x: 0.5, y: 0.5)
         case .emoji: return CGPoint(x: 0.7, y: 0.3)
         case .pack: return CGPoint(x: 0.72, y: 0.6)
+        case .training: return CGPoint(x: 0.5, y: 0.26)
         }
     }
 
@@ -246,6 +298,7 @@ enum PostStickerKind: Hashable {
         case .text: return "Text sticker"
         case .emoji(let e): return "\(e) sticker"
         case .pack(let p): return "Flamey sticker, \(p.title)"
+        case .training(let t): return "\(t.title) sticker"
         }
     }
 }
@@ -294,6 +347,8 @@ struct StickerRenderContext: Equatable {
     let input: RunStatsInput
     let config: StickerConfig
     let route: RouteStickerTrace?
+    /// HIIT session / run plan numbers; nil until the composer has read them.
+    var training: TrainingStickerFacts? = nil
 }
 
 // MARK: - Route trace
@@ -653,6 +708,8 @@ struct FlameyPostSticker: View {
     let accent: StickerAccent
     /// The undressed sticker-pack Flamey instead of the user's own look.
     var basic: Bool = false
+    /// Words frozen when it was added ("WEEK 3 DOWN"); nil = the line's own.
+    var caption: String? = nil
 
     /// Figure size before his outfit is fitted (`ShareDressedFigure`).
     private static let figureSize: CGFloat = 104
@@ -682,7 +739,7 @@ struct FlameyPostSticker: View {
                 FlameyDressedFigure(look: look, health: .blazing, size: d, scale: 1,
                                     arms: sticker.arms, mood: mood)
             }
-            if let tag = sticker.tag(streak: streak) {
+            if let tag = caption ?? sticker.tag(streak: streak) {
                 Text(tag)
                     .font(.system(size: 17, weight: .black, design: .rounded))
                     .tracking(0.6)
@@ -1065,10 +1122,11 @@ struct PostStickerView: View, Equatable {
         case .stats:
             RunStatsStickerView(input: context.input, config: statsConfig)
         case .flamey(let sticker):
-            FlameyPostSticker(sticker: sticker, streak: context.input.streak, accent: resolvedAccent)
+            FlameyPostSticker(sticker: sticker, streak: context.input.streak, accent: resolvedAccent,
+                              caption: text)
         case .basicFlamey(let sticker):
             FlameyPostSticker(sticker: sticker, streak: context.input.streak, accent: resolvedAccent,
-                              basic: true)
+                              basic: true, caption: text)
         case .route(let style):
             if let trace = context.route {
                 RouteTraceSticker(trace: trace, style: style, accent: resolvedAccent.color,
@@ -1085,6 +1143,8 @@ struct PostStickerView: View, Equatable {
             TextPostSticker(text: text ?? "", style: style, accent: resolvedAccent, width: textWidth)
         case .pack(let sticker):
             FlameyPackStickerView(sticker: sticker)
+        case .training(let sticker):
+            TrainingStickerView(sticker: sticker, facts: context.training, accent: resolvedAccent)
         case .emoji(let emoji):
             Text(emoji)
                 .font(.system(size: 84))

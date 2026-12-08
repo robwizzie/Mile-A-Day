@@ -243,6 +243,11 @@ final class PostComposerViewModel: ObservableObject {
     /// line with no map under it, the poster's own per-post choice. Stealth
     /// Mode still wins, because that walk's trace never leaves the phone.
     @Published var routeStickerAvailable = false
+    /// The HIIT session / run plan behind this workout (`loadTraining`): what
+    /// the training stickers print, and whether they're offered at all.
+    @Published var training: TrainingStickerFacts?
+    /// The linked workout was indoors (HealthKit's own flag).
+    @Published var isIndoorWorkout = false
     /// One-shot guard: a run whose route enumerates to nothing must not
     /// re-query on every re-render (`routePreview == nil` can't tell "not
     /// loaded yet" from "loaded, and there's nothing to draw").
@@ -495,7 +500,7 @@ final class PostComposerViewModel: ObservableObject {
     }
 
     var stickerContext: StickerRenderContext {
-        StickerRenderContext(input: stats, config: config, route: routeSticker)
+        StickerRenderContext(input: stats, config: config, route: routeSticker, training: training)
     }
 
     func sticker(in slot: PostStickerKind.Slot) -> PlacedSticker? {
@@ -578,8 +583,17 @@ final class PostComposerViewModel: ObservableObject {
     /// Words a badge freezes the moment it's added, so the bake can't
     /// disagree with what was on screen.
     func capturedText(for kind: PostStickerKind) -> String? {
+        switch kind {
+        case .flamey(.weekDown), .basicFlamey(.weekDown):
+            return training?.plan.map { "WEEK \($0.week) DOWN" }
+        default: break
+        }
         guard case .badge(let badge) = kind else { return nil }
         switch badge {
+        case .planWeek:
+            guard let plan = training?.plan else { return nil }
+            if let total = plan.totalWeeks { return "WEEK \(plan.week) OF \(total)" }
+            return "RUN PLAN · WEEK \(plan.week)"
         case .dayCount:
             guard let streak = stats.streak, streak > 0 else { return nil }
             return "DAY \(streak)"
@@ -616,9 +630,46 @@ final class PostComposerViewModel: ObservableObject {
             switch badge {
             case .buddies: return !(buddyCrewNames.isEmpty && coauthors.isEmpty)
             case .dayCount: return (stats.streak ?? 0) > 0
+            case .hiitDay: return training?.hiit != nil
+            case .treadmillClub: return training?.hiit != nil || isIndoorWorkout
+            case .onPlan: return training?.plan?.sessionTitle != nil
+            case .trustThePlan, .planWeek: return training?.plan != nil
+            case .restDayEarned: return !(training?.isEmpty ?? true)
             default: return true
             }
         }
+    }
+
+    /// Flamey lines worth offering: the training ones only on a HIIT session
+    /// or with a run plan.
+    var offeredFlameys: [FlameySticker] {
+        FlameySticker.allCases.filter { line in
+            switch line.training {
+            case .hiit: return training?.hiit != nil
+            case .plan: return training?.plan != nil
+            case nil: return true
+            }
+        }
+    }
+
+    private func nextFlamey(after line: FlameySticker) -> FlameySticker {
+        let options = offeredFlameys
+        guard let i = options.firstIndex(of: line) else { return options.first ?? line }
+        return options[(i + 1) % options.count]
+    }
+
+    /// Read the HIIT session and plan day this workout belongs to. Cheap and
+    /// local; called when the composer opens and whenever the linked workout
+    /// changes.
+    func loadTraining() {
+        let workout = stats.workoutId.flatMap { id in
+            HealthKitManager.shared.todaysWorkouts.first { $0.uuid.uuidString == id }
+        }
+        isIndoorWorkout = (workout?.metadata?[HKMetadataKeyIndoorWorkout] as? Bool) ?? false
+        let facts = TrainingStickerFacts.load(
+            workoutId: stats.workoutId, start: workout?.startDate, end: workout?.endDate,
+            durationSeconds: stats.durationSeconds)
+        training = facts.isEmpty ? nil : facts
     }
 
     /// A gesture landed: the sticker takes the transform it was let go at,
@@ -728,7 +779,7 @@ final class PostComposerViewModel: ObservableObject {
         case .number, .route: break
         // The stats card, the badges and Flamey's tag carry their own
         // backdrops.
-        case .stats, .flamey, .basicFlamey, .badge, .text, .emoji, .pack: return false
+        case .stats, .flamey, .basicFlamey, .badge, .text, .emoji, .pack, .training: return false
         }
         let box = StickerPlacement.box(of: sticker.kind, at: sticker.pos, scale: sticker.scale)
         return analysis.brightness(in: box) > StickerPlacement.brightThreshold
@@ -762,9 +813,24 @@ final class PostComposerViewModel: ObservableObject {
             config.style = config.style.cycled
             return
         case .flamey(let f):
-            layer[i].kind = .flamey(f.cycled)
+            layer[i].kind = .flamey(nextFlamey(after: f))
+            layer[i].text = capturedText(for: layer[i].kind)
         case .basicFlamey(let f):
-            layer[i].kind = .basicFlamey(f.cycled)
+            layer[i].kind = .basicFlamey(nextFlamey(after: f))
+            layer[i].text = capturedText(for: layer[i].kind)
+        case .training(let t):
+            // The next look in the same family (HIIT or plan) this workout
+            // can fill in and that isn't on the photo yet.
+            let options = TrainingSticker.available(for: training).filter { $0.isHIIT == t.isHIIT }
+            let taken = Set(layer.compactMap { s -> TrainingSticker? in
+                if case .training(let other) = s.kind { return other } else { return nil }
+            })
+            guard let start = options.firstIndex(of: t) else { return }
+            let candidate = (1..<max(options.count, 1)).lazy
+                .map { options[(start + $0) % options.count] }
+                .first { !taken.contains($0) }
+            guard let candidate else { return }
+            layer[i].kind = .training(candidate)
         case .badge:
             layer[i].variant += 1
         case .text(let style):
@@ -2019,7 +2085,10 @@ struct PostComposerView: View {
             }
             .task { await resolveTermsIfNeeded() }
             .task { await vm.refreshCompetitionSticker() }
-            .task { await vm.checkRouteAvailability() }
+            .task {
+                vm.loadTraining()
+                await vm.checkRouteAvailability()
+            }
             // The Route sticker needs the trace itself, not just the probe —
             // loaded once, as soon as there is a route to load.
             .task(id: vm.routeStickerAvailable) { await vm.loadRoutePreview() }
@@ -2028,6 +2097,7 @@ struct PostComposerView: View {
             // loaded yet when the composer first appeared.
             .onChange(of: vm.pickedImage) { _, newImage in
                 guard newImage != nil else { return }
+                vm.loadTraining()
                 Task { await vm.checkRouteAvailability() }
             }
             // A gate held back while the camera cover was up presents as soon

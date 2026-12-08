@@ -406,7 +406,7 @@ struct StickerPickerSheet: View {
         out += vm.offeredBadges.map { badge in
             Chip(id: "badge.\(badge.rawValue)", title: chipTitle(for: badge),
                  icon: badge.icon, tint: .clear, keywords: badge.keywords, kind: .badge(badge),
-                 isNew: badge == .buddies)
+                 isNew: badge == .buddies || badge.isTraining)
         }
         // Colour each by position so neighbours never match.
         return out.enumerated().map { i, chip in
@@ -420,7 +420,7 @@ struct StickerPickerSheet: View {
     /// ("Day 42", "With Alex & Sam"), else its name.
     private func chipTitle(for badge: FunBadge) -> String {
         switch badge {
-        case .dayCount, .buddies:
+        case .dayCount, .buddies, .planWeek:
             return vm.capturedText(for: .badge(badge))?.capitalizedWords ?? badge.title
         case .clock:
             return badge.title
@@ -441,7 +441,12 @@ struct StickerPickerSheet: View {
                      keywords: "route map path line strava gps \(style.title)".lowercased())
             }
         }
-        let own = FlameySticker.allCases.map { sticker in
+        let training = TrainingSticker.available(for: vm.training).map { sticker in
+            Item(id: "training.\(sticker.rawValue)", kind: .training(sticker), title: sticker.title,
+                 keywords: sticker.keywords)
+        }
+        let lines = vm.offeredFlameys
+        let own = lines.map { sticker in
             Item(id: "flamey.\(sticker.rawValue)", kind: .flamey(sticker), title: sticker.title,
                  keywords: "your flamey custom closet mine \(sticker.keywords)")
         }
@@ -449,7 +454,7 @@ struct StickerPickerSheet: View {
             Item(id: "pack.\(sticker.rawValue)", kind: .pack(sticker), title: sticker.title,
                  keywords: sticker.keywords)
         }
-        let classic = FlameySticker.allCases.map { sticker in
+        let classic = lines.map { sticker in
             Item(id: "basic.\(sticker.rawValue)", kind: .basicFlamey(sticker), title: sticker.title,
                  keywords: "flamey basic classic original \(sticker.keywords)")
         }
@@ -458,7 +463,13 @@ struct StickerPickerSheet: View {
         }
         let routeNote: String? = vm.routeStickerAvailable && vm.routeSticker == nil
             ? "Loading your route…" : nil
-        return [
+        // Training stickers lead when this workout has any: it's what the
+        // poster most likely came for.
+        let lead: [PickerSection] = training.isEmpty ? [] : [
+            PickerSection(id: "training", title: vm.training?.hiit != nil ? "YOUR HIIT SESSION" : "YOUR RUN PLAN",
+                          items: training),
+        ]
+        return lead + [
             PickerSection(id: "pack", title: "FLAMEY PACK", items: pack),
             PickerSection(id: "cards", title: "YOUR WALK", items: cards, note: routeNote),
             PickerSection(id: "own", title: "YOUR FLAMEY", items: own),
@@ -644,7 +655,7 @@ struct StickerPickerSheet: View {
     private func statsContext(style: StickerStyle) -> StickerRenderContext {
         var cfg = vm.config
         cfg.style = style
-        return StickerRenderContext(input: vm.stats, config: cfg, route: vm.routeSticker)
+        return StickerRenderContext(input: vm.stats, config: cfg, route: vm.routeSticker, training: vm.training)
     }
 }
 
