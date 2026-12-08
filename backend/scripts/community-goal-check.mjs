@@ -36,6 +36,7 @@ import {
   walkersToday,
   clearWalkersTodayCache,
   goalDaily,
+  COMMUNITY_GOALS,
 } from "../dist/services/communityGoalService.js";
 
 const db = PostgresService.getInstance();
@@ -344,6 +345,28 @@ try {
   const [synced] = await db.query(`SELECT description, reward_tiers FROM community_goals WHERE goal_id = $1`, [SEEDED]);
   check("a running goal takes the new description", synced.description.includes("walk or run"), true);
   check("and still keeps its rewards", synced.reward_tiers[0].badge_id, "old");
+
+  // ...except the catalog may make a running goal EASIER (same tiers, lower days), never harder.
+  const catalog = COMMUNITY_GOALS.find((g) => g.goalId === SEEDED).rewardTiers;
+  const withDays = (f) => JSON.stringify(catalog.map((t, i) => ({ ...t, days: f(t, i) })));
+  const tiersFrom = async (stored, granted = false) => {
+    await db.query(
+      `UPDATE community_goals SET reward_tiers = $2::jsonb, starts_on = CURRENT_DATE,
+              rewards_granted_at = ${granted ? "NOW()" : "NULL"} WHERE goal_id = $1`,
+      [SEEDED, stored],
+    );
+    await seedCommunityGoals();
+    const [row] = await db.query(`SELECT reward_tiers FROM community_goals WHERE goal_id = $1`, [SEEDED]);
+    return row.reward_tiers.map((t) => t.days).join(",");
+  };
+  const catalogDays = catalog.map((t) => t.days).join(",");
+  const harder = withDays((t) => t.days + 10);
+  check("a running goal takes easier rewards from the catalog", await tiersFrom(harder), catalogDays);
+  check("but never harder ones", await tiersFrom(withDays(() => 0)), catalog.map(() => 0).join(","));
+  check("nor once rewards were granted", await tiersFrom(harder, true), catalog.map((t) => t.days + 10).join(","));
+  const swapped = JSON.stringify(catalog.map((t, i) => ({ ...t, days: t.days + 10, item_id: i === 0 ? "other_item" : t.item_id })));
+  check("nor when a reward itself changed", (await tiersFrom(swapped)).split(",")[0], String(catalog[0].days + 10));
+  await db.query(`UPDATE community_goals SET rewards_granted_at = NULL WHERE goal_id = $1`, [SEEDED]);
   await db.query(`UPDATE community_goals SET starts_on = $2::date WHERE goal_id = $1`, [SEEDED, seededStart]);
   await tiersAfterSeed(`'${seededStart}'::date`);
 } catch (err) {

@@ -26,7 +26,7 @@ export type PublicGoal = {
   /** Day by day, oldest first. Optional: the site can deploy before the API. */
   daily?: Array<{ day: string; miles: number; total: number; on_pace: number }>;
   /** Optional: the site can deploy before the API that adds it. */
-  rewards?: Array<{ days: number; name: string; item_id: string | null; rarity?: string }>;
+  rewards?: Array<{ days: number; name: string; item_id: string | null; rarity?: string; was_days?: number | null }>;
 };
 
 /** Totals change every 10 minutes, so a minute of caching loses nothing. */
