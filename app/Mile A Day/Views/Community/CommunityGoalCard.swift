@@ -162,9 +162,9 @@ enum CommunityGoalCopy {
     static func mine(_ goal: CommunityGoal, response: CommunityGoalResponse) -> String {
         let miles = response.my_miles.distanceFormatted1
         guard goal.phase != .ended, let next = goal.nextReward(days: response.my_days) else {
-            return "You added \(miles) · \(response.my_days) days"
+            return String(localized: "You added \(miles) · \(CommunityGoal.Reward.dayCount(response.my_days))")
         }
-        return "You added \(miles) · \(response.my_days) of \(next.days) days"
+        return String(localized: "You added \(miles) · \(CommunityRewardProgress.of(response.my_days, next.days))")
     }
 }
 
@@ -223,14 +223,21 @@ struct CommunityGoalRewardStrip: View {
     private var next: CommunityGoal.Reward? { goal.nextReward(days: days) }
 
     private var progress: String {
-        guard let next else { return "Full set earned" }
-        if goal.phase == .ended { return "\(days) days walked or run" }
-        return "\(min(days, next.days)) of \(next.days) days"
+        guard let next else { return String(localized: "Full set earned") }
+        if goal.phase == .ended {
+            return days == 1 ? String(localized: "1 day walked or run")
+                : String(localized: "\(days) days walked or run")
+        }
+        return CommunityRewardProgress.of(days, next.days)
     }
 
     var body: some View {
         CommunityRewardStage(look: CommunityRewardLook.wearing(goal.rewards), height: 112, compact: true) {
             VStack(alignment: .leading, spacing: 1) {
+                if goal.rewardsEased && goal.phase != .ended {
+                    CommunityRewardsEasedBadge()
+                        .padding(.bottom, 3)
+                }
                 CommunityRewardCaption(eyebrow: next == nil ? "Collection" : "Next to earn",
                                        title: next?.name ?? "\(goal.title) Collection", titleSize: 17)
                 Text(progress)
@@ -242,7 +249,8 @@ struct CommunityGoalRewardStrip: View {
             .frame(maxWidth: 170, alignment: .leading)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(goal.rewards.map { "\($0.name), \($0.days) days" }.joined(separator: ", "))
+        .accessibilityLabel(goal.rewards.map { "\($0.name), \(CommunityGoal.Reward.dayCount($0.days))" }
+            .joined(separator: ", "))
     }
 }
 
@@ -281,23 +289,70 @@ struct CommunityRewardShowcase: View {
                         CommunityRewardTile(reward: reward, days: days, selected: reward.id == selected?.id)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("\(reward.name), \(line(reward))")
+                    .accessibilityLabel([reward.name, line(reward), easedLine(reward)].compactMap { $0 }
+                        .joined(separator: ", "))
                     .accessibilityAddTraits(reward.id == selected?.id ? .isSelected : [])
                 }
             }
             if let selected {
-                Text(line(selected))
-                    .madFont(size: 15, weight: .bold, design: .rounded, maxScale: 1.4)
-                    .foregroundColor(selected.earned ? .green : .white)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(line(selected))
+                        .madFont(size: 15, weight: .bold, design: .rounded, maxScale: 1.4)
+                        .foregroundColor(selected.earned ? .green : .white)
+                    if let eased = easedLine(selected) {
+                        Text(eased)
+                            .madFont(size: 13, weight: .heavy, design: .rounded, maxScale: 1.4)
+                            .foregroundColor(CommunityRewardsEasedBadge.color)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
     }
 
     private func line(_ reward: CommunityGoal.Reward) -> String {
-        if reward.earned { return "Earned. It's yours to keep." }
-        if goal.phase == .ended { return "Walk or run \(reward.days) days to earn" }
-        return "\(min(days, reward.days)) of \(reward.days) days walked or run"
+        if reward.earned { return String(localized: "Earned. It's yours to keep.") }
+        if goal.phase == .ended {
+            return reward.days == 1 ? String(localized: "Walk or run 1 day to earn")
+                : String(localized: "Walk or run \(reward.days) days to earn")
+        }
+        let done = min(days, reward.days)
+        return reward.days == 1 ? String(localized: "\(done) of 1 day walked or run")
+            : String(localized: "\(done) of \(reward.days) days walked or run")
+    }
+
+    /// "Now just 1 day, was 5", for a tier made easier after launch.
+    private func easedLine(_ reward: CommunityGoal.Reward) -> String? {
+        guard !reward.earned, goal.phase != .ended, let was = reward.easedFrom else { return nil }
+        return reward.days == 1 ? String(localized: "Now just 1 day, was \(was)")
+            : String(localized: "Now just \(reward.days) days, was \(was)")
+    }
+}
+
+/// "0 of 1 day", "3 of 15 days": progress toward a tier, never past it.
+enum CommunityRewardProgress {
+    static func of(_ days: Int, _ total: Int) -> String {
+        let done = min(days, total)
+        return total == 1 ? String(localized: "\(done) of 1 day")
+            : String(localized: "\(done) of \(total) days")
+    }
+}
+
+/// "Now easier": some tiers ask for fewer days than they did at launch.
+struct CommunityRewardsEasedBadge: View {
+    static let color = Color(red: 1, green: 0.62, blue: 0.26)
+
+    var body: some View {
+        Text("Now easier")
+            .madFont(size: 11, weight: .heavy, design: .rounded, maxScale: 1.3)
+            .textCase(.uppercase)
+            .foregroundColor(Self.color)
+            .lineLimit(1)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(Self.color.opacity(0.18)))
+            .overlay(Capsule().strokeBorder(Self.color.opacity(0.5), lineWidth: 1))
     }
 }
 
@@ -426,6 +481,16 @@ struct CommunityRewardTile: View {
     private var rarity: CommunityRewardRarity { CommunityRewardRarity(reward) }
     private var progress: Double { min(1, Double(days) / Double(max(reward.days, 1))) }
 
+    /// "1 day", and the launch count struck through beside it when the tier
+    /// was made easier: "1 day ~~5~~".
+    private var dayLabel: Text {
+        let now = Text(CommunityGoal.Reward.dayCount(reward.days)).foregroundColor(.white)
+        guard let was = reward.easedFrom else { return now }
+        return now + Text(verbatim: " ") + Text(verbatim: "\(was)")
+            .strikethrough()
+            .foregroundColor(.white.opacity(0.5))
+    }
+
     var body: some View {
         VStack(spacing: 5) {
             ZStack(alignment: .topTrailing) {
@@ -437,11 +502,10 @@ struct CommunityRewardTile: View {
                         .foregroundColor(.green)
                 }
             }
-            Text("\(reward.days) days")
+            dayLabel
                 .madFont(size: 12, weight: .heavy, design: .rounded, maxScale: 1.3)
-                .foregroundColor(.white)
                 .lineLimit(1)
-                .minimumScaleFactor(0.8)
+                .minimumScaleFactor(0.7)
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
                     Capsule().fill(Color.white.opacity(0.14))
