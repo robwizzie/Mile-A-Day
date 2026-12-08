@@ -29,7 +29,7 @@ Slide 06's line describes the opt-in route sharing on buddy walks that ships in 
 
 On iPhone the App Store shows only the middle ~2720 px of the 3840 px header (roughly x 560–3280) and puts the back button over the top left and the mute/share pill over the top right (about y 380–650). The first cut had the headline starting at x 454 and the phone running to x 3330 with its top at y 212, so on iPhone the headline lost its first letters, the phone was cut off on the right and the pill sat on top of it.
 
-The current files are reframed with `../tools/reframe-header.py`: the headline (scaled 0.76) now sits at x 980–2085, y 680–1156, and the phone (scaled 0.74) at x 2300–2997 with its top at y 700, under the pill. Everything else (copy, colours, timing, music, the background flame) is unchanged. Keep any new header's text and phone inside that iPhone area and below y 650 at the corners, then check it with Preview in App Store Connect on an iPhone before publishing.
+The current files are reframed with `../tools/reframe-header.py`: the headline (scaled 0.76) now sits at x 980–2085, y 680–1156, and the phone (scaled 0.74) at x 2300–2997 with its top at y 700, under the pill. Everything else (copy, colours, timing, music, the background flame) is unchanged. Keep any new header's text and phone inside that iPhone area and below y 650 at the corners, then check it with Preview in App Store Connect on an iPhone before publishing. `header/iphone-crop-preview.png` shows the full frame next to a simulated iPhone view (the light shapes are the back button and pill).
 
 ## Search results (`search-results/`)
 
