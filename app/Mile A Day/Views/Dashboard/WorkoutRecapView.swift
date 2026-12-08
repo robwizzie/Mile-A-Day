@@ -460,7 +460,10 @@ struct WorkoutRecapView: View {
                 goal: max(UserManager.shared.currentUser.goalMiles, 0.01)
             ),
             // Seeds the studio's hide-start-&-end cut like the server's.
-            workoutId: workoutId
+            workoutId: workoutId,
+            // A HIIT session leads with its own card.
+            training: TrainingStickerFacts.load(workoutId: workoutId, start: Date().addingTimeInterval(-duration - 600),
+                                                end: Date(), durationSeconds: duration).hiit.map(ShareTraining.hiit)
         )
     }
 

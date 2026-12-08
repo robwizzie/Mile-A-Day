@@ -121,6 +121,12 @@ jobs:
       - name: Post competition sticker + membership gate check
         run: node scripts/post-competition-check.mjs
 
+      # The training tag a post carries ("hiit" / "plan"): one nullable column
+      # that four separately written reads must each select, and a read that
+      # forgets it just shows no chip.
+      - name: Post training tag check
+        run: node scripts/post-training-tag-check.mjs
+
       - name: Buddy group post check
         run: node scripts/buddy-group-post-check.mjs
       # The buddy history archive. Everything that can go wrong with a

@@ -202,6 +202,8 @@ const POST_COLUMNS = `
 	-- so membership is decided server-side and a non-member gets no chip
 	-- without this read costing an extra subquery to find that out.
 	p.competition_id,
+	-- Additive: "hiit" / "plan" when the poster left the training tag on.
+	p.training_tag,
 	-- Linked workout's feed_role, display framing only (extra vs goal
 	-- entry) — same additive field the unified feed carries.
 	(SELECT w0.feed_role FROM workouts w0 WHERE w0.workout_id = p.workout_id)

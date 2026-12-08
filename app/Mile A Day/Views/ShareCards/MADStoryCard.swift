@@ -181,6 +181,10 @@ struct MADStoryContent: Identifiable {
     /// route card is cut where friends' copy is (`trimmedForSharing`).
     /// Optional: without it the route itself seeds the cut.
     var workoutId: String? = nil
+    /// A training moment (a HIIT session, a full plan week, a plan goal): adds
+    /// its card. With no walk under it (`distanceMiles == nil`) it is the
+    /// whole studio.
+    var training: ShareTraining? = nil
 
     var hasRoute: Bool { coordinates.count >= 2 }
     var hasPhoto: Bool { photo != nil }

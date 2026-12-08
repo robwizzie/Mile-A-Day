@@ -24,6 +24,14 @@ struct TrainingStickerFacts: Equatable {
         var warmSeconds: Int
         var restSeconds: Int
         var coolSeconds: Int
+
+        /// "6 × 1 min".
+        var repsText: String {
+            let length = workSeconds % 60 == 0
+                ? String(localized: "\(workSeconds / 60) min")
+                : String(localized: "\(workSeconds) s")
+            return "\(reps) × \(length)"
+        }
     }
 
     struct Plan: Equatable {
@@ -188,12 +196,7 @@ struct TrainingStickerView: View {
 
     // MARK: HIIT
 
-    private func repsText(_ hiit: TrainingStickerFacts.HIIT) -> String {
-        let length = hiit.workSeconds % 60 == 0
-            ? String(localized: "\(hiit.workSeconds / 60) min")
-            : String(localized: "\(hiit.workSeconds) s")
-        return "\(hiit.reps) × \(length)"
-    }
+    private func repsText(_ hiit: TrainingStickerFacts.HIIT) -> String { hiit.repsText }
 
     private func kicker(_ text: String, icon: String) -> some View {
         HStack(spacing: 6) {
@@ -210,22 +213,9 @@ struct TrainingStickerView: View {
     /// between, cool-down.
     private func intervals(_ hiit: TrainingStickerFacts.HIIT) -> some View {
         let width: CGFloat = 214
-        let reps = max(1, hiit.reps)
-        let total = hiit.warmSeconds + hiit.workSeconds * reps + hiit.restSeconds * (reps - 1) + hiit.coolSeconds
-        let scale = (width - CGFloat(reps * 2) * 3) / CGFloat(max(1, total))
         return VStack(alignment: .leading, spacing: 10) {
             kicker("HIIT", icon: "bolt.fill")
-            HStack(alignment: .bottom, spacing: 3) {
-                bar(.white.opacity(0.55), CGFloat(hiit.warmSeconds) * scale, 14)
-                ForEach(0..<reps, id: \.self) { n in
-                    bar(accent.color, CGFloat(hiit.workSeconds) * scale, 52)
-                    if n < reps - 1 {
-                        bar(.white.opacity(0.55), CGFloat(hiit.restSeconds) * scale, 14)
-                    }
-                }
-                bar(.white.opacity(0.55), CGFloat(hiit.coolSeconds) * scale, 14)
-            }
-            .frame(width: width, height: 52, alignment: .bottomLeading)
+            HIITIntervalBars(hiit: hiit, width: width, height: 52, tint: accent.color)
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(repsText(hiit))
                     .font(.system(size: 30, weight: .black, design: .rounded))
@@ -244,12 +234,6 @@ struct TrainingStickerView: View {
         .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(panel))
         .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
         .shadow(color: .black.opacity(0.3), radius: 10, x: 0, y: 5)
-    }
-
-    private func bar(_ fill: Color, _ width: CGFloat, _ height: CGFloat) -> some View {
-        RoundedRectangle(cornerRadius: 3, style: .continuous)
-            .fill(fill)
-            .frame(width: max(2, width), height: height)
     }
 
     private func pill(_ hiit: TrainingStickerFacts.HIIT) -> some View {
@@ -392,5 +376,116 @@ struct TrainingStickerView: View {
         .lineLimit(1)
         .shadow(color: .black.opacity(0.55), radius: 8, x: 0, y: 3)
         .padding(8)
+    }
+}
+
+/// A HIIT session drawn to scale: warm-up, a tall bar per run, the walks
+/// between, cool-down. Fixed size, so it bakes.
+struct HIITIntervalBars: View {
+    let hiit: TrainingStickerFacts.HIIT
+    let width: CGFloat
+    let height: CGFloat
+    let tint: Color
+
+    var body: some View {
+        let reps = max(1, hiit.reps)
+        let gap: CGFloat = 3
+        let total = hiit.warmSeconds + hiit.workSeconds * reps + hiit.restSeconds * (reps - 1) + hiit.coolSeconds
+        let scale = (width - CGFloat(reps * 2) * gap) / CGFloat(max(1, total))
+        let low = height * 0.27
+        HStack(alignment: .bottom, spacing: gap) {
+            bar(.white.opacity(0.55), CGFloat(hiit.warmSeconds) * scale, low)
+            ForEach(0..<reps, id: \.self) { n in
+                bar(tint, CGFloat(hiit.workSeconds) * scale, height)
+                if n < reps - 1 {
+                    bar(.white.opacity(0.55), CGFloat(hiit.restSeconds) * scale, low)
+                }
+            }
+            bar(.white.opacity(0.55), CGFloat(hiit.coolSeconds) * scale, low)
+        }
+        .frame(width: width, height: height, alignment: .bottomLeading)
+        .accessibilityHidden(true)
+    }
+
+    private func bar(_ fill: Color, _ width: CGFloat, _ height: CGFloat) -> some View {
+        RoundedRectangle(cornerRadius: 3, style: .continuous)
+            .fill(fill)
+            .frame(width: max(2, width), height: height)
+    }
+}
+
+// MARK: - Post tag
+
+/// The training a post is tagged with (`training_tag` on the wire). A value
+/// this build doesn't know draws nothing.
+enum PostTrainingTag: String {
+    case hiit, plan
+
+    /// Set once the poster switches the tag off; the composer starts there
+    /// next time.
+    static let offKey = "postTrainingTagOffV1"
+
+    init?(_ raw: String?) {
+        guard let raw, let tag = PostTrainingTag(rawValue: raw) else { return nil }
+        self = tag
+    }
+
+    var label: String {
+        switch self {
+        case .hiit: return String(localized: "HIIT")
+        case .plan: return String(localized: "RUN PLAN")
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .hiit: return "bolt.fill"
+        case .plan: return "calendar"
+        }
+    }
+
+    var tint: Color {
+        switch self {
+        case .hiit: return .orange
+        case .plan: return Color(red: 0.25, green: 0.6, blue: 0.95)
+        }
+    }
+
+    var toggleTitle: String {
+        switch self {
+        case .hiit: return String(localized: "Tag as HIIT")
+        case .plan: return String(localized: "Tag as a plan run")
+        }
+    }
+
+    var accessibilityText: String {
+        switch self {
+        case .hiit: return String(localized: "HIIT session")
+        case .plan: return String(localized: "Run plan session")
+        }
+    }
+}
+
+/// The chip beside a post's run line, and its preview in the composer.
+struct PostTrainingTagChip: View {
+    let tag: PostTrainingTag
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: tag.icon)
+                .madFont(size: 9, weight: .black, maxScale: 1.15)
+                .accessibilityHidden(true)
+            Text(tag.label)
+                .madFont(size: 11, weight: .heavy, design: .rounded, maxScale: 1.15)
+                .tracking(0.4)
+                .lineLimit(1)
+        }
+        .foregroundColor(tag.tint)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(Capsule().fill(tag.tint.opacity(0.16)))
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(tag.accessibilityText)
     }
 }

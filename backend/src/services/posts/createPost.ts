@@ -51,6 +51,8 @@ export interface CreatePostInput {
   // so a client claiming a competition it isn't in stores NULL rather than a
   // name it could then get a chip for.
   competitionId?: string | null;
+  // "hiit" | "plan", already checked by the controller; null = no chip.
+  trainingTag?: string | null;
   // The author shared this inside their 10-minute fresh window (client-owned:
   // the window anchors to when the app SAW the finished workout). Drives the
   // FRESH chip for every viewer. Ignored for auto posts; legacy clients that
@@ -401,7 +403,7 @@ export async function createPost(input: CreatePostInput): Promise<PostRow> {
 				local_date, share_to_feed, share_to_story, story_expires_at,
 				is_auto, include_route, coauthor_user_id, coauthor_status,
 				coauthor_workout_id, posted_fresh, buddy_session_id,
-				competition_id, dual_media_url, dual_inset_corner
+				competition_id, dual_media_url, dual_inset_corner, training_tag
 			)
 			VALUES (
 				$1, $2, $3, $4, $5::jsonb, $6::date, $7, $8,
@@ -438,7 +440,7 @@ export async function createPost(input: CreatePostInput): Promise<PostRow> {
 						AND cu.user_id = $1
 						AND cu.invite_status = 'accepted'
 				),
-				$15, $16
+				$15, $16, $17
 			)
 				ON CONFLICT ${conflictTarget}
 				DO UPDATE SET
@@ -477,7 +479,9 @@ export async function createPost(input: CreatePostInput): Promise<PostRow> {
 					-- wholesale is safe. It has to be wholesale rather than
 					-- COALESCE, or a re-post with the sticker turned OFF would
 					-- keep the chip the poster just removed.
-					competition_id = EXCLUDED.competition_id${flagUpdates}
+					competition_id = EXCLUDED.competition_id,
+					-- Wholesale too: a re-post with the tag switched off drops it.
+					training_tag = EXCLUDED.training_tag${flagUpdates}
 				${updateGuard}
 			RETURNING *
 		)
@@ -508,6 +512,7 @@ export async function createPost(input: CreatePostInput): Promise<PostRow> {
       input.competitionId ?? null,
       input.dualMediaUrl ?? null,
       input.dualInsetCorner ?? null,
+      input.trainingTag ?? null,
     ],
   );
   if (rows[0]) {

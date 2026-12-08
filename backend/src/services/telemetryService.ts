@@ -40,6 +40,7 @@ export const SHARE_FAMILY_FEATURES = [
   "share_family_record",
   "share_family_month",
   "share_family_year",
+  "share_family_training",
 ] as const;
 export const WEEKLY_RECAP_OPENED_FEATURE = "weekly_recap_opened";
 export const WEEKLY_RECAP_SHARED_FEATURE = "weekly_recap_shared";

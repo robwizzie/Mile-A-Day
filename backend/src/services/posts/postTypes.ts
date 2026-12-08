@@ -192,6 +192,8 @@ export interface PostRow {
   // null. Meaningful only alongside `competitions` — the matching entry's
   // `viewer_in` is what decides whether this viewer gets a tappable chip.
   competition_id?: string | null;
+  // Additive: "hiit" / "plan" when the poster left the training tag on.
+  training_tag?: string | null;
   workout_type: string | null;
   is_self: boolean;
   is_hyped: boolean;

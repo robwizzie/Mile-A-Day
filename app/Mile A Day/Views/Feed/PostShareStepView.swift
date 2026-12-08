@@ -77,6 +77,9 @@ struct PostShareStepView: View {
                             }
                         }
                         if vm.hasRoute { routeToggle }
+                        if let tag = vm.offeredTrainingTag, vm.destination?.toFeed == true {
+                            trainingTagToggle(tag)
+                        }
                     }
 
                     if let notice = vm.crewHandoffNotice {
@@ -571,6 +574,36 @@ struct PostShareStepView: View {
         // can publish an unshrinkable minimum width is what pushed a card past
         // the screen once already. The row scrolls instead.
         .background(Capsule().fill(Color.white.opacity(0.08)))
+    }
+
+    // MARK: - Training tag
+
+    /// A HIIT session or plan run is tagged on the feed unless the poster
+    /// switches it off; the chip previews exactly what friends will see.
+    private func trainingTagToggle(_ tag: PostTrainingTag) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Toggle(isOn: $vm.tagsTraining.animation(.easeInOut)) {
+                HStack(spacing: 8) {
+                    Text(tag.toggleTitle)
+                        .font(.system(size: 15, weight: .semibold, design: .rounded))
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                    PostTrainingTagChip(tag: tag)
+                        .opacity(vm.tagsTraining ? 1 : 0.35)
+                }
+            }
+            .tint(MADTheme.Colors.madRed)
+            Text("A small tag beside your name on this post. Friends see what kind of session it was, nothing more.")
+                .font(.system(size: 12, weight: .medium, design: .rounded))
+                .foregroundColor(.white.opacity(0.5))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(MADTheme.Spacing.md)
+        .background(
+            RoundedRectangle(cornerRadius: MADTheme.CornerRadius.medium)
+                .fill(Color.white.opacity(0.04))
+        )
     }
 
     // MARK: - Route

@@ -211,6 +211,12 @@ struct PostCardView: View {
                 // sizes one line truncates away the distance, so it may wrap
                 // there. One line at every size it always fitted in.
                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+            // What kind of session it was, when the poster left the tag on.
+            // Never the thing that gets squeezed: the line beside it truncates.
+            if let tag = PostTrainingTag(post.training_tag) {
+                PostTrainingTagChip(tag: tag)
+                    .padding(.leading, 2)
+            }
         }
     }
 

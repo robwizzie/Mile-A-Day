@@ -188,6 +188,14 @@ function normalizeDualInsetCorner(raw: unknown): string | null {
 
 const DUAL_INSET_CORNERS = ["tr", "tl", "bl", "br"];
 
+// The training a post may be tagged with. Never a 400: an unknown value (a
+// newer client's tag) posts without a chip.
+const TRAINING_TAGS = ["hiit", "plan"];
+
+function normalizeTrainingTag(raw: unknown): string | null {
+  return typeof raw === "string" && TRAINING_TAGS.includes(raw) ? raw : null;
+}
+
 export async function createPostController(
   req: AuthenticatedRequest,
   res: Response,
@@ -210,6 +218,7 @@ export async function createPostController(
     competition_id,
     dual_media_url,
     dual_inset_corner,
+    training_tag,
   } = req.body ?? {};
 
   try {
@@ -447,6 +456,7 @@ export async function createPostController(
       // to do. createPost validates membership in SQL, so a foreign id stores
       // NULL rather than pointing a stranger's card at a closed group.
       competitionId: typeof competition_id === "string" ? competition_id : null,
+      trainingTag: normalizeTrainingTag(training_tag),
     });
 
     // Collab tag — fire-and-forget push to the person just added. Gated on

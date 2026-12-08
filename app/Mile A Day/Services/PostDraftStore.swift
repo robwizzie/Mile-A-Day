@@ -28,6 +28,8 @@ struct PostDraft: Codable, Identifiable, Equatable {
     /// Set when this photo joins a walk's existing post as a crew slide.
     var crewPhotoPostId: String?
     var competitionId: String?
+    /// `PostTrainingTag` raw value, when the switch was on.
+    var trainingTag: String? = nil
     /// `PostPhotoSource` raw value.
     var photoSource: String
     /// FRONT & BACK: the corner the inset was baked into. Non-nil exactly
@@ -224,7 +226,8 @@ final class PostDraftStore: ObservableObject {
             coauthorUserIds: draft.shareToFeed ? draft.coauthorUserIds : nil,
             buddySessionId: draft.shareToFeed ? draft.buddySessionId : nil,
             photoSource: source,
-            competitionId: draft.competitionId
+            competitionId: draft.competitionId,
+            trainingTag: draft.trainingTag
         )
     }
 

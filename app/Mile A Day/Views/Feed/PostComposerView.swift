@@ -246,6 +246,21 @@ final class PostComposerViewModel: ObservableObject {
     /// The HIIT session / run plan behind this workout (`loadTraining`): what
     /// the training stickers print, and whether they're offered at all.
     @Published var training: TrainingStickerFacts?
+    /// The share step's "Tag this post" switch. The poster's last choice is
+    /// kept (`PostTrainingTag.offKey`), so someone who never wants it flips it
+    /// once.
+    @Published var tagsTraining = !UserDefaults.standard.bool(forKey: PostTrainingTag.offKey) {
+        didSet { UserDefaults.standard.set(!tagsTraining, forKey: PostTrainingTag.offKey) }
+    }
+    /// What this workout could be tagged as: a HIIT session, or the plan run
+    /// it completed. Nil = nothing to tag, so no switch.
+    var offeredTrainingTag: PostTrainingTag? {
+        if training?.hiit != nil { return .hiit }
+        if training?.plan?.sessionTitle != nil { return .plan }
+        return nil
+    }
+    /// What the post is sent with.
+    var trainingTag: PostTrainingTag? { tagsTraining ? offeredTrainingTag : nil }
     /// The linked workout was indoors (HealthKit's own flag).
     @Published var isIndoorWorkout = false
     /// One-shot guard: a run whose route enumerates to nothing must not
@@ -1215,7 +1230,8 @@ final class PostComposerViewModel: ObservableObject {
                 // recording one they turned off would hand the card a chip
                 // for a group they chose not to mention, which is the row this
                 // sticker replaced.
-                competitionId: stickeredCompetitionId
+                competitionId: stickeredCompetitionId,
+                trainingTag: trainingTag?.rawValue
             )
             // The run now has the user's one deliberate post — the server will
             // 409 `workout_already_posted` on a second, for a story-only share
@@ -1375,6 +1391,7 @@ final class PostComposerViewModel: ObservableObject {
             buddySessionId: buddySessionId,
             crewPhotoPostId: crewPhotoPostId,
             competitionId: stickeredCompetitionId,
+            trainingTag: trainingTag?.rawValue,
             photoSource: photoSource.rawValue,
             // Only with the second frame actually in hand — the corner
             // describes an inset the swapped picture has to exist for.

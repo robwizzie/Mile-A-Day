@@ -347,6 +347,7 @@ struct ShareStudioView: View {
     private var headerTitle: String {
         if content.medal != nil { return "Share your medal" }
         if content.record != nil { return "Share your record" }
+        if content.training != nil, content.distanceMiles == nil { return "Share your plan" }
         if content.week != nil { return "Share your week" }
         if content.year != nil { return "Share your year" }
         if content.month != nil { return "Share your month" }
@@ -1009,6 +1010,7 @@ struct ShareStudioView: View {
         if template.family == .month, let month = content.month {
             return Self.deepened(month.isPerfect ? ShareMonth.gold.glow : MADTheme.Colors.madRed, amount: 0.65)
         }
+        if template.family == .training { return Self.deepened(ShareTrainingStyle.hiit, amount: 0.6) }
         let accent: Color = template.family == .week || template.family == .streak || template.family == .record
             ? MADTheme.Colors.madRed : content.routeColor
         return Self.deepened(accent, amount: 0.65)
@@ -1077,6 +1079,7 @@ enum ShareTelemetry {
     static let familyRecord = "share_family_record"
     static let familyMonth = "share_family_month"
     static let familyYear = "share_family_year"
+    static let familyTraining = "share_family_training"
 
     static let weeklyRecapOpened = "weekly_recap_opened"
     static let weeklyRecapShared = "weekly_recap_shared"

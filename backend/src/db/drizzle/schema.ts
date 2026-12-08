@@ -2041,6 +2041,11 @@ export const posts = pgTable(
     // no other. Nullable with no default: absent means the poster added none,
     // which is what every existing row and every shipped client means.
     competitionId: varchar("competition_id", { length: 32 }),
+    // The kind of training this post's workout was, when the poster left the
+    // tag on: "hiit" or "plan" (`TRAINING_TAGS`). Drawn as a small chip beside
+    // the run line. Nullable with no default: absent means no tag, which is
+    // what every existing row and every shipped client means.
+    trainingTag: text("training_tag"),
   },
   (table) => [
     // "Has this session been posted?" — asked on every recap open. Partial

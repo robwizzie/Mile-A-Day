@@ -166,6 +166,9 @@ export interface FeedEntryRow {
   // drawn by matching this against `competitions` above — its `viewer_in` is
   // the membership gate, so no extra query decides who may open it.
   competition_id?: string | null;
+  // post-only, additive: "hiit" / "plan" when the poster left the training
+  // tag on. Null on workout entries and untagged posts.
+  training_tag?: string | null;
   // Additive: the entry's per-mile splits, so indoor cards can draw a pace
   // wave. Pace/time only — no location — hence no share_route_maps gate (the
   // same figures are already public via stats_snapshot). Null when absent, on
@@ -298,6 +301,7 @@ const FEED_ENTRY_PROJECTION = `
 			-- gets a tappable chip -- so the feed's hottest query gains a bare
 			-- column and no new subquery.
 			p.competition_id,
+			p.training_tag,
 			page.workout_id,
 			-- Populated for posts (via their linked workout) and workouts alike.
 			wt.workout_type,

@@ -23,7 +23,7 @@ import UIKit
 // and Streak whenever there is one — never gate a share on a route.
 
 enum ShareTemplateFamily: String, CaseIterable, Identifiable {
-    case picture, route, streak, flamey, stats, week, month, medal, record, year
+    case picture, route, streak, flamey, stats, week, month, medal, record, year, training
 
     var id: String { rawValue }
 
@@ -39,6 +39,7 @@ enum ShareTemplateFamily: String, CaseIterable, Identifiable {
         case .medal: return "Medal"
         case .record: return "Record"
         case .year: return "Year"
+        case .training: return "Training"
         }
     }
 
@@ -54,6 +55,7 @@ enum ShareTemplateFamily: String, CaseIterable, Identifiable {
         case .medal: return "medal.fill"
         case .record: return "trophy.fill"
         case .year: return "sparkles"
+        case .training: return "bolt.fill"
         }
     }
 
@@ -73,6 +75,7 @@ enum ShareTemplateFamily: String, CaseIterable, Identifiable {
         case .medal: return ShareTelemetry.familyMedal
         case .record: return ShareTelemetry.familyRecord
         case .year: return ShareTelemetry.familyYear
+        case .training: return ShareTelemetry.familyTraining
         }
     }
 }
@@ -101,6 +104,8 @@ enum ShareTemplate: String, CaseIterable, Identifiable {
     case yearVersus, yearBest, yearWeekday, yearCompete, yearRank
     case yearCardBack, yearComeback
     case yearCardTrading
+    // Training: a HIIT session, a plan week with every run done, a plan goal
+    case trainingHIIT, trainingWeek, trainingGoal
 
     var id: String { rawValue }
 
@@ -115,6 +120,7 @@ enum ShareTemplate: String, CaseIterable, Identifiable {
         case .monthStory, .monthRing, .monthFlamey: return .month
         case .medalStory: return .medal
         case .recordStory: return .record
+        case .trainingHIIT, .trainingWeek, .trainingGoal: return .training
         case .yearSummary, .yearMiles, .yearSplit, .yearStreak, .yearCalendar, .yearFastest, .yearPersona,
              .yearMedals, .yearCrew, .yearNudges, .yearBuddy, .yearMap, .yearFlamey, .yearPhotos,
              .yearCard, .yearLongest, .yearGhost,
@@ -180,13 +186,17 @@ enum ShareTemplate: String, CaseIterable, Identifiable {
         case .yearRank: return "Among friends"
         case .yearCardBack: return "Bib · back"
         case .yearComeback: return "The comeback"
+        case .trainingHIIT: return "HIIT session"
+        case .trainingWeek: return "Plan week"
+        case .trainingGoal: return "Goal reached"
         }
     }
 
     /// The shapes this card can arrive in, preferred first.
     var formats: [MADStoryFormat] {
         switch self {
-        case .photoFrame, .routeArt, .streakFlame, .weekStory, .monthStory, .medalStory, .recordStory: return [.story, .sticker]
+        case .photoFrame, .routeArt, .streakFlame, .weekStory, .monthStory, .medalStory, .recordStory, .trainingHIIT:
+            return [.story, .sticker]
         case .statsSticker: return [.sticker]
         default: return [.story]
         }
@@ -198,6 +208,7 @@ enum ShareTemplate: String, CaseIterable, Identifiable {
         case .streakMilestone, .flameyStreak, .weekStory, .weekFlamey, .streakBold, .photoPolaroid,
              .monthStory, .monthRing, .monthFlamey,
              .medalStory, .recordStory,
+             .trainingHIIT, .trainingWeek, .trainingGoal,
              .yearSummary, .yearMiles, .yearSplit, .yearStreak, .yearCalendar, .yearFastest, .yearPersona,
              .yearMedals, .yearCrew, .yearNudges, .yearBuddy, .yearMap, .yearFlamey, .yearPhotos,
              .yearCard, .yearLongest, .yearGhost,
@@ -237,6 +248,8 @@ enum ShareTemplate: String, CaseIterable, Identifiable {
         }
         if content.medal != nil { return [.medalStory] }
         if content.record != nil { return [.recordStory] }
+        // A plan moment (a full week, the goal) has no single walk under it.
+        if let training = content.training, content.distanceMiles == nil { return [training.template] }
         if content.month != nil {
             return flamey ? [.monthStory, .monthRing, .monthFlamey] : [.monthStory, .monthRing]
         }
@@ -244,6 +257,8 @@ enum ShareTemplate: String, CaseIterable, Identifiable {
             return flamey ? [.weekStory, .weekFlamey] : [.weekStory]
         }
         var out: [ShareTemplate] = []
+        // A HIIT session's own card leads its walk's cards.
+        if let training = content.training { out.append(training.template) }
         if content.hasPhoto { out += [.photoFrame, .photoPolaroid, .photoBigNumber] }
         if content.hasRoute { out += [.routeArt, .routeMap, .routeRail] }
         let streak = content.streak ?? 0
@@ -415,6 +430,10 @@ struct ShareCardView: View {
                 MedalShareCard(content: content, format: format)
             case .recordStory:
                 RecordShareCard(content: content, format: format)
+            case .trainingHIIT, .trainingWeek, .trainingGoal:
+                if let training = content.training {
+                    TrainingShareCard(training: training, format: format)
+                }
             case .yearSummary, .yearMiles, .yearSplit, .yearStreak, .yearCalendar, .yearFastest, .yearPersona,
                  .yearMedals, .yearCrew, .yearNudges, .yearBuddy, .yearMap, .yearFlamey, .yearPhotos,
                  .yearCard, .yearLongest, .yearGhost,

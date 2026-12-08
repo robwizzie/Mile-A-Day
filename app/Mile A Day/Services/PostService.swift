@@ -339,6 +339,9 @@ struct PostItem: Codable, Identifiable {
     /// Only meaningful alongside `competitions`: the matching entry's
     /// `viewer_in` is what decides whether this viewer may open it.
     var competition_id: String? = nil
+    /// "hiit" / "plan" when the poster left the training tag on
+    /// (`PostTrainingTag`). Nil = none, or an older server.
+    var training_tag: String? = nil
     /// Per-mile splits for the linked workout — the indoor pace wave's data.
     /// Only the feed/single-post projections serve it; nil everywhere else and
     /// on older servers, which simply means no wave.
@@ -684,6 +687,8 @@ struct FeedEntry: Codable, Identifiable {
     /// The competition the poster stickered onto the photo, when they did.
     /// Post entries only. Same CodingKeys rule as everything here.
     let competition_id: String?
+    /// The post's training tag (`PostTrainingTag`). Post entries only.
+    let training_tag: String?
     /// Per-mile splits for the entry's workout — the indoor pace wave. Nil on
     /// older servers and stitched rollups (auto posts carry them now: their
     /// card is drawn live). Same CodingKeys rule as
@@ -765,6 +770,7 @@ struct FeedEntry: Codable, Identifiable {
         case moving_seconds, calories, steps, route, splits, is_indoor, flyover_allowed
         case day_streak
         case route_times, route_started_at, route_trimmed, competitions, competition_id
+        case training_tag
         case stealth, author_flamey
         case segment_count, segments
         case is_self, is_hyped, hype_count, comment_count, comment_preview
@@ -817,6 +823,7 @@ struct FeedEntry: Codable, Identifiable {
             route_trimmed: route_trimmed,
             competitions: competitions,
             competition_id: competition_id,
+            training_tag: training_tag,
             splits: splits, is_indoor: is_indoor,
             flyover_allowed: flyover_allowed,
             stealth: stealth,
@@ -1082,7 +1089,10 @@ enum PostService {
         // when the sticker is actually ON — the server re-checks the author's
         // membership before storing it, and stores nothing when they aren't in
         // it, so this is a claim rather than an authorization.
-        competitionId: String? = nil
+        competitionId: String? = nil,
+        // "hiit" / "plan" (`PostTrainingTag`), sent only with the composer's
+        // switch on. An older server ignores it.
+        trainingTag: String? = nil
     ) async throws -> PostItem {
         struct Body: Encodable {
             let media_url: String?
@@ -1100,6 +1110,7 @@ enum PostService {
             let buddy_session_id: String?
             let photo_source: String?
             let competition_id: String?
+            let training_tag: String?
         }
         let bodyData = try JSONEncoder().encode(
             Body(
@@ -1117,7 +1128,8 @@ enum PostService {
                 coauthor_user_ids: coauthorUserIds,
                 buddy_session_id: buddySessionId,
                 photo_source: photoSource?.rawValue,
-                competition_id: competitionId
+                competition_id: competitionId,
+                training_tag: trainingTag
             )
         )
         return try await APIClient.fancyFetch(

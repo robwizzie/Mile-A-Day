@@ -36,6 +36,9 @@ struct RunPlanPostRunView: View {
                     FlameySays(text: reaction(day.grade?.score), pose: pose(day.grade?.score),
                                mood: (day.grade?.score ?? 0) >= 85 ? .party : .done)
                     gradeCard(day)
+                    if let moment = ShareTraining.planMoment(workoutId: workoutId) {
+                        PlanMomentShareCard(moment: moment)
+                    }
                     RunPlanEffortCard(model: effortModel)
                     if let summary = aiSummary ?? day.grade?.summary, !summary.isEmpty {
                         FlameyNote(text: summary, tag: aiSummary != nil ? FlameyNote.tag(for: "apple")
