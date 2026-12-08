@@ -709,6 +709,9 @@ export const notificationSettings = pgTable(
     // toggle is the ONLY thing standing between a user and an unmutable push.
     // Guideline 4.5.4 requires it, and it must ship WITH the feature, not after.
     buddyInvitesEnabled: boolean("buddy_invites_enabled").default(true),
+    // club_notifications_enabled: every Run Clubs push (invites, join
+    // requests, approvals, and the opt-in "someone posted" alert).
+    clubNotificationsEnabled: boolean("club_notifications_enabled").default(true),
     // tagged_posts_on_profile: do collabs I'm tagged in land on my profile's
     // Posts grid? Off = they live in the Tagged tab only (Instagram's model).
     // The default stays ON so nothing moves for existing users. Read through
@@ -1149,6 +1152,11 @@ export const inAppNotifications = pgTable(
       table.userId.asc().nullsLast(),
       table.createdAt.desc().nullsFirst(),
     ),
+    // Year in Miles counts the nudges a user SENT from these rows (the sender
+    // is only in `data`); partial, so it holds nudge rows alone.
+    index("idx_in_app_notifications_nudge_sender")
+      .using("btree", sql`(data ->> 'user_id')`, table.createdAt.asc().nullsLast())
+      .where(sql`(type = ANY (ARRAY['friend_nudge'::text, 'competition_nudge'::text]))`),
     foreignKey({
       columns: [table.userId],
       foreignColumns: [users.userId],
@@ -2242,6 +2250,10 @@ export const postComments = pgTable(
     userId: text("user_id").notNull(),
     parentCommentId: uuid("parent_comment_id"),
     content: text().notNull(),
+    // A sticker comment (a `COMMENT_STICKERS` id, iOS `FlameyPackSticker`).
+    // `content` still holds a readable stand-in ("🔥 LET'S GOOO") so older
+    // apps, pushes and admin tools that only read text show something true.
+    stickerId: varchar("sticker_id", { length: 64 }),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
       .defaultNow()
       .notNull(),
@@ -2503,6 +2515,127 @@ export const buddyLiveRoutes = pgTable(
   ],
 );
 
+// A walker's buddy-walk Live Activity (the lock-screen countdown), by the
+// ActivityKit push token it reported. The server pushes the countdown, "it
+// started — tap to record" and the end through it, so a phone locked in a
+// pocket still shows the walk starting. One per walker per walk; deleted when
+// the walk closes or they leave.
+export const buddyLiveActivities = pgTable(
+  "buddy_live_activities",
+  {
+    sessionId: varchar("session_id", { length: 32 }).notNull(),
+    userId: text("user_id").notNull(),
+    pushToken: text("push_token").notNull(),
+    // 'production' | 'sandbox', as for device_tokens.
+    environment: text().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.sessionId, table.userId],
+      name: "buddy_live_activities_pkey",
+    }),
+    foreignKey({
+      columns: [table.sessionId],
+      foreignColumns: [buddySessions.id],
+      name: "buddy_live_activities_session_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.userId],
+      name: "buddy_live_activities_user_id_fkey",
+    }).onDelete("cascade"),
+  ],
+);
+
+// "Tell me when they're out": `user_id` asked to be pinged when `friend_id`
+// starts a walk. Per-friend, opt-in, removable; who follows whom is never
+// shown to the friend.
+export const buddyOutAlerts = pgTable(
+  "buddy_out_alerts",
+  {
+    userId: text("user_id").notNull(),
+    friendId: text("friend_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.userId, table.friendId],
+      name: "buddy_out_alerts_pkey",
+    }),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.userId],
+      name: "buddy_out_alerts_user_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.friendId],
+      foreignColumns: [users.userId],
+      name: "buddy_out_alerts_friend_id_fkey",
+    }).onDelete("cascade"),
+    index("idx_buddy_out_alerts_friend").using("btree", table.friendId.asc().nullsLast()),
+  ],
+);
+
+// One out-alert per (subscriber, friend, the FRIEND's local day): the claim
+// that keeps a friend who walks three times a day from pinging you three
+// times. Never deleted by the send path.
+export const buddyOutAlertLog = pgTable(
+  "buddy_out_alert_log",
+  {
+    userId: text("user_id").notNull(),
+    friendId: text("friend_id").notNull(),
+    localDate: date("local_date").notNull(),
+    sentAt: timestamp("sent_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.userId, table.friendId, table.localDate],
+      name: "buddy_out_alert_log_pkey",
+    }),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.userId],
+      name: "buddy_out_alert_log_user_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.friendId],
+      foreignColumns: [users.userId],
+      name: "buddy_out_alert_log_friend_id_fkey",
+    }).onDelete("cascade"),
+  ],
+);
+
+// Nearby friends: a short random token a phone broadcasts over Bluetooth
+// while buddy setup is open. It means nothing without this table, rotates,
+// and expires in minutes, so the broadcast never identifies anyone.
+export const buddyNearbyTokens = pgTable(
+  "buddy_nearby_tokens",
+  {
+    token: varchar({ length: 16 }).primaryKey().notNull(),
+    userId: text("user_id").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true, mode: "string" }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.userId],
+      name: "buddy_nearby_tokens_user_id_fkey",
+    }).onDelete("cascade"),
+    index("idx_buddy_nearby_tokens_user").using("btree", table.userId.asc().nullsLast()),
+    index("idx_buddy_nearby_tokens_expires").using("btree", table.expiresAt.asc().nullsLast()),
+  ],
+);
+
 export const androidWaitlist = pgTable(
   "android_waitlist",
   {
@@ -2693,6 +2826,19 @@ export const buddySessionParticipants = pgTable(
       withTimezone: true,
       mode: "string",
     }),
+    // When this walker was last pushed "your phone isn't recording this walk"
+    // (`alertSilentWalkers`): never reported once the walk started, or went
+    // quiet mid-walk. The claim column, so the push fires once per silence.
+    // Nullable, no default: a row that was never alerted has none.
+    trackingAlertSentAt: timestamp("tracking_alert_sent_at", {
+      withTimezone: true,
+      mode: "string",
+    }),
+    // Which device the latest progress report came from: 'phone' | 'watch'.
+    // NULL from a client that doesn't say (every build before Watch buddy
+    // walks), read as the phone. Lets the phone stand down while the Watch
+    // is recording the walk instead of starting a second workout.
+    reportingDevice: text("reporting_device"),
   },
   (table) => [
     index("idx_buddy_participants_user_status").using(
@@ -3373,6 +3519,54 @@ export const maintenanceRuns = pgTable("maintenance_runs", {
 // and re-validated at READ (a revoked medal drops its item, row untouched).
 // The list is REPLACED wholesale by PUT /users/:id/flamey-outfits, keeping an
 // entry's id + created_at when the client sends its id back.
+/**
+ * One row per real change to a user's Flamey outfit (`kind = 'look'`) or name
+ * (`'name'`), written by `saveFlameyLook` / `saveFlameyName`. Read only as a
+ * count per year (Year in Miles). Cascades with the account.
+ */
+export const flameyChangeLog = pgTable(
+  "flamey_change_log",
+  {
+    id: bigserial({ mode: "bigint" }).primaryKey().notNull(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.userId, { onDelete: "cascade" }),
+    kind: text().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_flamey_change_log_user_created").using(
+      "btree",
+      table.userId.asc().nullsLast(),
+      table.createdAt.desc().nullsFirst(),
+    ),
+  ],
+).enableRLS();
+
+// One row per (user, year) the "Your Year in Miles is here" push was sent
+// for: the cron runs hourly through the first week of January to catch every
+// timezone, and this is what makes it ring exactly once.
+export const yearInMilesPushLog = pgTable(
+  "year_in_miles_push_log",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.userId, { onDelete: "cascade" }),
+    year: integer().notNull(),
+    sentAt: timestamp("sent_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.userId, table.year],
+      name: "year_in_miles_push_log_pkey",
+    }),
+  ],
+).enableRLS();
+
 export const flameyOutfits = pgTable(
   "flamey_outfits",
   {
@@ -3456,7 +3650,10 @@ export const displayMessages = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
       .defaultNow()
       .notNull(),
-    expiresAt: timestamp("expires_at", { withTimezone: true, mode: "string" }).notNull(),
+    expiresAt: timestamp("expires_at", {
+      withTimezone: true,
+      mode: "string",
+    }).notNull(),
   },
   (table) => [
     index("idx_display_messages_to").using(
@@ -3552,7 +3749,10 @@ export const deskDoodles = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
       .defaultNow()
       .notNull(),
-    expiresAt: timestamp("expires_at", { withTimezone: true, mode: "string" }).notNull(),
+    expiresAt: timestamp("expires_at", {
+      withTimezone: true,
+      mode: "string",
+    }).notNull(),
   },
   (table) => [
     index("idx_desk_doodles_to").using(
@@ -3775,7 +3975,9 @@ export const deskPushSubscriptions = pgTable(
     auth: varchar({ length: 64 }).notNull(),
     kinds: text().array().notNull(),
     failures: integer().default(0).notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
     lastOkAt: timestamp("last_ok_at", { withTimezone: true, mode: "string" }),
   },
   (table) => [
@@ -3794,7 +3996,9 @@ export const deskPushSubscriptions = pgTable(
 export const deskPushState = pgTable("desk_push_state", {
   key: varchar({ length: 128 }).primaryKey().notNull(),
   value: text().notNull(),
-  updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).defaultNow().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" })
+    .defaultNow()
+    .notNull(),
 });
 
 // Desk notifications whose event has no table of its own (App Store reviews,
@@ -3821,6 +4025,73 @@ export const deskPushLog = pgTable(
       columns: [table.userId],
       foreignColumns: [users.userId],
       name: "desk_push_log_user_id_fkey",
+    }).onDelete("cascade"),
+  ],
+);
+
+// Laundry on the desk (services/laundryService.ts): a smart plug under the
+// washer or dryer, with its own key (only the SHA-256 kept, like display
+// keys). `state` is the engine's memory: the current load and what it has
+// learned about this machine's loads. One live plug per person per machine.
+export const laundryPlugs = pgTable(
+  "laundry_plugs",
+  {
+    id: uuid().defaultRandom().primaryKey().notNull(),
+    userId: text("user_id").notNull(),
+    machine: varchar({ length: 16 }).notNull(),
+    keyHash: varchar("key_hash", { length: 64 }).notNull(),
+    keyPrefix: varchar("key_prefix", { length: 16 }).notNull(),
+    state: jsonb(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true, mode: "string" }),
+    revokedAt: timestamp("revoked_at", { withTimezone: true, mode: "string" }),
+  },
+  (table) => [
+    unique("laundry_plugs_key_hash_key").on(table.keyHash),
+    index("idx_laundry_plugs_user").using("btree", table.userId.asc().nullsLast()),
+    uniqueIndex("laundry_plugs_one_live")
+      .using("btree", table.userId.asc().nullsLast(), table.machine.asc().nullsLast())
+      .where(sql`(revoked_at IS NULL)`),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.userId],
+      name: "laundry_plugs_user_id_fkey",
+    }).onDelete("cascade"),
+    check("laundry_plugs_machine_check", sql`machine IN ('washer', 'dryer')`),
+  ],
+);
+
+// Finished loads (for the remote's history and tuning the engine from real
+// power traces). Pruned after 60 days.
+export const laundryLoads = pgTable(
+  "laundry_loads",
+  {
+    id: uuid().defaultRandom().primaryKey().notNull(),
+    userId: text("user_id").notNull(),
+    plugId: uuid("plug_id").notNull(),
+    machine: varchar({ length: 16 }).notNull(),
+    startedAt: timestamp("started_at", { withTimezone: true, mode: "string" }).notNull(),
+    endedAt: timestamp("ended_at", { withTimezone: true, mode: "string" }).notNull(),
+    seconds: integer().notNull(),
+    trace: text().default("").notNull(),
+  },
+  (table) => [
+    index("idx_laundry_loads_user").using(
+      "btree",
+      table.userId.asc().nullsLast(),
+      table.endedAt.desc().nullsFirst(),
+    ),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.userId],
+      name: "laundry_loads_user_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.plugId],
+      foreignColumns: [laundryPlugs.id],
+      name: "laundry_loads_plug_id_fkey",
     }).onDelete("cascade"),
   ],
 );
@@ -3856,7 +4127,10 @@ export const mcpOauthRequests = pgTable("mcp_oauth_requests", {
   scope: text().notNull(),
   resource: text().notNull(),
   nonce: text().notNull(),
-  expiresAt: timestamp("expires_at", { withTimezone: true, mode: "string" }).notNull(),
+  expiresAt: timestamp("expires_at", {
+    withTimezone: true,
+    mode: "string",
+  }).notNull(),
 }).enableRLS();
 
 /// Authorization codes: hashed, single use, two minutes.
@@ -3868,7 +4142,10 @@ export const mcpOauthCodes = pgTable("mcp_oauth_codes", {
   codeChallenge: text("code_challenge").notNull(),
   scope: text().notNull(),
   resource: text().notNull(),
-  expiresAt: timestamp("expires_at", { withTimezone: true, mode: "string" }).notNull(),
+  expiresAt: timestamp("expires_at", {
+    withTimezone: true,
+    mode: "string",
+  }).notNull(),
 }).enableRLS();
 
 /// One completed sign-in. Every token hangs off a grant; revoking the grant
@@ -3884,9 +4161,15 @@ export const mcpOauthGrants = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
       .defaultNow()
       .notNull(),
-    expiresAt: timestamp("expires_at", { withTimezone: true, mode: "string" }).notNull(),
+    expiresAt: timestamp("expires_at", {
+      withTimezone: true,
+      mode: "string",
+    }).notNull(),
     revokedAt: timestamp("revoked_at", { withTimezone: true, mode: "string" }),
-    lastUsedAt: timestamp("last_used_at", { withTimezone: true, mode: "string" }),
+    lastUsedAt: timestamp("last_used_at", {
+      withTimezone: true,
+      mode: "string",
+    }),
   },
   (table) => [
     foreignKey({
@@ -3904,7 +4187,10 @@ export const mcpOauthTokens = pgTable(
     tokenHash: text("token_hash").primaryKey().notNull(),
     grantId: uuid("grant_id").notNull(),
     kind: text().notNull(),
-    expiresAt: timestamp("expires_at", { withTimezone: true, mode: "string" }).notNull(),
+    expiresAt: timestamp("expires_at", {
+      withTimezone: true,
+      mode: "string",
+    }).notNull(),
     // Refresh tokens rotate: set when this one was exchanged. Presenting it
     // again after a short grace period revokes the whole grant.
     usedAt: timestamp("used_at", { withTimezone: true, mode: "string" }),
@@ -3946,9 +4232,127 @@ export const mcpAuditLog = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
       .defaultNow()
       .notNull(),
-    finishedAt: timestamp("finished_at", { withTimezone: true, mode: "string" }),
+    finishedAt: timestamp("finished_at", {
+      withTimezone: true,
+      mode: "string",
+    }),
   },
   (table) => [index("idx_mcp_audit_log_created").on(table.createdAt.desc())],
+).enableRLS();
+
+// ─── Coach MCP (Run Plans for Claude, src/coachMcp) ─────────────────────
+// Same shape as the mcp_* tables above, but a separate authorization server:
+// its own issuer (https://mileaday.run), resource (…/mcp) and rows, so a
+// coach token can never open the DB connector and vice versa. RLS on with no
+// policies, so the DB connector's roles read these as empty too.
+
+/// Loopback OAuth clients (Claude Code) that registered with the coach.
+export const coachMcpOauthClients = pgTable("coach_mcp_oauth_clients", {
+  clientId: text("client_id").primaryKey().notNull(),
+  metadata: jsonb().notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+    .defaultNow()
+    .notNull(),
+}).enableRLS();
+
+/// One coach /authorize in flight (10 minutes), bound to its browser.
+export const coachMcpOauthRequests = pgTable("coach_mcp_oauth_requests", {
+  id: text().primaryKey().notNull(),
+  browserKeyHash: text("browser_key_hash").notNull(),
+  clientId: text("client_id").notNull(),
+  redirectUri: text("redirect_uri").notNull(),
+  codeChallenge: text("code_challenge").notNull(),
+  state: text(),
+  scope: text().notNull(),
+  resource: text().notNull(),
+  nonce: text().notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true, mode: "string" }).notNull(),
+}).enableRLS();
+
+/// Coach authorization codes: hashed, single use, two minutes.
+export const coachMcpOauthCodes = pgTable("coach_mcp_oauth_codes", {
+  codeHash: text("code_hash").primaryKey().notNull(),
+  clientId: text("client_id").notNull(),
+  userId: text("user_id").notNull(),
+  redirectUri: text("redirect_uri").notNull(),
+  codeChallenge: text("code_challenge").notNull(),
+  scope: text().notNull(),
+  resource: text().notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true, mode: "string" }).notNull(),
+}).enableRLS();
+
+/// One coach sign-in (30 days max). `last_used_at` = the last MCP request,
+/// which the app shows as "Claude last used your plan".
+export const coachMcpOauthGrants = pgTable(
+  "coach_mcp_oauth_grants",
+  {
+    grantId: uuid("grant_id").defaultRandom().primaryKey().notNull(),
+    userId: text("user_id").notNull(),
+    clientId: text("client_id").notNull(),
+    scope: text().notNull(),
+    resource: text().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true, mode: "string" }).notNull(),
+    revokedAt: timestamp("revoked_at", { withTimezone: true, mode: "string" }),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true, mode: "string" }),
+  },
+  (table) => [
+    index("idx_coach_mcp_oauth_grants_user").on(table.userId),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.userId],
+      name: "coach_mcp_oauth_grants_user_id_fkey",
+    }).onDelete("cascade"),
+  ],
+).enableRLS();
+
+/// Coach access (1 hour) and rotating refresh tokens, SHA-256 only.
+export const coachMcpOauthTokens = pgTable(
+  "coach_mcp_oauth_tokens",
+  {
+    tokenHash: text("token_hash").primaryKey().notNull(),
+    grantId: uuid("grant_id").notNull(),
+    kind: text().notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true, mode: "string" }).notNull(),
+    usedAt: timestamp("used_at", { withTimezone: true, mode: "string" }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_coach_mcp_oauth_tokens_grant").on(table.grantId),
+    foreignKey({
+      columns: [table.grantId],
+      foreignColumns: [coachMcpOauthGrants.grantId],
+      name: "coach_mcp_oauth_tokens_grant_id_fkey",
+    }).onDelete("cascade"),
+    check("coach_mcp_oauth_tokens_kind_check", sql`kind IN ('access', 'refresh')`),
+  ],
+).enableRLS();
+
+/// Every coach tool call (tool, arguments, outcome) plus sign-ins, refusals
+/// and token alarms (`outcome` = 'event').
+export const coachMcpAuditLog = pgTable(
+  "coach_mcp_audit_log",
+  {
+    id: uuid().defaultRandom().primaryKey().notNull(),
+    // No foreign key: the record outlives the account.
+    userId: text("user_id"),
+    grantId: uuid("grant_id"),
+    tool: text().notNull(),
+    args: jsonb(),
+    outcome: text().notNull(),
+    detail: text(),
+    durationMs: integer("duration_ms"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_coach_mcp_audit_log_user_created").on(table.userId, table.createdAt.desc()),
+  ],
 ).enableRLS();
 
 // ─── Mile A Day+ ─────────────────────────────────────────────────────────
@@ -3971,7 +4375,10 @@ export const plusPurchases = pgTable(
     ownership: text().notNull(),
     // Apple's environment: Production | Sandbox
     environment: text().notNull(),
-    purchasedAt: timestamp("purchased_at", { withTimezone: true, mode: "string" }).notNull(),
+    purchasedAt: timestamp("purchased_at", {
+      withTimezone: true,
+      mode: "string",
+    }).notNull(),
     // NULL = never expires (lifetime).
     expiresAt: timestamp("expires_at", { withTimezone: true, mode: "string" }),
     revokedAt: timestamp("revoked_at", { withTimezone: true, mode: "string" }),
@@ -4010,9 +4417,18 @@ export const plusGifts = pgTable(
       .defaultNow()
       .notNull(),
     redeemedBy: text("redeemed_by"),
-    redeemedAt: timestamp("redeemed_at", { withTimezone: true, mode: "string" }),
-    grantStartsAt: timestamp("grant_starts_at", { withTimezone: true, mode: "string" }),
-    grantEndsAt: timestamp("grant_ends_at", { withTimezone: true, mode: "string" }),
+    redeemedAt: timestamp("redeemed_at", {
+      withTimezone: true,
+      mode: "string",
+    }),
+    grantStartsAt: timestamp("grant_starts_at", {
+      withTimezone: true,
+      mode: "string",
+    }),
+    grantEndsAt: timestamp("grant_ends_at", {
+      withTimezone: true,
+      mode: "string",
+    }),
     voidedAt: timestamp("voided_at", { withTimezone: true, mode: "string" }),
   },
   (table) => [
@@ -4047,8 +4463,12 @@ export const communityGoals = pgTable("community_goals", {
   targetMiles: numeric("target_miles").notNull(),
   startsOn: date("starts_on").notNull(),
   endsOn: date("ends_on").notNull(),
-  checkpoints: jsonb("checkpoints").notNull().default(sql`'[]'::jsonb`),
-  rewardTiers: jsonb("reward_tiers").notNull().default(sql`'[]'::jsonb`),
+  checkpoints: jsonb("checkpoints")
+    .notNull()
+    .default(sql`'[]'::jsonb`),
+  rewardTiers: jsonb("reward_tiers")
+    .notNull()
+    .default(sql`'[]'::jsonb`),
   rewardsGrantedAt: timestamp("rewards_granted_at", {
     withTimezone: true,
     mode: "string",
@@ -4091,6 +4511,29 @@ export const communityGoalPushLog = pgTable(
   ],
 ).enableRLS();
 
+// Special-event pushes (Champ 5K Day): one row per event, person and kind,
+// claimed before sending so a re-run never pushes twice. Events are code
+// constants (specialEventService.ts), so event_id has no foreign key.
+export const specialEventPushLog = pgTable(
+  "special_event_push_log",
+  {
+    eventId: text("event_id").notNull(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.userId, { onDelete: "cascade" }),
+    kind: text("kind").notNull(),
+    sentAt: timestamp("sent_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.eventId, table.userId, table.kind],
+      name: "special_event_push_log_pkey",
+    }),
+  ],
+).enableRLS();
+
 // Who referred whom. One referrer per person, chosen from real accounts. A
 // referral counts only once `status` is 'qualified' (docs/specs/referrals.md).
 export const referrals = pgTable(
@@ -4110,9 +4553,14 @@ export const referrals = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
       .defaultNow()
       .notNull(),
-    qualifiedAt: timestamp("qualified_at", { withTimezone: true, mode: "string" }),
+    qualifiedAt: timestamp("qualified_at", {
+      withTimezone: true,
+      mode: "string",
+    }),
   },
-  (table) => [index("idx_referrals_referrer").on(table.referrerId, table.status)],
+  (table) => [
+    index("idx_referrals_referrer").on(table.referrerId, table.status),
+  ],
 ).enableRLS();
 
 // Rewards a person has reached. `claimed_at` is set for the ones they collect.
@@ -4129,7 +4577,10 @@ export const referralRewards = pgTable(
     claimedAt: timestamp("claimed_at", { withTimezone: true, mode: "string" }),
   },
   (table) => [
-    primaryKey({ columns: [table.userId, table.rewardCount], name: "referral_rewards_pkey" }),
+    primaryKey({
+      columns: [table.userId, table.rewardCount],
+      name: "referral_rewards_pkey",
+    }),
   ],
 ).enableRLS();
 
@@ -4139,8 +4590,13 @@ export const referralOfferCodes = pgTable(
   "referral_offer_codes",
   {
     code: text("code").primaryKey().notNull(),
-    assignedTo: text("assigned_to").references(() => users.userId, { onDelete: "set null" }),
-    assignedAt: timestamp("assigned_at", { withTimezone: true, mode: "string" }),
+    assignedTo: text("assigned_to").references(() => users.userId, {
+      onDelete: "set null",
+    }),
+    assignedAt: timestamp("assigned_at", {
+      withTimezone: true,
+      mode: "string",
+    }),
   },
   (table) => [index("idx_referral_offer_codes_owner").on(table.assignedTo)],
 ).enableRLS();
@@ -4154,7 +4610,10 @@ export const appleTokenRevocations = pgTable(
     encryptedRefreshToken: text("encrypted_refresh_token").notNull(),
     clientId: text("client_id").notNull(),
     attempts: integer().default(0).notNull(),
-    nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true, mode: "string" })
+    nextAttemptAt: timestamp("next_attempt_at", {
+      withTimezone: true,
+      mode: "string",
+    })
       .defaultNow()
       .notNull(),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
@@ -4163,3 +4622,921 @@ export const appleTokenRevocations = pgTable(
   },
   (table) => [index("idx_apple_token_revocations_due").on(table.nextAttemptAt)],
 ).enableRLS();
+
+// The marketing site's own analytics (mileaday.run): one row per page view or
+// tracked click, written by POST /public/web-events and read only by the
+// admin Website tab (adminWebService). Anonymous by construction: no cookie,
+// no user id, no IP. `visitor` is a hash of (IP, user agent, a salt that
+// changes every UTC day), so a person is one visitor per day and can't be
+// followed across days or tied back to an address.
+export const webEvents = pgTable(
+  "web_events",
+  {
+    id: bigserial({ mode: "number" }).primaryKey().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+    kind: varchar({ length: 8 }).notNull(),
+    path: varchar({ length: 200 }).notNull(),
+    target: varchar({ length: 80 }),
+    referrerHost: varchar("referrer_host", { length: 100 }),
+    utmSource: varchar("utm_source", { length: 60 }),
+    utmMedium: varchar("utm_medium", { length: 60 }),
+    utmCampaign: varchar("utm_campaign", { length: 80 }),
+    visitor: varchar({ length: 24 }).notNull(),
+    device: varchar({ length: 8 }),
+    country: varchar({ length: 2 }),
+  },
+  (table) => [
+    index("idx_web_events_created_at").on(table.createdAt),
+    index("idx_web_events_kind_created_at").on(table.kind, table.createdAt),
+  ],
+).enableRLS();
+
+// ─── Run Plans v2 (Mile A Day+; services/runPlans) ─────────────────────────
+// Every plan change is a PROPOSAL the user decides (run_plan_proposals); the
+// days table only ever moves by applying one (or the user's own settings
+// edit, or the admin's overseer `set_plan` on their own plan). Owner-only:
+// nothing outside services/runPlans and the admin Coach tab reads these.
+
+/** One plan per user at a time (`status = 'active'`); archived plans stay for history. */
+export const runPlans = pgTable(
+  "run_plans",
+  {
+    planId: uuid("plan_id").defaultRandom().primaryKey().notNull(),
+    userId: text("user_id").notNull(),
+    status: text().default("active").notNull(),
+    goals: jsonb().notNull(),
+    targetDate: date("target_date", { mode: "string" }),
+    runsPerWeek: smallint("runs_per_week").notNull(),
+    difficulty: smallint().notNull(),
+    walkMode: text("walk_mode").notNull(),
+    fixedWalkDays: jsonb("fixed_walk_days").default([]).notNull(),
+    coachNotes: text("coach_notes").default("").notNull(),
+    // { easy|long|tempo|intervals|race|walk: shoe_id | null }
+    shoeAssignments: jsonb("shoe_assignments").default({}).notNull(),
+    startDate: date("start_date", { mode: "string" }).notNull(),
+    // The fitness the plan was built from (profile snapshot + derived paces).
+    baseline: jsonb().notNull(),
+    source: text().default("formula").notNull(),
+    lastOpenDate: date("last_open_date", { mode: "string" }),
+    lastNightlyDate: date("last_nightly_date", { mode: "string" }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+    archivedAt: timestamp("archived_at", { withTimezone: true, mode: "string" }),
+    // Flexible plans (Dec 2 2026): { mode, busy_days, patterns, day_notes }; '{}' = fixed, no busy days.
+    schedule: jsonb().default({}).notNull(),
+  },
+  (table) => [
+    uniqueIndex("run_plans_one_active_per_user")
+      .on(table.userId)
+      .where(sql`status = 'active'`),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.userId],
+      name: "run_plans_user_id_fkey",
+    }).onDelete("cascade"),
+    check("run_plans_status_check", sql`status IN ('active', 'archived')`),
+    check("run_plans_runs_per_week_check", sql`runs_per_week BETWEEN 1 AND 7`),
+    check("run_plans_difficulty_check", sql`difficulty BETWEEN 1 AND 4`),
+    check(
+      "run_plans_walk_mode_check",
+      sql`walk_mode IN ('built_in', 'fixed', 'flexible')`,
+    ),
+  ],
+);
+
+/** One row per plan day. `day` = the engine's Day (title, distance, segments[]). */
+export const runPlanDays = pgTable(
+  "run_plan_days",
+  {
+    planId: uuid("plan_id").notNull(),
+    localDate: date("local_date", { mode: "string" }).notNull(),
+    kind: text().notNull(),
+    day: jsonb().notNull(),
+    note: text(),
+    noteSource: text("note_source").default("template").notNull(),
+    version: integer().default(1).notNull(),
+    source: text().default("formula").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.planId, table.localDate],
+      name: "run_plan_days_pkey",
+    }),
+    foreignKey({
+      columns: [table.planId],
+      foreignColumns: [runPlans.planId],
+      name: "run_plan_days_plan_id_fkey",
+    }).onDelete("cascade"),
+  ],
+);
+
+/** The phone's compact fitness profile (never raw samples). */
+export const runFitnessProfiles = pgTable(
+  "run_fitness_profiles",
+  {
+    userId: text("user_id").primaryKey().notNull(),
+    profile: jsonb().notNull(),
+    computedAt: timestamp("computed_at", { withTimezone: true, mode: "string" }),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.userId],
+      name: "run_fitness_profiles_user_id_fkey",
+    }).onDelete("cascade"),
+  ],
+).enableRLS();
+
+/** Every suggested change, from any source; nothing applies without a decision. */
+export const runPlanProposals = pgTable(
+  "run_plan_proposals",
+  {
+    id: uuid().defaultRandom().primaryKey().notNull(),
+    planId: uuid("plan_id").notNull(),
+    userId: text("user_id").notNull(),
+    source: text().notNull(),
+    kind: text().notNull(),
+    status: text().default("pending").notNull(),
+    title: text().notNull(),
+    reason: text().notNull(),
+    goalImpact: jsonb("goal_impact"),
+    // [{ local_date, before, after, before_version }]
+    changes: jsonb().notNull(),
+    checks: jsonb().notNull(),
+    firstDate: date("first_date", { mode: "string" }).notNull(),
+    applyAfterDate: date("apply_after_date", { mode: "string" }),
+    // Formula proposals carry a dedupe key so a re-run doesn't repeat them.
+    dedupeKey: text("dedupe_key"),
+    aiCallId: uuid("ai_call_id"),
+    createdBy: text("created_by"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+    decidedAt: timestamp("decided_at", { withTimezone: true, mode: "string" }),
+    appliedAt: timestamp("applied_at", { withTimezone: true, mode: "string" }),
+    undoUntil: timestamp("undo_until", { withTimezone: true, mode: "string" }),
+    // Claimed by the notification cron (once per proposal).
+    notifiedAt: timestamp("notified_at", { withTimezone: true, mode: "string" }),
+  },
+  (table) => [
+    index("idx_run_plan_proposals_plan_status").on(table.planId, table.status),
+    index("idx_run_plan_proposals_pending_notify")
+      .on(table.firstDate)
+      .where(sql`status = 'pending' AND notified_at IS NULL`),
+    uniqueIndex("run_plan_proposals_dedupe")
+      .on(table.planId, table.dedupeKey)
+      .where(sql`dedupe_key IS NOT NULL`),
+    foreignKey({
+      columns: [table.planId],
+      foreignColumns: [runPlans.planId],
+      name: "run_plan_proposals_plan_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.userId],
+      name: "run_plan_proposals_user_id_fkey",
+    }).onDelete("cascade"),
+    check(
+      "run_plan_proposals_source_check",
+      sql`source IN ('formula', 'apple', 'anthropic', 'overseer', 'user_claude', 'user')`,
+    ),
+    check(
+      "run_plan_proposals_status_check",
+      sql`status IN ('pending', 'scheduled', 'applied', 'declined', 'superseded', 'undone', 'expired')`,
+    ),
+  ],
+);
+
+/** Plan history: every proposal, decision and direct change. */
+export const runPlanHistory = pgTable(
+  "run_plan_history",
+  {
+    id: bigserial({ mode: "number" }).primaryKey().notNull(),
+    planId: uuid("plan_id").notNull(),
+    userId: text("user_id").notNull(),
+    at: timestamp({ withTimezone: true, mode: "string" }).defaultNow().notNull(),
+    event: text().notNull(),
+    source: text(),
+    proposalId: uuid("proposal_id"),
+    summary: text().notNull(),
+    dates: jsonb().default([]).notNull(),
+    detail: jsonb(),
+  },
+  (table) => [
+    index("idx_run_plan_history_plan_at").on(table.planId, table.at),
+    foreignKey({
+      columns: [table.planId],
+      foreignColumns: [runPlans.planId],
+      name: "run_plan_history_plan_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.userId],
+      name: "run_plan_history_user_id_fkey",
+    }).onDelete("cascade"),
+  ],
+);
+
+/** Pre-run check-ins (all fields optional). `text` is read only by the coach model. */
+export const runPlanCheckins = pgTable(
+  "run_plan_checkins",
+  {
+    id: uuid().defaultRandom().primaryKey().notNull(),
+    userId: text("user_id").notNull(),
+    planId: uuid("plan_id").notNull(),
+    localDate: date("local_date", { mode: "string" }).notNull(),
+    timeAvailableMin: smallint("time_available_min"),
+    energy: smallint(),
+    soreness: smallint(),
+    goFurtherMi: doublePrecision("go_further_mi"),
+    text: text(),
+    coachMode: boolean("coach_mode"),
+    proposalId: uuid("proposal_id"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_run_plan_checkins_user_date").on(table.userId, table.localDate),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.userId],
+      name: "run_plan_checkins_user_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.planId],
+      foreignColumns: [runPlans.planId],
+      name: "run_plan_checkins_plan_id_fkey",
+    }).onDelete("cascade"),
+    check("run_plan_checkins_energy_check", sql`energy BETWEEN 0 AND 10`),
+    check("run_plan_checkins_soreness_check", sql`soreness BETWEEN 0 AND 10`),
+  ],
+);
+
+/** Post-run grade (research rule 24), one per plan day. */
+export const runPlanGrades = pgTable(
+  "run_plan_grades",
+  {
+    planId: uuid("plan_id").notNull(),
+    localDate: date("local_date", { mode: "string" }).notNull(),
+    userId: text("user_id").notNull(),
+    workoutId: varchar("workout_id", { length: 255 }),
+    score: smallint().notNull(),
+    completion: smallint().notNull(),
+    // Nullable (Nov 29 2026): no evidence for a part = null, never a free 100.
+    onTarget: smallint("on_target"),
+    consistency: smallint(),
+    source: text().notNull(),
+    summary: text(),
+    summarySource: text("summary_source").default("template").notNull(),
+    inputs: jsonb(),
+    gradedAt: timestamp("graded_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.planId, table.localDate],
+      name: "run_plan_grades_pkey",
+    }),
+    foreignKey({
+      columns: [table.planId],
+      foreignColumns: [runPlans.planId],
+      name: "run_plan_grades_plan_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.userId],
+      name: "run_plan_grades_user_id_fkey",
+    }).onDelete("cascade"),
+    check("run_plan_grades_source_check", sql`source IN ('phone', 'server')`),
+  ],
+);
+
+/**
+ * Post-run effort guess (RPE 1–10) and the runner's correction, one per
+ * workout. The phone computes `raw_guess` from HR samples (never uploaded);
+ * `guess` = raw + the user's calibration offset for `effort_type` at submit
+ * time. Calibration is derived from the rated rows (EWMA). Health-derived.
+ */
+export const runEffortRatings = pgTable(
+  "run_effort_ratings",
+  {
+    id: uuid().defaultRandom().primaryKey().notNull(),
+    userId: text("user_id").notNull(),
+    planId: uuid("plan_id"),
+    workoutId: varchar("workout_id", { length: 255 }).notNull(),
+    localDate: date("local_date", { mode: "string" }).notNull(),
+    runType: text("run_type").notNull(),
+    effortType: text("effort_type").notNull(),
+    features: jsonb().default({}).notNull(),
+    rawGuess: doublePrecision("raw_guess").notNull(),
+    offsetApplied: doublePrecision("offset_applied").default(0).notNull(),
+    guess: smallint().notNull(),
+    userRating: smallint("user_rating"),
+    ratedAt: timestamp("rated_at", { withTimezone: true, mode: "string" }),
+    /** The runner's own words about the run (Dec 6 2026): how it felt, why they stopped. */
+    note: text("note"),
+    notedAt: timestamp("noted_at", { withTimezone: true, mode: "string" }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("run_effort_ratings_user_workout").on(table.userId, table.workoutId),
+    index("idx_run_effort_ratings_user_date").on(table.userId, table.localDate),
+    index("idx_run_effort_ratings_user_type_rated")
+      .on(table.userId, table.effortType, table.ratedAt)
+      .where(sql`user_rating IS NOT NULL`),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.userId],
+      name: "run_effort_ratings_user_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.planId],
+      foreignColumns: [runPlans.planId],
+      name: "run_effort_ratings_plan_id_fkey",
+    }).onDelete("cascade"),
+    check("run_effort_ratings_effort_type_check", sql`effort_type IN ('easy', 'long', 'quality')`),
+    check("run_effort_ratings_raw_guess_check", sql`raw_guess BETWEEN 1 AND 10`),
+    check("run_effort_ratings_guess_check", sql`guess BETWEEN 1 AND 10`),
+    check("run_effort_ratings_user_rating_check", sql`user_rating IS NULL OR user_rating BETWEEN 1 AND 10`),
+  ],
+).enableRLS();
+
+/**
+ * A plan run's 15 s series (HR, speed, incline, cadence, targets, coach cues) and what the phone
+ * derived from it (contract v3 §2), one row per plan day. Kept server-side so the coach can be
+ * re-analysed; the derived block also rides the grade's inputs. Health-derived; cascades with the
+ * plan and the user.
+ */
+export const runPlanRunSeries = pgTable(
+  "run_plan_run_series",
+  {
+    planId: uuid("plan_id").notNull(),
+    userId: text("user_id").notNull(),
+    localDate: date("local_date", { mode: "string" }).notNull(),
+    workoutId: varchar("workout_id", { length: 255 }),
+    prescriptionVersion: integer("prescription_version"),
+    series: jsonb(),
+    derived: jsonb(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.planId, table.localDate], name: "run_plan_run_series_pkey" }),
+    index("idx_run_plan_run_series_user_date").on(table.userId, table.localDate),
+    foreignKey({
+      columns: [table.planId],
+      foreignColumns: [runPlans.planId],
+      name: "run_plan_run_series_plan_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.userId],
+      name: "run_plan_run_series_user_id_fkey",
+    }).onDelete("cascade"),
+  ],
+).enableRLS();
+
+/**
+ * Every AI Coach call: Apple calls uploaded by the phone, Anthropic calls
+ * recorded by the server with tokens and cost. Health-derived: admins only,
+ * swept after 90 days (`sweepAiCallLogs`).
+ */
+export const coachAiCalls = pgTable(
+  "coach_ai_calls",
+  {
+    id: uuid().defaultRandom().primaryKey().notNull(),
+    userId: text("user_id").notNull(),
+    provider: text().notNull(),
+    kind: text().notNull(),
+    trigger: text(),
+    model: text(),
+    clientCallId: text("client_call_id"),
+    startedAt: timestamp("started_at", { withTimezone: true, mode: "string" }),
+    latencyMs: integer("latency_ms"),
+    input: text(),
+    output: text(),
+    toolCalls: jsonb("tool_calls"),
+    tokensIn: integer("tokens_in"),
+    tokensOut: integer("tokens_out"),
+    tokensCached: integer("tokens_cached"),
+    tokensCacheWrite: integer("tokens_cache_write"),
+    costUsd: doublePrecision("cost_usd"),
+    error: text(),
+    dailyLimitHit: boolean("daily_limit_hit").default(false).notNull(),
+    proposalIds: jsonb("proposal_ids").default([]).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("idx_coach_ai_calls_created").on(table.createdAt),
+    index("idx_coach_ai_calls_user_created").on(table.userId, table.createdAt),
+    uniqueIndex("coach_ai_calls_client_id")
+      .on(table.userId, table.clientCallId)
+      .where(sql`client_call_id IS NOT NULL`),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.userId],
+      name: "coach_ai_calls_user_id_fkey",
+    }).onDelete("cascade"),
+    check("coach_ai_calls_provider_check", sql`provider IN ('apple', 'anthropic')`),
+  ],
+).enableRLS();
+
+/** Per-user AI Coach mode (no row = 'apple'), set from the admin site. */
+export const coachSettings = pgTable(
+  "coach_settings",
+  {
+    userId: text("user_id").primaryKey().notNull(),
+    aiMode: text("ai_mode").default("apple").notNull(),
+    userOptOut: boolean("user_opt_out").default(false).notNull(),
+    anthropicConsentAt: timestamp("anthropic_consent_at", {
+      withTimezone: true,
+      mode: "string",
+    }),
+    lastAnthropicRunAt: timestamp("last_anthropic_run_at", {
+      withTimezone: true,
+      mode: "string",
+    }),
+    updatedBy: text("updated_by"),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.userId],
+      name: "coach_settings_user_id_fkey",
+    }).onDelete("cascade"),
+    check("coach_settings_ai_mode_check", sql`ai_mode IN ('off', 'apple', 'anthropic')`),
+  ],
+);
+
+/** Small global switches (key → jsonb value). Run Plans uses `coach`. */
+export const appSettings = pgTable("app_settings", {
+  key: text().primaryKey().notNull(),
+  value: jsonb().notNull(),
+  updatedBy: text("updated_by"),
+  updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" })
+    .defaultNow()
+    .notNull(),
+});
+
+/** Anthropic spend per calendar month (UTC), the counter that stops at the cap. */
+export const coachSpendMonthly = pgTable("coach_spend_monthly", {
+  month: varchar({ length: 7 }).primaryKey().notNull(),
+  spentUsd: doublePrecision("spent_usd").default(0).notNull(),
+  calls: integer().default(0).notNull(),
+  warnedLowAt: timestamp("warned_low_at", { withTimezone: true, mode: "string" }),
+  warnedHighAt: timestamp("warned_high_at", { withTimezone: true, mode: "string" }),
+  stoppedAt: timestamp("stopped_at", { withTimezone: true, mode: "string" }),
+  updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" })
+    .defaultNow()
+    .notNull(),
+});
+
+/** Review notes from the overseer (admin's Claude) or an admin, shown on the Coach tab. */
+export const coachReviewNotes = pgTable(
+  "coach_review_notes",
+  {
+    id: uuid().defaultRandom().primaryKey().notNull(),
+    userId: text("user_id"),
+    planId: uuid("plan_id"),
+    proposalId: uuid("proposal_id"),
+    body: text().notNull(),
+    status: text().default("open").notNull(),
+    source: text().default("admin").notNull(),
+    authorId: text("author_id"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true, mode: "string" }),
+  },
+  (table) => [
+    index("idx_coach_review_notes_status").on(table.status, table.createdAt),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.userId],
+      name: "coach_review_notes_user_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.authorId],
+      foreignColumns: [users.userId],
+      name: "coach_review_notes_author_id_fkey",
+    }).onDelete("set null"),
+    check("coach_review_notes_status_check", sql`status IN ('open', 'resolved')`),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// Run Clubs (docs/specs/run-clubs.md). A club is a container: members, roles
+// and settings. Ownership is the `owner` ROLE in club_members, never a column
+// here, so any club can have co-owners. Nothing is hard-deleted: a club is
+// archived, a membership moves to `left`/`removed`/`banned`.
+// ---------------------------------------------------------------------------
+export const clubs = pgTable(
+  "clubs",
+  {
+    clubId: varchar("club_id", { length: 32 })
+      .default(sql`replace((gen_random_uuid())::text, '-'::text, ''::text)`)
+      .primaryKey()
+      .notNull(),
+    // The link (`mileaday.run/c/<slug>`) and QR code. Permanent once issued:
+    // a renamed club keeps its slug so printed posters keep working.
+    slug: text().notNull(),
+    name: text().notNull(),
+    description: text().default("").notNull(),
+    avatarUrl: text("avatar_url"),
+    bannerUrl: text("banner_url"),
+    tags: text()
+      .array()
+      .default(sql`'{}'::text[]`)
+      .notNull(),
+    style: text().notNull(),
+    activity: text().notNull(),
+    joinPolicy: text("join_policy").notNull(),
+    visibility: text().default("public").notNull(),
+    membersCanInvite: boolean("members_can_invite").default(false).notNull(),
+    // Whether plain members may post messages in the club's Updates. Owners
+    // and admins always can; replies and votes are open to every member.
+    membersCanPost: boolean("members_can_post").default(true).notNull(),
+    homeLabel: text("home_label"),
+    homeLat: doublePrecision("home_lat"),
+    homeLng: doublePrecision("home_lng"),
+    timezone: text(),
+    createdBy: text("created_by"),
+    isPartner: boolean("is_partner").default(false).notNull(),
+    isOfficial: boolean("is_official").default(false).notNull(),
+    // NULL = no cap (the official club).
+    memberCap: integer("member_cap"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+    archivedAt: timestamp("archived_at", { withTimezone: true, mode: "string" }),
+  },
+  (table) => [
+    uniqueIndex("uq_clubs_slug").on(table.slug),
+    index("idx_clubs_browse").on(table.visibility, table.archivedAt),
+    foreignKey({
+      columns: [table.createdBy],
+      foreignColumns: [users.userId],
+      name: "clubs_created_by_fkey",
+    }).onDelete("set null"),
+    check(
+      "clubs_style_check",
+      sql`style IN ('in_person', 'virtual', 'anytime')`,
+    ),
+    check("clubs_activity_check", sql`activity IN ('run', 'walk', 'both')`),
+    check(
+      "clubs_join_policy_check",
+      sql`join_policy IN ('open', 'request', 'invite_only')`,
+    ),
+    check("clubs_visibility_check", sql`visibility IN ('public', 'unlisted')`),
+  ],
+);
+
+export const clubMembers = pgTable(
+  "club_members",
+  {
+    clubId: varchar("club_id", { length: 32 }).notNull(),
+    userId: text("user_id").notNull(),
+    role: text().default("member").notNull(),
+    // active: in the club. pending: asked to join. invited: asked by the club.
+    // left / removed / banned keep the row so a ban holds and history survives.
+    status: text().notNull(),
+    muted: boolean().default(false).notNull(),
+    // Opt-in "someone posted in this club" push. Off unless the member asks.
+    postAlerts: boolean("post_alerts").default(false).notNull(),
+    invitedBy: text("invited_by"),
+    // When they last became `active`. NULL until then.
+    joinedAt: timestamp("joined_at", { withTimezone: true, mode: "string" }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.clubId, table.userId],
+      name: "club_members_pkey",
+    }),
+    index("idx_club_members_user").on(table.userId, table.status),
+    index("idx_club_members_club_status").on(
+      table.clubId,
+      table.status,
+      table.joinedAt,
+    ),
+    foreignKey({
+      columns: [table.clubId],
+      foreignColumns: [clubs.clubId],
+      name: "club_members_club_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.userId],
+      name: "club_members_user_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.invitedBy],
+      foreignColumns: [users.userId],
+      name: "club_members_invited_by_fkey",
+    }).onDelete("set null"),
+    check("club_members_role_check", sql`role IN ('owner', 'admin', 'member')`),
+    check(
+      "club_members_status_check",
+      sql`status IN ('active', 'pending', 'invited', 'left', 'removed', 'banned')`,
+    ),
+  ],
+);
+
+// Abuse reports on a club (App Store Guideline 1.2). Same shape and reasons as
+// post_reports; one per (club, reporter).
+export const clubReports = pgTable(
+  "club_reports",
+  {
+    id: uuid().defaultRandom().primaryKey().notNull(),
+    clubId: varchar("club_id", { length: 32 }).notNull(),
+    reporterId: text("reporter_id").notNull(),
+    reason: text().notNull(),
+    details: text(),
+    status: text().default("open").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("club_reports_dedupe_idx").on(table.clubId, table.reporterId),
+    index("idx_club_reports_status").on(table.status, table.createdAt),
+    foreignKey({
+      columns: [table.clubId],
+      foreignColumns: [clubs.clubId],
+      name: "club_reports_club_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.reporterId],
+      foreignColumns: [users.userId],
+      name: "club_reports_reporter_id_fkey",
+    }).onDelete("cascade"),
+    check(
+      "club_reports_reason_check",
+      sql`reason IN ('spam', 'nudity', 'harassment', 'violence', 'other')`,
+    ),
+  ],
+);
+
+// A post shared INTO a club. The post stays its author's own post, on their
+// own feed; this row only extends who may see it to the club's members. A row
+// is the author's choice; `removed_at` is the club staff's, and is kept so the
+// author can't put a removed post straight back.
+export const clubPosts = pgTable(
+  "club_posts",
+  {
+    clubId: varchar("club_id", { length: 32 }).notNull(),
+    postId: uuid("post_id").notNull(),
+    sharedBy: text("shared_by"),
+    sharedAt: timestamp("shared_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+    removedAt: timestamp("removed_at", { withTimezone: true, mode: "string" }),
+    removedBy: text("removed_by"),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.clubId, table.postId],
+      name: "club_posts_pkey",
+    }),
+    index("idx_club_posts_feed").on(table.clubId, table.sharedAt.desc()),
+    index("idx_club_posts_post").on(table.postId),
+    foreignKey({
+      columns: [table.clubId],
+      foreignColumns: [clubs.clubId],
+      name: "club_posts_club_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.postId],
+      foreignColumns: [posts.postId],
+      name: "club_posts_post_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.sharedBy],
+      foreignColumns: [users.userId],
+      name: "club_posts_shared_by_fkey",
+    }).onDelete("set null"),
+    foreignKey({
+      columns: [table.removedBy],
+      foreignColumns: [users.userId],
+      name: "club_posts_removed_by_fkey",
+    }).onDelete("set null"),
+  ],
+);
+
+// Club Updates (docs/specs/run-clubs.md § Updates): what a club says to
+// itself. One row is a message, an announcement or a poll. Announcements and
+// polls are written by owners and admins; a message by any member the club
+// lets post. Soft-deleted only, so a reported message can still be reviewed.
+export const clubMessages = pgTable(
+  "club_messages",
+  {
+    messageId: uuid("message_id").defaultRandom().primaryKey().notNull(),
+    clubId: varchar("club_id", { length: 32 }).notNull(),
+    userId: text("user_id").notNull(),
+    kind: text().default("message").notNull(),
+    // What an announcement is about, so the app can say "Run cancelled"
+    // without parsing the words. NULL = a plain announcement.
+    notice: text(),
+    body: text().default("").notNull(),
+    // A bare /uploads/posts/ path (signed at read), e.g. a flyer.
+    imageUrl: text("image_url"),
+    // width / height, so the app lays the picture out before it loads.
+    imageAspect: doublePrecision("image_aspect"),
+    pollMulti: boolean("poll_multi").default(false).notNull(),
+    pollClosesAt: timestamp("poll_closes_at", { withTimezone: true, mode: "string" }),
+    pinnedAt: timestamp("pinned_at", { withTimezone: true, mode: "string" }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+    deletedAt: timestamp("deleted_at", { withTimezone: true, mode: "string" }),
+    // Set when an owner or admin took down someone else's message.
+    removedBy: text("removed_by"),
+  },
+  (table) => [
+    index("idx_club_messages_club").on(table.clubId, table.createdAt.desc()),
+    index("idx_club_messages_image").on(table.imageUrl),
+    foreignKey({
+      columns: [table.clubId],
+      foreignColumns: [clubs.clubId],
+      name: "club_messages_club_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.userId],
+      name: "club_messages_user_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.removedBy],
+      foreignColumns: [users.userId],
+      name: "club_messages_removed_by_fkey",
+    }).onDelete("set null"),
+    check(
+      "club_messages_kind_check",
+      sql`kind IN ('message', 'announcement', 'poll')`,
+    ),
+    check(
+      "club_messages_notice_check",
+      sql`notice IS NULL OR notice IN ('cancelled', 'changed')`,
+    ),
+  ],
+);
+
+export const clubPollOptions = pgTable(
+  "club_poll_options",
+  {
+    optionId: uuid("option_id").defaultRandom().primaryKey().notNull(),
+    messageId: uuid("message_id").notNull(),
+    position: integer().notNull(),
+    label: text().notNull(),
+  },
+  (table) => [
+    uniqueIndex("uq_club_poll_options_position").on(table.messageId, table.position),
+    foreignKey({
+      columns: [table.messageId],
+      foreignColumns: [clubMessages.messageId],
+      name: "club_poll_options_message_id_fkey",
+    }).onDelete("cascade"),
+  ],
+);
+
+export const clubPollVotes = pgTable(
+  "club_poll_votes",
+  {
+    optionId: uuid("option_id").notNull(),
+    userId: text("user_id").notNull(),
+    messageId: uuid("message_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.optionId, table.userId],
+      name: "club_poll_votes_pkey",
+    }),
+    index("idx_club_poll_votes_message").on(table.messageId, table.userId),
+    foreignKey({
+      columns: [table.optionId],
+      foreignColumns: [clubPollOptions.optionId],
+      name: "club_poll_votes_option_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.messageId],
+      foreignColumns: [clubMessages.messageId],
+      name: "club_poll_votes_message_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.userId],
+      name: "club_poll_votes_user_id_fkey",
+    }).onDelete("cascade"),
+  ],
+);
+
+export const clubMessageReplies = pgTable(
+  "club_message_replies",
+  {
+    replyId: uuid("reply_id").defaultRandom().primaryKey().notNull(),
+    messageId: uuid("message_id").notNull(),
+    userId: text("user_id").notNull(),
+    content: text().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+    deletedAt: timestamp("deleted_at", { withTimezone: true, mode: "string" }),
+    removedBy: text("removed_by"),
+  },
+  (table) => [
+    index("idx_club_message_replies_message").on(table.messageId, table.createdAt),
+    foreignKey({
+      columns: [table.messageId],
+      foreignColumns: [clubMessages.messageId],
+      name: "club_message_replies_message_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.userId],
+      name: "club_message_replies_user_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.removedBy],
+      foreignColumns: [users.userId],
+      name: "club_message_replies_removed_by_fkey",
+    }).onDelete("set null"),
+  ],
+);
+
+// Abuse reports on a club message or a reply to one (App Store Guideline
+// 1.2). `target_id` is the message's or the reply's id; one per reporter.
+export const clubMessageReports = pgTable(
+  "club_message_reports",
+  {
+    id: uuid().defaultRandom().primaryKey().notNull(),
+    messageId: uuid("message_id").notNull(),
+    targetType: text("target_type").notNull(),
+    targetId: uuid("target_id").notNull(),
+    reporterId: text("reporter_id").notNull(),
+    reason: text().notNull(),
+    details: text(),
+    status: text().default("open").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("club_message_reports_dedupe_idx").on(table.targetId, table.reporterId),
+    index("idx_club_message_reports_status").on(table.status, table.createdAt),
+    index("idx_club_message_reports_reporter").on(table.reporterId, table.targetId),
+    foreignKey({
+      columns: [table.messageId],
+      foreignColumns: [clubMessages.messageId],
+      name: "club_message_reports_message_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.reporterId],
+      foreignColumns: [users.userId],
+      name: "club_message_reports_reporter_id_fkey",
+    }).onDelete("cascade"),
+    check(
+      "club_message_reports_target_check",
+      sql`target_type IN ('message', 'reply')`,
+    ),
+    check(
+      "club_message_reports_reason_check",
+      sql`reason IN ('spam', 'nudity', 'harassment', 'violence', 'other')`,
+    ),
+  ],
+);

@@ -743,6 +743,125 @@
       "when": 1794030520862,
       "tag": "0105_community_goals_and_referrals",
       "breakpoints": true
+    },
+    {
+      "idx": 106,
+      "version": "7",
+      "when": 1794267147165,
+      "tag": "0106_comment_stickers",
+      "breakpoints": true
+    },
+    {
+      "idx": 107,
+      "version": "7",
+      "when": 1794269784592,
+      "tag": "0107_special_event_push_log",
+      "breakpoints": true
+    },
+    {
+      "idx": 108,
+      "version": "7",
+      "when": 1794347458555,
+      "tag": "0108_web_events",
+      "breakpoints": true
+    },
+    {
+      "idx": 109,
+      "version": "7",
+      "when": 1795290005497,
+      "tag": "0109_buddy_tracking_alert",
+      "breakpoints": true
+    },
+    {
+      "idx": 110,
+      "version": "7",
+      "when": 1795465907101,
+      "tag": "0110_buddy_walks_v2",
+      "breakpoints": true
+    },
+    {
+      "idx": 111,
+      "version": "7",
+      "when": 1795637920265,
+      "tag": "0111_run_plans_v2",
+      "breakpoints": true
+    },
+    {
+      "idx": 112,
+      "version": "7",
+      "when": 1795640148530,
+      "tag": "0112_coach_mcp",
+      "breakpoints": true
+    },
+    {
+      "idx": 113,
+      "version": "7",
+      "when": 1795648669027,
+      "tag": "0113_laundry",
+      "breakpoints": true
+    },
+    {
+      "idx": 114,
+      "version": "7",
+      "when": 1795668849006,
+      "tag": "0114_run_effort_ratings",
+      "breakpoints": true
+    },
+    {
+      "idx": 115,
+      "version": "7",
+      "when": 1795964140264,
+      "tag": "0115_run_plan_run_series",
+      "breakpoints": true
+    },
+    {
+      "idx": 116,
+      "version": "7",
+      "when": 1796246314730,
+      "tag": "0116_run_plan_schedule",
+      "breakpoints": true
+    },
+    {
+      "idx": 117,
+      "version": "7",
+      "when": 1796494004288,
+      "tag": "0117_dashing_talos",
+      "breakpoints": true
+    },
+    {
+      "idx": 118,
+      "version": "7",
+      "when": 1796496051192,
+      "tag": "0118_last_lionheart",
+      "breakpoints": true
+    },
+    {
+      "idx": 119,
+      "version": "7",
+      "when": 1796499479671,
+      "tag": "0119_run_clubs",
+      "breakpoints": true
+    },
+    {
+      "idx": 120,
+      "version": "7",
+      "when": 1796502627435,
+      "tag": "0120_bored_colossus",
+      "breakpoints": true
+    },
+    {
+      "idx": 121,
+      "version": "7",
+      "when": 1796509539711,
+      "tag": "0121_club_updates",
+      "breakpoints": true
+    },
+    {
+      "idx": 122,
+      "version": "7",
+      "when": 1796583962082,
+      "tag": "0122_bouncy_gladiator",
+      "breakpoints": true
     }
   ]
 }

@@ -108,6 +108,11 @@ jobs:
       - name: Admin network check
         run: node scripts/admin-network-check.mjs
 
+      # The site's own analytics: anonymous daily visitor hashes, bots and
+      # junk dropped, and the Website tab's totals as deltas.
+      - name: Web analytics check
+        run: node scripts/web-analytics-check.mjs
+
       # The competition a post carries. `CompetitionFlairRow` was removed for
       # announcing a closed group to the poster's whole circle unasked; the
       # opt-in replacement is only as good as its gate. Every failure is
@@ -131,6 +136,27 @@ jobs:
       # would wipe other people's miles) and the per-viewer history hide.
       - name: Buddy live join/leave/cancel/hide check
         run: node scripts/buddy-live-check.mjs
+      # A walker whose phone never started (or stopped) recording is told so,
+      # once per silence; the reporting walker and finished walkers never are.
+      - name: Buddy not-recording alert check
+        run: node scripts/buddy-tracking-alert-check.mjs
+      # The buddy picker's "walks together" and "active N days ago": the
+      # partners rule, counted workouts only, and private workouts stay null.
+      - name: Buddy invite candidates check
+        run: node scripts/buddy-candidates-check.mjs
+      # The lock-screen countdown: APNs liveactivity shape, who may register,
+      # countdown on start (never to the starter), end on the first report,
+      # end on leave; and the Watch/phone reporting device.
+      - name: Buddy live activity + reporting device check
+        run: node scripts/buddy-live-activity-check.mjs
+      # "Tell me when they're out": friends only, opt-in, once a day, presence
+      # and blocks and the buddy switch all respected.
+      - name: Buddy out-alert check
+        run: node scripts/buddy-out-alert-check.mjs
+      # Nearby over Bluetooth: tokens resolve only to friends, never strangers,
+      # blocks hide, presence is symmetric, cleared tokens stop resolving.
+      - name: Buddy nearby check
+        run: node scripts/buddy-nearby-check.mjs
       # Live routes are the one place a position leaves the phone mid-walk. A
       # hole here is a privacy bug nobody sees, so every door is pinned: the
       # opt-in, reciprocity, blocks, stealth, maps-off, and deletion on finish.
@@ -140,6 +166,11 @@ jobs:
       # and rewards that go out once and stay.
       - name: Community goal check
         run: node scripts/community-goal-check.mjs
+      # Special events (Champ 5K Day): the day's walks add up to the medal,
+      # nothing else earns it, it is never revoked, the view is self-only, and
+      # extra workouts reach friends by default only when long or fast.
+      - name: Special event check
+        run: node scripts/special-event-check.mjs
       # Referrals: real accounts only, a verified walker before anything counts,
       # rewards once each, and offer codes that only ever reach one person.
       - name: Referral check
@@ -176,6 +207,10 @@ jobs:
       # management is admin-only and never returns the stored hash.
       - name: Desk display check
         run: node scripts/display-check.mjs
+      - name: Laundry engine check
+        run: node scripts/laundry-check.mjs
+      - name: Laundry check
+        run: node scripts/laundry-db-check.mjs
       # The phone remote's live preview runs a copy of the desk's own code;
       # it must match desk/firmware/mad (desk/sync-preview.sh).
       - name: Desk preview code in sync
@@ -294,6 +329,16 @@ jobs:
       # claim — all of which fail as a plausible number or a missing push.
       - name: Weekly recap check
         run: node scripts/weekly-recap-check.mjs
+      # Year in Miles: a year of numbers people post. Pins every figure on a
+      # seeded year (counted miles only, the local-year edge, blocked people
+      # never named, solo lobbies not buddy walks) and the January 1 gate.
+      - name: Year in review check
+        run: node scripts/year-in-review-check.mjs
+      # The January 1 push: fires once a year, so nobody would notice a wrong
+      # hour, a missing claim (a phone rung hourly for a week) or a missing
+      # device gate until it happened. Pinned against seeded timezones.
+      - name: Year in Miles push check
+        run: node scripts/year-in-miles-push-check.mjs
       # MetricKit crash/hang upload: the app's only crash reporter. A row
       # that never lands, an untrimmed megabyte payload, a looping client
       # past the daily cap, a retry stored twice or a signature that stops
@@ -351,6 +396,11 @@ jobs:
       # silent and idempotent. A medal nobody gets is reported by nobody.
       - name: Badge recalibrate check
         run: node scripts/badge-recalibrate-check.mjs
+      # The secret "Good Girl" medal: earned only by finishing a completed
+      # buddy walk with Posey (never by her), left out of the public catalog,
+      # and it owns the Posey companion skin.
+      - name: Posey badge check
+        run: node scripts/posey-badge-check.mjs
 
       # An auto card is DATA, never a picture: accepted with no media, served
       # as auto to live-card builds and as an ordinary post to older ones.
@@ -390,6 +440,10 @@ jobs:
       # with signed urls and no extra columns.
       - name: Showcase photos check
         run: node scripts/showcase-check.mjs
+      # Sticker comments: the id is served to the thread and the feed preview,
+      # and the stand-in text keeps them readable on shipped apps.
+      - name: Comment sticker check
+        run: node scripts/comment-sticker-check.mjs
       # Mile A Day+: what we do with an Apple-VERIFIED transaction. Founding
       # Runners by signup date; a subscription is Plus until expiry (renewing
       # ⇒ 1-day grace), re-posts idempotent, never rolled back by an older
@@ -420,6 +474,49 @@ jobs:
       # a too-powerful role refused outright.
       - name: MCP connector check
         run: node scripts/mcp-check.mjs
+      # Run Plans v2: the engine's research rules (spike guard + no back-to-back
+      # hard days are HARD; ramp, taper, cutback, missed days, walk modes,
+      # check-in tweaks, grade, notification timing), proposals NEVER
+      # auto-apply (formula pass, open, upload hook, nightly), the apply /
+      # after-run / decline / undo lifecycle, Plus + ai_mode gating, the
+      # Anthropic $48 stop with a mocked client, the 90-day AI log sweep, and
+      # overseer set_plan only with confirmed_in_chat on the admin's own plan.
+      - name: Run Plans v2 check
+        run: node scripts/run-plans-v2-check.mjs
+      # Flexible plans (Dec 2 2026): the rest bank (caps, earn rates, missed
+      # days), busy days + rest / busy / no_hard patterns in the generator,
+      # flexOptions (never two hard days in a row, the Wednesday case, drop
+      # order, make-up capped, every option passes validateChanges), pick =
+      # a flex_pick proposal applied at once (undo restores), propose pending,
+      # patterns / day notes, grade segments_override accepted / rejected.
+      - name: Run Plans flexible-plan check
+        run: node scripts/run-plans-flex-check.mjs
+      # Overseer tools on the admin connector (list_run_plans, get_run_plan_detail,
+      # get_coach_calls, review_note, propose_plan_change, set_plan) through the
+      # MCP SDK: non-admins refused by every tool, read-only sign-ins can't
+      # write, set_plan only with confirmed_in_chat + summary on the admin's own
+      # plan, propose stays pending, notes saved, every call audited.
+      - name: Overseer tools check
+        run: node scripts/overseer-check.mjs
+      # Coach MCP (src/coachMcp, the runner's own Claude at mileaday.run/mcp):
+      # the full OAuth sign-in through the website's own rewrite table
+      # (website/next.config.mjs), Plus checked at sign-in, refresh and every
+      # call, tools scoped to the signed-in runner, propose_change PENDING only
+      # (source user_claude), and neither connector accepting the other's tokens.
+      - name: Coach MCP check
+        run: node scripts/coach-mcp-check.mjs
+      # Run Clubs (clubService.ts): Plus to create, the join and owned limits
+      # (official and partner clubs exempt), every join policy, the role table,
+      # bans and blocks, the member-scoped leaderboard and stats, one report per
+      # person, a successor owner before an account is deleted, and the
+      # insert-only official club seed.
+      - name: Run Clubs check
+        run: node scripts/clubs-check.mjs
+      # Club Updates (clubUpdatesService.ts): who may post a message, an
+      # announcement or a poll, votes, replies, pins, what blocks, bans and a
+      # viewer's own reports hide, and the three pushes.
+      - name: Club Updates check
+        run: node scripts/club-updates-check.mjs
 
   website:
     name: Website (lint + build)

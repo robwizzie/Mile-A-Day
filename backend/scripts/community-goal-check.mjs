@@ -12,6 +12,8 @@
  *   5. The stored total never falls.
  *   6. Rewards need enough qualifying days, go out once, and survive a deletion.
  *   7. The route is self-only and reports a null goal between goals.
+ *   8. The day-by-day totals count by the same rule, run in order, and pace
+ *      each day's end against a steady share of the target.
  *
  * Usage (same env as ci-smoke):
  *   DATABASE_URL=... node scripts/community-goal-check.mjs
@@ -33,6 +35,8 @@ import {
   seedCommunityGoals,
   walkersToday,
   clearWalkersTodayCache,
+  goalDaily,
+  COMMUNITY_GOALS,
 } from "../dist/services/communityGoalService.js";
 
 const db = PostgresService.getInstance();
@@ -230,6 +234,22 @@ try {
   check("a strong pace names the finish day", fast.projected_finish, "2026-12-16");
   check("a strong pace needs nobody extra", fast.walkers_needed, null);
   check("the first days don't project", goalPace({ target_miles: 310, starts_on: "2026-12-01", ends_on: "2026-12-31" }, 9, "2026-12-02", 5).projected_miles, null);
+  // With the reader's clock, today counts as the part of it that's gone:
+  // noon on day 3 is 2.5 days, not 3, so the rate isn't understated.
+  const dec = { target_miles: 310, starts_on: "2026-12-01", ends_on: "2026-12-31" };
+  const noonDec3 = Date.parse("2026-12-03T12:00:00Z");
+  const steadyNow = goalPace(dec, 25, "2026-12-03", 5, noonDec3);
+  check("a clock-aware rate counts the part-day", steadyNow.projected_miles, 310);
+  check("a clock-aware rate that's on time needs nobody", steadyNow.walkers_needed, null);
+  check("whole days would have called the same total short", goalPace(dec, 25, "2026-12-03", 5).walkers_needed > 0, true);
+  const shortNow = goalPace(dec, 20, "2026-12-03", 5, noonDec3);
+  check("a clock-aware gap asks for fewer people", shortNow.walkers_needed, 2);
+  check("whole days asked for more", goalPace(dec, 20, "2026-12-03", 5).walkers_needed, 3);
+  check(
+    "a clock outside the goal falls back to whole days",
+    goalPace(dec, 20, "2026-12-03", 5, Date.parse("2027-02-01T00:00:00Z")).walkers_needed,
+    3,
+  );
 
   // The website's view, and the win-back that mentions the goal.
   const publicGoal = (await getPublicCommunityGoal()).goal;
@@ -277,6 +297,25 @@ try {
   check("the app is told who walked today", typeof (await getCommunityGoalForUser(EARNER)).goal.walkers_today, "number");
   check("so is the website", typeof (await getPublicCommunityGoal()).goal.walkers_today, "number");
 
+  // Day by day: same counting rule, a running total, a steady-pace mark.
+  clearWalkersTodayCache();
+  const dailyBefore = await goalDaily(goal);
+  const quietDay = inWindow(7);
+  await walk(SHORT, quietDay, 2);
+  await walk(SHORT, quietDay, 4, { source: "manual" });
+  clearWalkersTodayCache();
+  const daily = await goalDaily(goal);
+  const at = (rows, day) => rows.find((r) => r.day === day);
+  const length = Math.round((Date.parse(END) - Date.parse(START)) / 86_400_000) + 1;
+  check("the days start at the goal's start", daily[0].day, START);
+  check("and run through today", daily.some((r) => r.day === iso(0)), true);
+  check("a day gains only its counted miles", Math.round((at(daily, quietDay).miles - at(dailyBefore, quietDay).miles) * 10) / 10, 2);
+  check("the running total never falls", daily.every((r, i) => i === 0 || r.total >= daily[i - 1].total), true);
+  check("the running total is the sum of the days", daily.at(-1).total, Math.round(daily.reduce((n, r) => n + r.miles, 0) * 10) / 10);
+  check("each day's end is paced against a steady share", at(daily, quietDay).on_pace, Math.round(((TARGET * (daily.findIndex((r) => r.day === quietDay) + 1)) / length) * 10) / 10);
+  check("the app gets the days", (await getCommunityGoalForUser(EARNER)).goal.daily.length, daily.length);
+  check("so does the website", (await getPublicCommunityGoal()).goal.daily.length, daily.length);
+
   // Rewards can still change before a goal starts, and never after.
   const SEEDED = "coast-to-coast-2026";
   await seedCommunityGoals();
@@ -296,6 +335,38 @@ try {
   };
   check("a goal that hasn't started takes the new rewards", (await tiersAfterSeed("CURRENT_DATE + 10")).length, 4);
   check("a goal that has started keeps its rewards", (await tiersAfterSeed("CURRENT_DATE"))[0].badge_id, "old");
+  // Copy follows the catalog even once the goal is running (rewards don't).
+  await db.query(
+    `UPDATE community_goals SET description = 'Every mile we walk', reward_tiers = $2::jsonb, starts_on = CURRENT_DATE
+      WHERE goal_id = $1`,
+    [SEEDED, stale],
+  );
+  await seedCommunityGoals();
+  const [synced] = await db.query(`SELECT description, reward_tiers FROM community_goals WHERE goal_id = $1`, [SEEDED]);
+  check("a running goal takes the new description", synced.description.includes("walk or run"), true);
+  check("and still keeps its rewards", synced.reward_tiers[0].badge_id, "old");
+
+  // ...except the catalog may make a running goal EASIER (same tiers, lower days), never harder.
+  const catalog = COMMUNITY_GOALS.find((g) => g.goalId === SEEDED).rewardTiers;
+  const withDays = (f) => JSON.stringify(catalog.map((t, i) => ({ ...t, days: f(t, i) })));
+  const tiersFrom = async (stored, granted = false) => {
+    await db.query(
+      `UPDATE community_goals SET reward_tiers = $2::jsonb, starts_on = CURRENT_DATE,
+              rewards_granted_at = ${granted ? "NOW()" : "NULL"} WHERE goal_id = $1`,
+      [SEEDED, stored],
+    );
+    await seedCommunityGoals();
+    const [row] = await db.query(`SELECT reward_tiers FROM community_goals WHERE goal_id = $1`, [SEEDED]);
+    return row.reward_tiers.map((t) => t.days).join(",");
+  };
+  const catalogDays = catalog.map((t) => t.days).join(",");
+  const harder = withDays((t) => t.days + 10);
+  check("a running goal takes easier rewards from the catalog", await tiersFrom(harder), catalogDays);
+  check("but never harder ones", await tiersFrom(withDays(() => 0)), catalog.map(() => 0).join(","));
+  check("nor once rewards were granted", await tiersFrom(harder, true), catalog.map((t) => t.days + 10).join(","));
+  const swapped = JSON.stringify(catalog.map((t, i) => ({ ...t, days: t.days + 10, item_id: i === 0 ? "other_item" : t.item_id })));
+  check("nor when a reward itself changed", (await tiersFrom(swapped)).split(",")[0], String(catalog[0].days + 10));
+  await db.query(`UPDATE community_goals SET rewards_granted_at = NULL WHERE goal_id = $1`, [SEEDED]);
   await db.query(`UPDATE community_goals SET starts_on = $2::date WHERE goal_id = $1`, [SEEDED, seededStart]);
   await tiersAfterSeed(`'${seededStart}'::date`);
 } catch (err) {

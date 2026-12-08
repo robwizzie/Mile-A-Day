@@ -57,11 +57,37 @@ struct FlameyClosetView: View {
         var id: String { rawValue }
     }
 
-    private var columns: [GridItem] {
+    private var columnCount: Int {
         // The dressing room's wardrobe is a narrower page: four columns there
         // break names mid-word ("Lavende/r").
-        let count = typeSize >= .accessibility1 || showsDressingRoom ? 3 : 4
-        return Array(repeating: GridItem(.flexible(), spacing: 8, alignment: .top), count: count)
+        typeSize >= .accessibility1 || showsDressingRoom ? 3 : 4
+    }
+
+    /// A section's tiles, 4-up (3-up when roomier). EAGER on purpose, never a
+    /// `LazyVGrid`: every section is its own grid stacked in one ScrollView,
+    /// and every tile redraws on a tap (each reads the stage colour and the
+    /// worn state), so lazy grids re-estimated their heights mid-tap and the
+    /// scroll offset snapped back to the top. A section is a dozen tiles at
+    /// most; laziness bought nothing.
+    private func tileGrid<Tile: View>(_ items: [FlameyItem],
+                                      @ViewBuilder tile: @escaping (FlameyItem) -> Tile) -> some View {
+        let count = columnCount
+        let rows = stride(from: 0, to: items.count, by: count).map {
+            Array(items[$0..<min($0 + count, items.count)])
+        }
+        return VStack(spacing: 10) {
+            ForEach(rows, id: \.self) { row in
+                HStack(alignment: .top, spacing: 8) {
+                    ForEach(row, id: \.self) { item in
+                        tile(item).frame(maxWidth: .infinity)
+                    }
+                    // Keep a short last row's tiles the same width as the rest.
+                    ForEach(row.count..<count, id: \.self) { _ in
+                        Color.clear.frame(maxWidth: .infinity, maxHeight: 0)
+                    }
+                }
+            }
+        }
     }
 
     private var isCollapsed: Bool { collapsed || previewCollapsed }
@@ -653,6 +679,7 @@ struct FlameyClosetView: View {
         VStack(alignment: .leading, spacing: 22) {
             ForEach(model.tab.slots, id: \.self) { slot in
                 section(slot)
+                if slot == .chest, !model.medalItems.isEmpty { medalsSection }
             }
         }
         .padding(.horizontal, 16)
@@ -680,7 +707,7 @@ struct FlameyClosetView: View {
                         .accessibilityLabel("\(model.ownedCount(in: slot)) of \(model.totalCount(in: slot)) unlocked")
                     Spacer(minLength: 8)
                     if let worn = model.worn(in: slot) {
-                        Text("Wearing \(worn.displayName)")
+                        Text("Wearing \(model.title(of: worn))")
                             .madFont(size: 11.5, weight: .bold, design: .rounded, maxScale: 1.3)
                             .foregroundColor(FlameyClosetStyle.worn)
                             .lineLimit(1)
@@ -695,15 +722,50 @@ struct FlameyClosetView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             .id(anchorId(slot))
-            LazyVGrid(columns: columns, spacing: 10) {
-                ForEach(model.items(in: slot), id: \.self) { item in
-                    FlameyClosetTile(item: item, model: model) {
-                        if model.owns(item) { MADHaptics.success() } else { MADHaptics.tap() }
-                        withAnimation(reduceMotion ? nil : .snappy) { model.tap(item) }
-                    } onDetails: {
-                        MADHaptics.action()
-                        model.detail = item
-                    }
+            tileGrid(model.items(in: slot)) { item in
+                FlameyClosetTile(item: item, model: model) {
+                    if model.owns(item) { MADHaptics.success() } else { MADHaptics.tap() }
+                    withAnimation(reduceMotion ? nil : .snappy) { model.tap(item) }
+                } onDetails: {
+                    MADHaptics.action()
+                    model.detail = item
+                }
+            }
+        }
+    }
+
+    /// Every medal they've earned, worn on his chest in place of a chest
+    /// piece (`WornMedal`). Right under Chest, since that's the slot it takes.
+    private var medalsSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("Your medals")
+                        .madFont(size: 13, weight: .black, design: .rounded, maxScale: 1.4)
+                        .tracking(1)
+                        .textCase(.uppercase)
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                        .accessibilityAddTraits(.isHeader)
+                    Text("\(model.medalItems.count)")
+                        .madFont(size: 12, weight: .bold, design: .rounded, maxScale: 1.4, monospacedDigit: true)
+                        .foregroundColor(.white.opacity(0.45))
+                        .lineLimit(1)
+                        .accessibilityLabel("\(model.medalItems.count) earned")
+                    Spacer(minLength: 8)
+                }
+                Text("Any medal you've earned. He wears it on his chest.")
+                    .madFont(size: 12, weight: .semibold, design: .rounded, maxScale: 1.3)
+                    .foregroundColor(.white.opacity(0.5))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            tileGrid(model.medalItems) { item in
+                FlameyClosetTile(item: item, model: model) {
+                    MADHaptics.success()
+                    withAnimation(reduceMotion ? nil : .snappy) { model.tap(item) }
+                } onDetails: {
+                    MADHaptics.action()
+                    model.detail = item
                 }
             }
         }

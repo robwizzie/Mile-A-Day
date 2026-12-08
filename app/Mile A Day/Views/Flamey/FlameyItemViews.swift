@@ -77,7 +77,7 @@ struct FlameyItemArt: View {
         switch item.slot {
         case .head: return (1.12, 0, -0.52)
         case .eyes: return (1.55, 0, 0.14)
-        case .chest: return (1.45, 0, 0.30)
+        case .chest, .waist: return (1.45, 0, 0.30)
         case .feet: return (1.45, 0, 0.46)
         case .back: return (0.66, -0.22, 0.0)
         case .costume: return (0.66, 0, -0.02)
@@ -100,6 +100,15 @@ struct FlameyItemArt: View {
         }
     }
 
+    /// Where the mannequin's hands go under a held prop: the prop's own
+    /// grip at this tile's reach (the default 0.9 of `FlameyOutfitLayer`).
+    /// The tile draws the prop as one picture (`held-body`), so the hands
+    /// go where that picture holds it, mitts or not.
+    private func mannequinHold(_ look: FlameyLook) -> FlameArmHold? {
+        guard item.slot == .held else { return nil }
+        return look.armHold(reach: 0.9, carryMitts: false)
+    }
+
     @ViewBuilder
     private func content(box: CGFloat) -> some View {
         switch item.slot {
@@ -118,13 +127,15 @@ struct FlameyItemArt: View {
             let size = box * k
             let one = look([color, item])
             ZStack {
-                FlameyOutfitLayer(look: one, size: size, side: .behind, still: true)
+                FlameyOutfitLayer(look: one, size: size, side: .behind, still: true, armsCarryMitts: false)
                 if usesMannequin && mannequin {
-                    FlameyDressedFigure(look: .plain, health: .healthy, size: size, scale: 1)
+                    // A held prop is held: the mannequin's hand reaches it
+                    // (gloves are drawn on his resting hands here).
+                    FlameyDressedFigure(look: .plain, health: .healthy, size: size, scale: 1, hold: mannequinHold(one))
                         .saturation(0)
-                        .opacity(0.16)
+                        .opacity(item.slot == .held ? 0.3 : 0.16)
                 }
-                FlameyOutfitLayer(look: one, size: size, side: .front, still: true)
+                FlameyOutfitLayer(look: one, size: size, side: .front, still: true, armsCarryMitts: false)
             }
             .frame(width: size, height: size)
             .offset(x: -cx * size, y: -cy * size)
@@ -361,13 +372,14 @@ struct FlameyClosetTile: View {
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(FlameyClosetStyle.artFill))
                     // The medal that unlocks it, on every tile — owned or not.
-                    if let medal = model.medal(for: item) {
+                    // (Not on a worn medal's tile: the art IS the medal.)
+                    if item.wornMedal == nil, let medal = model.medal(for: item) {
                         FlameyTileMedal(medal: medal, size: 18)
                             .padding(3)
                     }
                 }
 
-                Text(item.displayName)
+                Text(model.title(of: item))
                     .madFont(size: 11.5, weight: .heavy, design: .rounded, maxScale: 1.35)
                     .foregroundColor(owned ? .white : .white.opacity(0.55))
                     .multilineTextAlignment(.center)
@@ -470,7 +482,7 @@ struct FlameyClosetTile: View {
     }
 
     private var accessibilityLabel: String {
-        var parts = [item.displayName, item.slot.shortLabel]
+        var parts = [model.title(of: item), item.slot.shortLabel]
         if let name = model.medal(for: item)?.name { parts.append("from the \(name) medal") }
         if !owned {
             parts.append("locked")

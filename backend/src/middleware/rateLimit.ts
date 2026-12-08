@@ -293,6 +293,16 @@ export const RATE_LIMIT_SPECS = {
     key: "ip",
     message: "Too many requests. Please try again in a moment.",
   },
+  laundry: {
+    // Laundry plugs post every 20 s while a machine runs, every minute
+    // otherwise: two plugs in one home use ~90 of these. Keyed by IP and
+    // applied BEFORE the key lookup, so it also caps guessing.
+    name: "LAUNDRY",
+    windowMs: 15 * MIN,
+    max: 240,
+    key: "ip",
+    message: "Too many requests. Please try again in a moment.",
+  },
   // The website's desk twin polls /public/desk every ~20 s per open tab.
   publicDesk: {
     name: "PUBLIC_DESK",
@@ -308,6 +318,15 @@ export const RATE_LIMIT_SPECS = {
     max: 8,
     key: "ip",
     message: "Thanks! We already have your signup. Try again later if you need to change it.",
+  },
+  // POST /public/web-events: the site's page views and clicks. A busy reader
+  // sends a few a minute; this only stops a script flooding the table.
+  webEvents: {
+    name: "WEB_EVENTS",
+    windowMs: 10 * MIN,
+    max: 300,
+    key: "ip",
+    message: "Too many events. Try again in a few minutes.",
   },
   // POST /plus/gifts/redeem: a wrong code is the only way to probe the code
   // space, so a person typing one in gets a few retries and nothing more.
@@ -348,6 +367,8 @@ export const commentLimiter = makeLimiter(RATE_LIMIT_SPECS.comment);
 export const reportLimiter = makeLimiter(RATE_LIMIT_SPECS.report);
 export const globalUserLimiter = makeLimiter(RATE_LIMIT_SPECS.global);
 export const displayLimiter = makeLimiter(RATE_LIMIT_SPECS.display);
+export const laundryLimiter = makeLimiter(RATE_LIMIT_SPECS.laundry);
 export const publicDeskLimiter = makeLimiter(RATE_LIMIT_SPECS.publicDesk);
 export const deskInterestLimiter = makeLimiter(RATE_LIMIT_SPECS.deskInterest);
+export const webEventsLimiter = makeLimiter(RATE_LIMIT_SPECS.webEvents);
 export const plusRedeemLimiter = makeLimiter(RATE_LIMIT_SPECS.plusRedeem);

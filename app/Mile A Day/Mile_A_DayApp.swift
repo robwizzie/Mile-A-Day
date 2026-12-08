@@ -62,6 +62,10 @@ struct Mile_A_DayApp: App {
                             await MADNotificationService.shared.requestAuthorization()
                             MADNotificationService.shared.registerForRemoteNotifications()
                             await MADNotificationService.shared.syncDailyReminderPrefsToBackend()
+                            // Alert switches the server never confirmed (a
+                            // failed or interrupted save) go now: the server
+                            // decides which pushes are sent.
+                            await NotificationPreferences.retryPendingAlertSync()
                             await DailyStepsSyncService.shared.syncNow(force: true)
                             // Streak-tokens enrollment stamp (idempotent; covers
                             // users who authed on an older build).
@@ -144,6 +148,19 @@ struct Mile_A_DayApp: App {
                         )
                         if let code, !code.isEmpty {
                             DeepLinkRouter.shared.requestOpenBuddySession(code: code)
+                        }
+                    case "buddy-session":
+                        // mileaday://buddy-session/<id> — the buddy walk's
+                        // lock-screen card. The walk this user is already on,
+                        // so it opens by id (the lobby hands off to tracking).
+                        let sessionId = url.pathComponents.first { $0 != "/" }
+                        NotificationCenter.default.post(
+                            name: NSNotification.Name("MAD_SwitchTab"),
+                            object: nil,
+                            userInfo: ["tab": 0]
+                        )
+                        if let sessionId, !sessionId.isEmpty {
+                            DeepLinkRouter.shared.requestOpenBuddySession(sessionId: sessionId)
                         }
                     case "flamey-closet":
                         // mileaday://flamey-closet — parked on the link and

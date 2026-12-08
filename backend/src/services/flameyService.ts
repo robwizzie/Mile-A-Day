@@ -7,6 +7,9 @@ import { isPlusActive } from "./plusService.js";
 import { monthlyFlamesStatus, perfectMonths, type MonthlyFlamesStatus } from "./monthlyFlames.js";
 import {
   FLAMEY_CATALOG,
+  wearsIn,
+  isWornMedalId,
+  clientOwnedItemIds,
   FLAMEY_CATALOG_VERSION,
   FLAMEY_SLOTS,
   isFlameySlot,
@@ -107,7 +110,7 @@ export async function flameyBlockFor(
     holiday_keys: HOLIDAYS.map((h) => h.key).filter((k) => held.has(k)),
     signup_date: row.signup_date,
     look: servedFlameyLook(row.flamey_look, owned),
-    owned_item_ids: [...owned],
+    owned_item_ids: clientOwnedItemIds(owned),
     name: row.flamey_name ?? null,
   };
 }
@@ -167,8 +170,14 @@ export function parseFlameyLook(input: unknown, owned: Set<string>): LookParse {
       continue;
     }
     if (typeof value !== "string") return { ok: false, detail };
+    // An earned medal, on his chest only.
+    if (isWornMedalId(value)) {
+      if (slot !== "chest" || !owned.has(value)) return { ok: false, detail };
+      look[slot] = value;
+      continue;
+    }
     const item = FLAMEY_CATALOG.get(value);
-    if (!item || item.slot !== slot || !owned.has(value)) {
+    if (!item || !wearsIn(item, slot) || !owned.has(value)) {
       return { ok: false, detail };
     }
     look[slot] = value;
@@ -201,8 +210,12 @@ export function servedFlameyLook(stored: unknown, owned: Set<string>): FlameyLoo
     if (value === null) {
       look[slot] = null;
     } else if (typeof value === "string") {
+      if (isWornMedalId(value)) {
+        if (slot === "chest" && owned.has(value)) look[slot] = value;
+        continue;
+      }
       const item = FLAMEY_CATALOG.get(value);
-      if (item && item.slot === slot && owned.has(value)) look[slot] = value;
+      if (item && wearsIn(item, slot) && owned.has(value)) look[slot] = value;
     }
   }
   return canonicalLook(look);
@@ -234,7 +247,7 @@ export async function getFlameyCloset(userId: string): Promise<FlameyCloset | nu
   ]);
   return {
     look: servedFlameyLook(rows[0].flamey_look, owned),
-    owned_item_ids: [...owned],
+    owned_item_ids: clientOwnedItemIds(owned),
     catalog_version: FLAMEY_CATALOG_VERSION,
     name: rows[0].flamey_name ?? null,
     outfits: await readFlameyOutfits(userId, owned),
@@ -242,15 +255,35 @@ export async function getFlameyCloset(userId: string): Promise<FlameyCloset | nu
   };
 }
 
+/**
+ * One row per REAL change to Flamey's outfit or name, so Year in Miles can
+ * say how many times they changed. Best-effort: a failed log never fails the
+ * save it describes.
+ */
+async function logFlameyChange(userId: string, kind: "look" | "name"): Promise<void> {
+  try {
+    await db.query(
+      `INSERT INTO flamey_change_log (user_id, kind) VALUES ($1, $2)`,
+      [userId, kind],
+    );
+  } catch (error: any) {
+    console.warn(`flamey_change_log (${kind}) not written:`, error?.message);
+  }
+}
+
 /** Writes an already-validated look (null = auto). False for an unknown user. */
 export async function saveFlameyLook(
   userId: string,
   look: FlameyLook | null,
 ): Promise<boolean> {
-  const rows = await db.query(
-    `UPDATE users SET flamey_look = $2::jsonb WHERE user_id = $1 RETURNING user_id`,
+  const rows = await db.query<{ changed: boolean }>(
+    `UPDATE users u SET flamey_look = $2::jsonb
+       FROM (SELECT user_id, flamey_look AS was FROM users WHERE user_id = $1) o
+      WHERE u.user_id = o.user_id
+      RETURNING (o.was IS DISTINCT FROM u.flamey_look) AS changed`,
     [userId, look === null ? null : JSON.stringify(look)],
   );
+  if (rows[0]?.changed) await logFlameyChange(userId, "look");
   return rows.length > 0;
 }
 
@@ -275,10 +308,14 @@ export function parseFlameyName(input: unknown): FlameyNameParse {
 
 /** False for an unknown user. */
 export async function saveFlameyName(userId: string, name: string | null): Promise<boolean> {
-  const rows = await db.query(
-    `UPDATE users SET flamey_name = $2 WHERE user_id = $1 RETURNING user_id`,
+  const rows = await db.query<{ changed: boolean }>(
+    `UPDATE users u SET flamey_name = $2
+       FROM (SELECT user_id, flamey_name AS was FROM users WHERE user_id = $1) o
+      WHERE u.user_id = o.user_id
+      RETURNING (o.was IS DISTINCT FROM u.flamey_name) AS changed`,
     [userId, name],
   );
+  if (rows[0]?.changed) await logFlameyChange(userId, "name");
   return rows.length > 0;
 }
 

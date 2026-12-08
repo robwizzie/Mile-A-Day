@@ -37,6 +37,10 @@ import {
   collabActiveSql,
   authorFlameySql,
   AUTO_FLAG_SQL,
+  AUTHOR_VISIBLE_TO_VIEWER,
+  COLLAB_ACTIVE,
+  BLOCKED_VS_MULTI_COAUTHOR,
+  clubPostLiveSql,
 } from "./postSql.js";
 import { POST_WINDOW_MS } from "./postWindow.js";
 import { visiblePostAuthor } from "./postAccess.js";
@@ -856,6 +860,59 @@ export async function getUnifiedFeed(
     before ?? null,
     limit,
   ]);
+}
+
+/**
+ * A club's feed: the posts its members shared into it, newest SHARE first, in
+ * the same entry shape as the unified feed so one card draws both. `sort_ts`
+ * and the cursor are the share time, not the post time: a post shared a week
+ * after it was made belongs at the top of the club, not a week down.
+ *
+ * The caller has already checked the viewer is an active member. The page
+ * applies the same per-post rules as `DIRECT_POST_ACCESS_SQL` (so nothing here
+ * can be opened that the direct read would refuse): on the author's own feed,
+ * author not 'private', no block with anyone on the post, share still live.
+ */
+export async function getClubFeed(
+  viewerId: string,
+  clubId: string,
+  limit: number,
+  before?: string | null,
+): Promise<FeedEntryRow[]> {
+  return db.query<FeedEntryRow>(
+    `
+		WITH page AS (
+			SELECT
+				'post'::text AS kind,
+				p.post_id::text AS id,
+				p.post_id AS post_uuid,
+				cp.shared_at AS sort_ts,
+				p.user_id AS owner_id,
+				p.workout_id AS workout_id
+			FROM club_posts cp
+			JOIN posts p ON p.post_id = cp.post_id
+			WHERE cp.club_id = $3
+				AND ${clubPostLiveSql("cp")}
+				AND p.deleted_at IS NULL AND p.share_to_feed
+				AND ${AUTHOR_VISIBLE_TO_VIEWER}
+				AND NOT EXISTS (
+					SELECT 1 FROM user_blocks b
+					WHERE (b.blocker_id = $1 AND b.blocked_id = p.user_id)
+						OR (b.blocker_id = p.user_id AND b.blocked_id = $1)
+						OR (${COLLAB_ACTIVE} AND (
+							(b.blocker_id = $1 AND b.blocked_id = p.coauthor_user_id)
+							OR (b.blocker_id = p.coauthor_user_id AND b.blocked_id = $1)
+						))
+				)
+				AND NOT ${BLOCKED_VS_MULTI_COAUTHOR}
+				AND ${CURSOR_BEFORE("cp.shared_at")}
+			ORDER BY cp.shared_at DESC
+			LIMIT $4
+		)
+		${FEED_ENTRY_PROJECTION}
+		`,
+    [viewerId, before ?? null, clubId, limit],
+  );
 }
 
 /**

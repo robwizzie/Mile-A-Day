@@ -36,8 +36,9 @@ import {
 	replaceFlameyOutfits,
 	type FlameyBlock
 } from '../services/flameyService.js';
-import { FLAMEY_CATALOG_VERSION } from '../services/flameyCatalog.js';
+import { FLAMEY_CATALOG_VERSION, clientOwnedItemIds } from '../services/flameyCatalog.js';
 import type { AuthenticatedRequest } from '../middleware/auth.js';
+import { releaseClubsOwnedBy } from '../services/clubService.js';
 
 const db = PostgresService.getInstance();
 
@@ -97,7 +98,7 @@ export async function putFlameyLook(req: Request, res: Response) {
 	}
 	res.json({
 		look: parsed.look,
-		owned_item_ids: [...owned],
+		owned_item_ids: clientOwnedItemIds(owned),
 		catalog_version: FLAMEY_CATALOG_VERSION
 	});
 }
@@ -300,6 +301,10 @@ export async function deleteUser(req: Request, res: Response) {
 		await captureAppleRefreshToken(userId, authorizationCode, results[0].apple_sub);
 	}
 	const appleRevocationId = crypto.randomUUID();
+
+	// Clubs this account is the only owner of get a new owner (or are archived
+	// when empty) BEFORE its membership rows cascade away with the user.
+	await releaseClubsOwnedBy(userId);
 
 	const p = [userId];
 	const shoeImages = await db.query<{ image_url: string }>(

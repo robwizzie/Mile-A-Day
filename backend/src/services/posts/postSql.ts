@@ -411,6 +411,46 @@ export const BLOCKED_VS_MULTI_COAUTHOR = `EXISTS (
 )`;
 
 /**
+ * SQL: is the club share `cp` of post `p` LIVE? Viewer-independent.
+ *
+ * A club puts a post in front of people who are not the author's friends, so
+ * a share only holds while everyone it shows agreed to that club: the club
+ * isn't archived, staff haven't removed the post, the AUTHOR is still an
+ * active member, and so is every live coauthor (a crew photo must not reach a
+ * club its owner never joined). Judged at READ, never stamped, so leaving the
+ * club, a ban, or a walker added to the post later all take effect at once.
+ */
+export const clubPostLiveSql = (cp: string) => {
+  const member = (userCol: string) => `EXISTS (
+		SELECT 1 FROM club_members cpm
+		WHERE cpm.club_id = ${cp}.club_id AND cpm.user_id = ${userCol}
+			AND cpm.status = 'active')`;
+  return `(${cp}.removed_at IS NULL
+	AND EXISTS (SELECT 1 FROM clubs cpc
+		WHERE cpc.club_id = ${cp}.club_id AND cpc.archived_at IS NULL)
+	AND ${member("p.user_id")}
+	-- COALESCE: a solo post has a NULL coauthor_status, and NOT NULL is NULL.
+	AND (NOT COALESCE(${COLLAB_ACTIVE}, FALSE) OR ${member("p.coauthor_user_id")})
+	AND NOT EXISTS (
+		SELECT 1 FROM post_coauthors pca
+		WHERE pca.post_id = p.post_id AND ${MULTI_COLLAB_ACTIVE}
+			AND NOT ${member("pca.user_id")}))`;
+};
+
+/**
+ * SQL: does viewer `$1` reach post `p` through a club they are both in? The
+ * one way a post leaves its author's circle. Blocks and the author's 'private'
+ * setting are the caller's (they sit beside this in DIRECT_POST_ACCESS_SQL and
+ * getClubFeed).
+ */
+export const VIEWER_SHARES_CLUB_WITH_POST = `EXISTS (
+	SELECT 1 FROM club_posts vcp
+	JOIN club_members vcm ON vcm.club_id = vcp.club_id
+		AND vcm.user_id = $1 AND vcm.status = 'active'
+	WHERE vcp.post_id = p.post_id AND ${clubPostLiveSql("vcp")}
+)`;
+
+/**
  * SQL: is this post a BUDDY WALK the viewer was actually on?
  *
  * A buddy walk is ONE post for N people, so for everyone except whoever
@@ -912,10 +952,11 @@ export function commentPreviewSql(matchSql: string): string {
 			'comment_id', recent.comment_id,
 			'user_id', recent.user_id,
 			'username', recent.username,
-			'content', recent.content
+			'content', recent.content,
+			'sticker_id', recent.sticker_id
 		) ORDER BY recent.created_at ASC)
 		FROM (
-			SELECT cp.comment_id, cp.user_id, cu2.username, cp.content, cp.created_at
+			SELECT cp.comment_id, cp.user_id, cu2.username, cp.content, cp.sticker_id, cp.created_at
 			FROM post_comments cp
 			JOIN users cu2 ON cu2.user_id = cp.user_id
 			WHERE cp.deleted_at IS NULL

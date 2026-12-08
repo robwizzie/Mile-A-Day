@@ -1,6 +1,8 @@
 import Image from "next/image";
 
-type Reward = { days: number; name: string; item_id: string | null; rarity?: string };
+type Reward = { days: number; name: string; item_id: string | null; rarity?: string; was_days?: number | null };
+
+const dayLabel = (n: number) => (n === 1 ? "1 day" : `${n} days`);
 
 /** Rendered from the app's own Flamey art, so the site shows the real thing. */
 const ART: Record<string, string> = {
@@ -19,8 +21,20 @@ const RARITY: Record<string, { label: string; colour: string }> = {
 
 export function GoalRewards({ rewards }: { rewards: Reward[] }) {
   const hasSet = rewards.some((r) => r.item_id && ART[r.item_id]);
+  const easier = rewards.filter((r) => r.was_days && r.was_days > r.days);
   return (
     <div className="flex flex-col gap-3">
+      {easier.length > 0 && (
+        <div className="rounded-xl border border-[#FF9F43]/40 bg-[#FF9F43]/10 px-4 py-3 text-sm leading-snug text-white">
+          <span className="font-extrabold text-[#FF9F43]">Now easier.</span>{" "}
+          {easier.filter((r) => r.days === 1).length >= 2
+            ? "Walk or run one mile this month and unlock "
+            : "We lowered the days needed for "}
+          {easier.filter((r) => r.days === 1).length >= 2
+            ? `the first ${easier.filter((r) => r.days === 1).length} rewards.`
+            : `${easier.length} reward${easier.length === 1 ? "" : "s"}.`}
+        </div>
+      )}
       {hasSet && (
         <Image
           src="/images/rewards/collection.png"
@@ -48,7 +62,14 @@ export function GoalRewards({ rewards }: { rewards: Reward[] }) {
                 {rarity.label}
               </p>
               <p className="font-bold leading-tight text-white">{reward.name}</p>
-              <p className="text-sm text-[#a0a0a0]">Walk {reward.days} days</p>
+              <p className="text-sm text-[#a0a0a0]">
+                Walk or run {dayLabel(reward.days)}
+                {reward.was_days && reward.was_days > reward.days ? (
+                  <span className="ml-1 text-[#a0a0a0]/70 line-through" aria-label={`was ${dayLabel(reward.was_days)}`}>
+                    {reward.was_days}
+                  </span>
+                ) : null}
+              </p>
             </li>
           );
         })}

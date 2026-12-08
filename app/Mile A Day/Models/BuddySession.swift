@@ -278,6 +278,9 @@ struct BuddyParticipant: Codable, Identifiable, Equatable {
     /// thing anyone on the walk wanted to know; "1.20 mi · 4m ago" is not a
     /// stale lie, it is precisely what we know.
     let lastHeardSeconds: Int?
+    /// "phone" | "watch": the device behind their latest report. Nil from a
+    /// server or build that predates Watch buddy walks (read as the phone).
+    let reportingDevice: String?
     /// They are paused and still on the walk — manually, or by the tracker's
     /// movement gate having gone quiet for a full evidence window
     /// (`WorkoutLocationManager.isPausedForCrew`). Optional twice over: nil
@@ -331,6 +334,22 @@ struct BuddyParticipant: Codable, Identifiable, Equatable {
     /// friend dropped out a moment ago or twenty minutes back, and a ticking
     /// seconds counter on a roster tile invites a precision the underlying
     /// 90-second window doesn't have.
+    /// On the walk, past the stale window, and never heard from ONCE: their
+    /// phone didn't start recording (locked through the countdown, so the
+    /// lobby never handed off). Distinct from out of range, which is a walker
+    /// who WAS reporting. The server serves the age for every reporter, so a
+    /// nil age on a stale active walker means exactly this.
+    var neverRecorded: Bool {
+        status == .active && isStale && lastHeardSeconds == nil
+    }
+
+    /// Their Apple Watch is recording this walk right now (a fresh report
+    /// that said `device: "watch"`). The phone stands down: no second
+    /// workout, no "not recording" banner.
+    var isRecordingOnWatch: Bool {
+        status == .active && reportingDevice == "watch" && lastHeardSeconds != nil && !isStale
+    }
+
     var lastHeardAgo: String? {
         guard let seconds = lastHeardSeconds else { return nil }
         if seconds < 60 { return "just now" }
@@ -362,6 +381,7 @@ struct BuddyParticipant: Codable, Identifiable, Equatable {
         case durationSeconds = "duration_seconds"
         case isStale = "is_stale"
         case lastHeardSeconds = "last_heard_seconds"
+        case reportingDevice = "reporting_device"
         case isPaused = "is_paused"
         case isHost = "is_host"
         case place
@@ -561,6 +581,14 @@ struct BuddyCandidate: Codable, Identifiable, Equatable {
     let lastName: String?
     let profileImageUrl: String?
     let currentStreak: Int?
+    /// Buddy walks you both finished (the partners rule). Optional: absent
+    /// from a server that predates it.
+    let walksTogether: Int?
+    /// `YYYY-MM-DD` of the last of those.
+    let lastWalkTogetherRaw: String?
+    /// Whole days since their latest workout, 0 = today, capped at 60. Nil
+    /// when they've never logged one OR their workouts are private to you.
+    let activeDaysAgo: Int?
 
     var id: String { userId }
 
@@ -577,6 +605,9 @@ struct BuddyCandidate: Codable, Identifiable, Equatable {
         case lastName = "last_name"
         case profileImageUrl = "profile_image_url"
         case currentStreak = "current_streak"
+        case walksTogether = "walks_together"
+        case lastWalkTogetherRaw = "last_walk_together"
+        case activeDaysAgo = "active_days_ago"
     }
 }
 
@@ -1218,3 +1249,49 @@ struct BuddyLiveRoutesState: Codable {
     let sharing: Bool
     let routes: [Route]
 }
+
+// MARK: - Out alerts / nearby responses
+
+struct BuddyOutAlertsResponse: Codable {
+    let friendIds: [String]
+    enum CodingKeys: String, CodingKey { case friendIds = "friend_ids" }
+}
+
+struct BuddyOutAlertSetResponse: Codable {
+    let enabled: Bool
+}
+
+struct BuddyNearbyTokenResponse: Codable {
+    let token: String?
+    let expiresIn: Int
+    enum CodingKeys: String, CodingKey {
+        case token
+        case expiresIn = "expires_in"
+    }
+}
+
+struct BuddyNearbyResolveResponse: Codable {
+    let friends: [BuddyNearbyMatch]
+}
+
+/// A friend heard nearby, with the token they were heard by (so the app can
+/// forget them when that token goes quiet).
+struct BuddyNearbyMatch: Codable {
+    let token: String
+    let candidate: BuddyCandidate
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        token = try container.decode(String.self, forKey: .token)
+        candidate = try BuddyCandidate(from: decoder)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(token, forKey: .token)
+        try candidate.encode(to: encoder)
+    }
+
+    enum CodingKeys: String, CodingKey { case token }
+}
+

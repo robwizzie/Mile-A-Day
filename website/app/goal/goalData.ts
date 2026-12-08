@@ -8,6 +8,8 @@ export type PublicGoal = {
   description: string;
   target_miles: number;
   starts_on: string;
+  /** Optional in the type only: the API has always sent it. */
+  ends_on?: string;
   days_left: number;
   state: string;
   total_miles: number;
@@ -21,8 +23,10 @@ export type PublicGoal = {
     projected_finish: string | null;
     walkers_needed: number | null;
   } | null;
+  /** Day by day, oldest first. Optional: the site can deploy before the API. */
+  daily?: Array<{ day: string; miles: number; total: number; on_pace: number }>;
   /** Optional: the site can deploy before the API that adds it. */
-  rewards?: Array<{ days: number; name: string; item_id: string | null; rarity?: string }>;
+  rewards?: Array<{ days: number; name: string; item_id: string | null; rarity?: string; was_days?: number | null }>;
 };
 
 /** Totals change every 10 minutes, so a minute of caching loses nothing. */

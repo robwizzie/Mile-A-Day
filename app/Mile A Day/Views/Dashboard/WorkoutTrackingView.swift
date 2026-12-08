@@ -2559,6 +2559,8 @@ struct WorkoutTrackingView: View {
               // Defense in depth behind the lobby/entry-point guards: never
               // auto-start a mile for a session THIS user already finished.
               buddyService.session?.me(buddyService.currentUserId)?.status != .finished,
+              // Recording on their Apple Watch already (WatchBuddyClient).
+              buddyService.session?.me(buddyService.currentUserId)?.isRecordingOnWatch != true,
               InProgressWorkoutStore.load()?.isActive != true else { return false }
         hasAutoStartedBuddyWorkout = true
         // This person's OWN answer from the lobby (a friend can run beside
@@ -2578,7 +2580,24 @@ struct WorkoutTrackingView: View {
         armedGhostSessionId = ""
         UserDefaults.standard.removeObject(forKey: BuddyGhostArming.legacyArmedKey)
         isTracking = true
-        startWorkout()
+        // Handed off LATE — the phone was locked through the countdown and
+        // this is the walker opening the app a few minutes in: credit the
+        // steps the pedometer already counted since the shared start rather
+        // than starting from 0.00 (`BuddyLateStart`). Synchronous, and nil,
+        // for an on-time start.
+        let sessionStart = buddyService.session.flatMap {
+            $0.id == effectiveBuddySessionId ? $0.startedAtDate : nil
+        }
+        // This phone is recording now: the lock-screen countdown card goes,
+        // and the workout's own Live Activity takes its place.
+        BuddyWalkActivityManager.shared.endForRecording()
+        BuddyLateStart.resolve(sessionStartedAt: sessionStart) { seed in
+            // The query can take a moment; don't start under a stop or a
+            // back-out the user asked for meanwhile (`isTracking` was set
+            // just above; `startWorkout`'s lock refuses a second workout).
+            guard !isStopping, isTracking else { return }
+            startWorkout(lateStart: seed)
+        }
         return true
     }
 
@@ -2856,7 +2875,10 @@ struct WorkoutTrackingView: View {
         }
     }
 
-    private func startWorkout() {
+    /// - Parameter lateStart: A buddy walk joined late (`BuddyLateStart`):
+    ///   the workout starts at the walk's shared start with the pedometer's
+    ///   distance since then already on it.
+    private func startWorkout(lateStart: BuddyLateStart.Seed? = nil) {
         // Acquire workout lock to enforce single workout at a time
         guard InProgressWorkoutStore.acquireLock() else {
             endWorkoutErrorMessage = "Another Mile A Day workout is already active. Please finish or cancel that workout first."
@@ -2864,7 +2886,31 @@ struct WorkoutTrackingView: View {
             return
         }
 
-        workoutStartDate = Date()
+        // A treadmill proven in the start wizard: start where its console
+        // is, so the clock and distance match the machine's from the first
+        // second (its distance arrives via `startTracking`). Not on a buddy
+        // walk: the crew starts together, and ground walked before the walk
+        // isn't the room's.
+        let treadmillSeed: TreadmillConsoleSeed? =
+            effectiveBuddySessionId == nil
+                && WorkoutLocationManager.canFeedTreadmill(locationType: selectedLocationType)
+            ? TreadmillLink.shared.consoleSeed()
+            : nil
+        workoutStartDate = treadmillSeed?.startDate ?? lateStart?.startDate ?? Date()
+        let seededMiles = lateStart?.miles ?? 0
+        if let lateStart {
+            print("[WorkoutTracking] Late buddy start: crediting \(lateStart.miles) mi since \(lateStart.startDate)")
+            // Say so: the walker opened the app expecting 0.00 (or, worse,
+            // didn't know it hadn't been counting) and sees a number instead.
+            // After the hand-off's own animation, so the toast isn't lost
+            // under the wizard leaving.
+            let credited = lateStart.miles.distanceFormatted
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                showImportToast(
+                    String(localized: "Added \(credited) you walked before your phone started recording"),
+                    ok: true)
+            }
+        }
 
         // Resolve the ghost the user armed on the location step (resolved
         // once, so a best set MID-session doesn't morph the target).
@@ -2930,7 +2976,7 @@ struct WorkoutTrackingView: View {
             startTime: workoutStartDate!,
             elapsedTime: 0,
             pausedTime: 0,
-            currentDistance: 0,
+            currentDistance: seededMiles,
             startingDistance: startingDistance,
             totalDailyDistance: totalDailyDistance,
             goalDistance: goalDistance,
@@ -2950,8 +2996,14 @@ struct WorkoutTrackingView: View {
         // What Start My Mile pre-answers next time.
         TrackerLaunchPreference.record(selectedActivityType)
 
-        // Start location/pedometer tracking (fresh workout, initialDistance = 0)
-        locationManager.startTracking(locationType: selectedLocationType, initialDistance: 0)
+        // Start location/pedometer tracking (fresh workout: from 0, or from a
+        // late buddy start's back-filled miles)
+        locationManager.startTracking(
+            locationType: selectedLocationType,
+            initialDistance: seededMiles,
+            treadmillSeed: treadmillSeed,
+            lateStart: lateStart
+        )
 
         // Start Live Activity
         startLiveActivity()
@@ -2959,6 +3011,9 @@ struct WorkoutTrackingView: View {
         // Start the timer IMMEDIATELY — don't wait for HealthKit authorization.
         // The timer drives both the UI clock and periodic state persistence.
         startWorkoutTimer()
+        // A console-seeded clock is already minutes in: show it now, not on
+        // the first tick.
+        elapsedTime = activeElapsedTime
 
         // Set up HKWorkoutBuilder in the background (non-blocking).
         // If this fails, the workout still tracks distance; it just won't save to HealthKit.
@@ -2989,6 +3044,12 @@ struct WorkoutTrackingView: View {
             guard workoutStartDate != nil else { return }
             // Don't persist state while we're in the middle of stopping
             guard !isStopping else { return }
+            // Ended on the treadmill's console: end it here too (the manager
+            // already paused it at that moment, so the save stops there).
+            if locationManager.treadmillEndedWorkout, isTracking {
+                stopWorkout()
+                return
+            }
             // Freezes on its own while manually paused — `pausedSeconds` grows
             // at exactly the rate wall time does for the length of the pause.
             elapsedTime = activeElapsedTime

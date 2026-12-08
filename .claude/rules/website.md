@@ -9,7 +9,7 @@ paths: website/**
 - React 19, Tailwind CSS 4 (via `@tailwindcss/postcss` plugin)
 - Deployed on Vercel with `@vercel/analytics`
 - Icons: `lucide-react`
-- Animations: `tw-animate-css` + custom keyframes in globals.css
+- Animations: `tw-animate-css` + custom keyframes in globals.css (Motion block at the end)
 
 ## Structure
 - `app/` - Next.js App Router (layout.tsx, page.tsx, globals.css)
@@ -23,13 +23,20 @@ Use `npm` for all operations.
 ## Tailwind CSS 4
 - No `tailwind.config.js` - Tailwind 4 uses CSS-based configuration.
 - Theme tokens and custom properties defined in `globals.css` via `@theme` directive.
-- Custom glass-morphism classes (`.glass-card`, `.glass-nav`, `.glass-button`) in globals.css.
 
 ## Styling Patterns
-- Fonts: DM Sans (body) and Bebas Neue (headings) via `next/font/google`.
-- Primary color: `#c72554` (burgundy red).
-- Dark theme throughout (`bg-[#0a0a0a]`).
-- Scroll reveal animations via `ScrollReveal` component (Intersection Observer).
+- Home order is the conversion path (comment in `app/page.tsx`): hero → `LiveStatsBand` → `HowItWorksSection` → `PanelCarousel` (`featureSlides()` + `CompetitionsSection fill`, one swipeable band with tab pills, autoplay only on screen and until touched, `/#<slide key>` opens a slide) → `HabitSection` → `WhatsNewSection` → `StorySection` → `SupportSection` → `DeskTeaserSection` → `CtaSection`. Those sections and their headings ("The miles are adding up.", "Dead simple. By design.", "66 days to build a habit.", "It started with a stupid bet.", "Need a hand?", "Your streak starts today.") are the owner's; restyle, never drop or rewrite them.
+- The theme borrows the App Store screenshots without copying them: hero + a curated few `PanelBand`s (`components/feature-panels.tsx` `PANELS`, phones cut from `marketing/app-store/<version>/` into `public/images/app-store/`); every other section uses `SectionHeader` (eyebrow, heading, line) on alternating dark (`#0e0809`/`#140b0e`) and cream (`#f6f1ec`) bands, with solid colour cards in the screenshot palette.
+- Fonts: Inter (body, `--font-body`) and Inter Tight 800 (headings, `.font-heading`, `--font-display`) via `next/font/google`. Headlines are sentence case ending in a period, never all caps; eyebrows are small tracked caps. The OG cards keep their own vendored fonts.
+- Show only REAL app captures and REAL data: phones are `Phone` cutouts of the App Store screenshots, numbers come from `/public/*`; never hand-build an imitation of app UI (mock leaderboards, sample stat tiles, invented values).
+- Colour comes from the screenshot palette: a section's `PanelBand` from/to, the one red `#ec3047`, or (the stats band's `LOOKS`, one screenshot colour + lucide icon per stat) a tile in one of those colours. No glass cards, glow blobs, icon-chip grids or marquees; buttons are solid pills (`AppStoreButton`, red `.glass-button`, white secondary) with the `.lift` hover. The legacy `.glass-*`/`.hero-gradient` classes in globals.css are flattened to this look, so every page shares it.
+- Motion: mark elements `data-reveal` (`"phone"` climbs, `"pop"` scales; stagger with `--d`) and `RevealObserver` (root layout) eases them in once; the hero plays `mad-rise`/`mad-phone-in` on load. Hidden states live only under `html.reveal-on`, which Reduce Motion never gets, so content is never stuck invisible. Count-ups start on screen via `useInView` (callback ref). Never give a client component's props a server component's icons: shared lists like `ReleaseFeatureList` live in a file without "use client".
+- Every page renders `Navbar` + `Footer` (the 404 is the hero red with `LostFlamey`, the app's real `FlameyPack` stickers in `public/images/flamey-pack/`); profile medals are `HangingMedal` (`components/medal.tsx`, a port of the app's `MedalView`/`MedalRibbon` geometry and `MedalPalette`).
+- In-page links (`/#support`, `/#features`) land via `HashLander` (root layout: re-aims while the page settles, yields to the visitor's own scroll); sections carry `scroll-mt-*`, and anything above them must reserve its height before data arrives. Our story is its own page, `/story` (navbar + footer link there; Instagram posts = `INSTAGRAM_POSTS` in `lib/story.ts` (link + self-hosted first image in `public/images/instagram/` + caption), drawn as link cards by `InstagramPosts`, never Instagram's iframe embed (logged-out visitors get its unframeable login page)).
+- Click labels: App Store buttons send `app_store:<place>` (`AppStoreButton place=`; backend counts every `app_store%`), other key buttons a `data-track` name; add new ones to `TARGET_LABELS`/`PLACE_LABELS` in the admin `Website.tsx`.
+- Search/AI: the `FAQ` in `support-section.tsx` also feeds the home page's FAQPage JSON-LD and `/llms.txt` (`app/llms.txt/route.ts`, built from `FAQ` + `CURRENT_RELEASE`); keep answers factual and change them in that one place.
+- Copy is plain and specific, written like a person: no em dashes, no "seamlessly"/"everything you need" filler.
+- Primary color: `#c72554` (burgundy red); the hero/CTA red is the screenshots' `#ec3047`→`#dc253b`.
 
 ## Admin dashboard (`app/admin/`)
 - Tabs render from the `TABS` array in `dashboard.tsx`; each tab is one file in `_components/`. Data goes through `getData("<path>")` → the same-origin proxy → backend `/admin/<path>`, so a new panel needs a backend route and nothing else.
@@ -46,7 +53,14 @@ Use `npm` for all operations.
 - Photos ≠ posts: `is_auto` route cards are published FOR a user who skips the prompt, so any "is the social feature working" number reads `photo_count`, never `post_count`.
 - `Section`/`Card` headers wrap on CONTENT, never a breakpoint. Their `actions` slot usually holds a `SegmentedControl`, which is ONE nowrap line of pills — 805px for the 7-metric Trends one — so a `shrink-0` actions div takes that width off the top and the title column collapses (64px, one word per line) while the DOCUMENT, not the card, goes 899px wide on a 390px phone: horizontal scroll on every tab, cards looking clipped, and raising the page gutter does nothing. `flex-wrap` + `basis-72` on the title drops the control to its own full-width line only when it truly won't fit; `min-w-0` is what lets a hint wrap at all. Verify by MEASURING `document.documentElement.scrollWidth` against the viewport, not by reading the JSX — the admin dashboard renders end-to-end offline with a `mad_admin` cookie (presence is the only gate) and Playwright `route()` mocks on `/admin/api/data/**`.
 - The Network tab (`Network.tsx` + `NetworkWeb`/`NetworkTree`/`NetworkMap`, shared hooks in `networkCanvas.tsx`) draws on CANVAS under one camera (world units, text back in screen px) — an SVG redrawn per force-simulation tick can't hold frame rate at thousands of nodes. A canvas wrapper gets `flex-1` only on the ROW axis (`lg:flex-1`, or full screen): in the phone column a flex-basis of 0 overrides its fixed height and the canvas collapses to nothing — the web and the map both rendered as bare side panels at 390px until measured. Verify a canvas by reading pixels (`getImageData` in `page.evaluate`) and weight brightness by ALPHA: canvas pixels aren't premultiplied, so the 5% land fill reads as pure white.
+- The Website tab (`Website.tsx`, backend `GET /admin/web`) reads `web_events`, written by `SiteTracker` (root layout: a view per pathname, clicks via one capture listener; App Store links → `app_store`, `data-track` overrides the label; skips `/admin`, `/users`, DNT/GPC). Never add a cookie or stored id to it; a click worth naming gets `data-track`.
+- A colour skin's preview draws his BODY from code (`lib/flamey/flameyBody.ts` + `paletteFx.ts`, ports of FlameBuddyFigure/FlameyPalettes, still/healthy/legs/rest arms) in its `palette`, never the plain PNG; `FlameyStage` does it before `composeLook(figure: false)`. Change them with the Swift.
 - The Skin Builder (`/admin/skins`) draws with `lib/flamey/skinRender.ts` + `compose.ts`, which `app/FlameyExport/convert/match.mjs` also loads through Node's `stripTypeScriptTypes`: keep them erasable TS (no enums/namespaces) with relative imports only (no `@/`), and re-run match.mjs after changing them. Skins come from `/admin/api/skins` (backend `GET /flamey/skins`); only `next dev` falls back to `../backend/flamey-skins`.
+- The Coach tab (`Coach.tsx`, backend `/admin/coach/*`) writes through `putData`/`patchData` (`lib.tsx`); the data proxy forwards GET/POST/PUT/PATCH with the same cookie auth and 4 KB JSON cap. The per-user AI mode control also sits in `UserModal`'s Overview. Details: docs/conventions/website.md § Admin Coach tab
+
+## Coach MCP proxy
+Details: docs/conventions/website.md § Coach MCP proxy
+- `/mcp`, `/authorize`, `/token`, `/register`, `/revoke`, `/.well-known/oauth-*` and `/coach/oauth/apple/callback` are rewrites to the backend's `/coach/*` (`coachMcpRewrites` in `next.config.mjs`): never add a page or route at those paths. `/connect/*` keeps `frame-ancestors 'none'`; `/connect/coach` posts to the RELATIVE callback. Check: `backend/scripts/coach-mcp-check.mjs`.
 
 ## SEO / link previews
 - Every unfurl card draws from `app/_og/shared.tsx` (vendored Bebas Neue + DM Sans `.woff` — Satori can't read woff2 or next/font — the app icon, a pre-cropped dashboard shot, `PersonCard`). A page that sets its own `openGraph`/`twitter` REPLACES the root object (no merge) and LOSES the root card image: restate title/description/url and give the segment an `opengraph-image` (re-exporting the root one is enough — see `privacy/`). Profile/post cards show only what `/public/users/:username` already publishes. Check rendered tags with `next start` + curl and LOOK at each PNG.

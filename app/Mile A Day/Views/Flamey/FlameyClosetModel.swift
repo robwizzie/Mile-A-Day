@@ -35,7 +35,7 @@ enum FlameyClosetTab: String, CaseIterable, Identifiable, Hashable {
     var slots: [FlameySlot] {
         switch self {
         case .flame: return [.color]
-        case .outfit: return [.head, .eyes, .chest, .feet, .back, .costume]
+        case .outfit: return [.head, .eyes, .chest, .waist, .feet, .back, .costume]
         case .extras: return [.companion, .trail, .held, .aura]
         case .style: return [.bubble]
         }
@@ -54,6 +54,7 @@ extension FlameySlot {
         case .head: return "Hats"
         case .eyes: return "Eyewear"
         case .chest: return "Chest"
+        case .waist: return "Shorts"
         case .back: return "Capes & wings"
         case .feet: return "Shoes"
         case .costume: return "Costumes"
@@ -72,6 +73,7 @@ extension FlameySlot {
         case .head: return "Hats"
         case .eyes: return "Eyes"
         case .chest: return "Chest"
+        case .waist: return "Shorts"
         case .back: return "Capes"
         case .feet: return "Shoes"
         case .costume: return "Costumes"
@@ -104,6 +106,7 @@ extension FlameySlot {
         case .head: return "Hats come from lifetime-mile medals — walk further, better hats."
         case .eyes: return "Eyewear comes from daily-challenge medals."
         case .chest: return "Chest pieces come from weekly-challenge medals."
+        case .waist: return "Shorts come from special events, and go on under a chest piece."
         case .back: return "Capes come from entering competitions; wings and banners from winning them."
         case .feet: return "Shoes come from pace medals — run faster, cooler kicks."
         case .costume: return "Costumes are rare: beat ghosts, walk huge miles — or it's Halloween."
@@ -122,6 +125,7 @@ extension FlameySlot {
         case .head: return "Hat"
         case .eyes: return "Eyewear"
         case .chest: return "Chest"
+        case .waist: return "Shorts"
         case .back: return "Cape or wings"
         case .feet: return "Shoes"
         case .costume: return "Costume"
@@ -438,6 +442,7 @@ enum FlameyClosetCopy {
         case .head: lines = ["How's the \(name.lowercased())?", "Hat hair, don't care", "Topped off!"]
         case .eyes: lines = ["Looking sharp", "Can't see the haters", "Eyes on the mile"]
         case .chest: lines = ["Dressed to walk", "Fancy!", "Very distinguished"]
+        case .waist: lines = ["Ready to rumble", "Suited up", "Legs day!"]
         case .back: lines = ["Swoosh!", "Heroic, right?", "Off we go!"]
         case .feet: lines = ["Fresh kicks!", "Built for speed", "Let's move!"]
         case .costume: lines = ["Guess who!", "Totally in disguise", "Ta-da!"]
@@ -704,8 +709,10 @@ final class FlameyClosetModel {
     init(owned: Set<FlameyItem>, choice: FlameyLookChoice, newItems: Set<FlameyItem> = [],
          facts: FlameyProgressFacts = .init(), medals: [String: FlameyMedalInfo] = [:],
          date: Date = Date(), signupDate: Date? = nil, focus: FlameyItem? = nil,
-         name: String? = nil, outfits: [FlameyOutfit] = []) {
+         name: String? = nil, outfits: [FlameyOutfit] = [], wearableMedals: [String] = []) {
         self.owned = owned.union(FlameyItem.allCases.filter { $0.unlock == .always })
+        self.wearableMedalIds = wearableMedals
+        self.wearableMedalSet = Set(wearableMedals)
         self.choice = choice
         self.savedChoice = choice
         self.newItems = newItems
@@ -723,7 +730,24 @@ final class FlameyClosetModel {
 
     // MARK: Reading
 
-    func owns(_ item: FlameyItem) -> Bool { owned.contains(item) }
+    func owns(_ item: FlameyItem) -> Bool {
+        if let medal = item.wornMedal { return wearableMedalSet.contains(medal.badgeId) }
+        return owned.contains(item)
+    }
+
+    /// Every medal they've earned, wearable on his chest (`WornMedal`), in
+    /// Closet order. Kept apart from `owned`: not catalog items.
+    private(set) var wearableMedalIds: [String]
+    @ObservationIgnored private var wearableMedalSet: Set<String>
+
+    /// The earned medals as items, for the "Your medals" section.
+    var medalItems: [FlameyItem] { wearableMedalIds.map(FlameyItem.medal) }
+
+    /// An item's name on a tile: a worn medal is called by its medal's name.
+    func title(of item: FlameyItem) -> String {
+        if let medal = item.wornMedal { return medals[medal.badgeId]?.name ?? "Medal" }
+        return item.displayName
+    }
 
     /// "Flamey", or what they named him.
     var displayName: String { FlameyNameRules.display(name) }
@@ -918,7 +942,7 @@ final class FlameyClosetModel {
         focus = item
         say(FlameyClosetCopy.wearLine(item, seed: nextSeed()))
         // Picking the Classic colour / bubble is the same as leaving it basic.
-        edit(choice.picking(item, in: item.slot), toast: "Trying on \(item.displayName)")
+        edit(choice.picking(item, in: item.slot), toast: "Trying on \(title(of: item))")
     }
 
     func takeOff(_ slot: FlameySlot) {
@@ -927,7 +951,7 @@ final class FlameyClosetModel {
         say(FlameyClosetCopy.takeOffLines[nextSeed() % FlameyClosetCopy.takeOffLines.count])
         var next = choice
         next[slot] = nil
-        edit(next, toast: "Took off \(item.displayName)")
+        edit(next, toast: "Took off \(title(of: item))")
     }
 
     /// "Best look": the best thing owned in every everyday slot.

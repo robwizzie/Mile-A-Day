@@ -212,6 +212,9 @@ export type NotificationType =
   // Saturday-evening "your week" (weeklyRecapService). Gated per device on
   // weekly_recap_v1 at the candidate query — no shipped build routes it.
   | "weekly_recap"
+  // "Your Year in Miles is here" (yearInMilesPushService): once per user per
+  // year, claimed in year_in_miles_push_log, only to year_in_miles_v1 devices.
+  | "year_in_miles"
   // Streak tokens (gated by per-user enrollment + the STREAK_FEATURES_DISABLED
   // kill switch; none are high-priority, so quiet hours apply automatically).
   | "streak_double_down"
@@ -251,6 +254,18 @@ export type NotificationType =
   | "buddy_started"
   | "buddy_finished"
   | "buddy_friend_active"
+  // "Alex is out walking": a friend you asked to hear about started a walk
+  // (`buddyOutAlertService`). Gated per device on buddy_out_alert_v1.
+  | "buddy_friend_out"
+  // Run Clubs (`clubNotifications.ts`). Gated per device on run_clubs_v1.
+  | "club_invite"
+  | "club_join_request"
+  | "club_request_approved"
+  | "club_post"
+  // Club Updates (`clubNotifications.ts`). Gated per device on club_updates_v1.
+  | "club_announcement"
+  | "club_message"
+  | "club_reply"
   // A friend beat YOUR mile as their ghost. Deliberately not high-priority and
   // not cap-exempt: it's a flourish about someone else's workout, so quiet
   // hours and the daily cap both apply.
@@ -266,12 +281,21 @@ export type NotificationType =
   | "community_goal_result"
   | "referral_qualified"
   | "weekly_challenge_complete"
+  // One-day events (Champ 5K Day): announce / day-of / evening, claimed per
+  // event+person+kind in special_event_push_log.
+  | "special_event"
+  // The morning "today's challenge" push, once a day, only to devices that
+  // declare daily_challenge_push_v1 (dailyReminderService).
+  | "daily_challenge"
   // The catch-up: what was queued past quiet hours or the daily cap, named
   // rather than counted, and pointed at the ONE screen that can show it (the
   // notification inbox). Gated per device on `activityDigestV1` — this used
   // to be typed `competition_updates` so it would route at all, which landed
   // a summary of comments and hypes on the Compete tab.
-  | "activity_digest";
+  | "activity_digest"
+  // Run Plans v2: a pending proposal changes the next run (runPlans/notifications).
+  // Sent only to run_plans_v2 devices; quiet hours and the daily cap apply.
+  | "run_plan_proposal";
 
 export interface PushPayload {
   title: string;
@@ -535,6 +559,17 @@ const CAP_EXEMPT_TYPES: NotificationType[] = [
   // already, via HIGH_PRIORITY.)
   "buddy_joined",
   "buddy_started",
+  // Asked for, per friend, and at most once a day per friend.
+  "buddy_friend_out",
+  // Addressed to you: an invite, a request you must answer, your approval.
+  // (club_post is chatter and stays capped.)
+  "club_invite",
+  "club_join_request",
+  "club_request_approved",
+  // An owner or admin telling the whole club something (a cancelled run), and
+  // a reply to something you wrote. (club_message is chatter and stays capped.)
+  "club_announcement",
+  "club_reply",
   "buddy_finished",
   "buddy_join_refused",
   "crew_photo",
@@ -544,6 +579,19 @@ const CAP_EXEMPT_TYPES: NotificationType[] = [
   // yours. A capped one would be parked for the next morning's digest — i.e.
   // delivered in a week it isn't about.
   "weekly_recap",
+  // Your own year, once a year (claimed per user+year): bounded by
+  // construction, and a capped one would arrive as a line in a digest.
+  "year_in_miles",
+  // What today's challenge is, once each morning (claimed per user+day). Folded
+  // into a digest it says nothing: the whole point is knowing before you go out.
+  "daily_challenge",
+  // A Head-to-Head or competition you are IN changing hands. Debounced per
+  // standing (lead_notified_state), so it is bounded by the game itself; a
+  // capped one surfaced next morning as a line in a digest, about a duel that
+  // was already over.
+  "lead_change",
+  // A one-day event's three pushes, each claimed once per person.
+  "special_event",
 ];
 
 /** Single source of truth for "the daily cap does not apply to this type". */
@@ -1185,6 +1233,7 @@ const DIGEST_LABELS: Partial<Record<NotificationType, [string, string]>> = {
   streak_lost: ["streak update", "streak updates"],
   streak_broken: ["streak update", "streak updates"],
   weekly_recap: ["weekly recap", "weekly recaps"],
+  year_in_miles: ["Year in Miles", "Year in Miles"],
 };
 
 /**
@@ -2084,4 +2133,135 @@ export async function cleanupNotificationLogs(): Promise<void> {
     ),
   ]);
   console.log("[Cleanup] Cleaned up old notification logs");
+}
+
+// ─── Live Activity pushes ───────────────────────────────────────────
+
+export type LiveActivityEvent = "update" | "end";
+
+export interface LiveActivityPush {
+  event: LiveActivityEvent;
+  /** The activity's ContentState, exactly as the app's Codable reads it. */
+  contentState: Record<string, unknown>;
+  /** Lights the screen and plays a sound with the update (ActivityKit alert). */
+  alert?: { title: string; body: string };
+  /** Unix seconds: when iOS removes an ended activity from the lock screen. */
+  dismissalDate?: number;
+  /** Unix seconds: when the activity reads as stale. */
+  staleDate?: number;
+}
+
+/**
+ * The exact APNs request a Live Activity push makes, as a PURE function so
+ * `scripts/buddy-live-activity-check.mjs` can pin it without a network. The
+ * contract: topic `<bundle>.push-type.liveactivity`, `apns-push-type:
+ * liveactivity`, and an aps dict of `timestamp` + `event` + `content-state`
+ * (plus the optional alert / dismissal / stale dates). Anything else and
+ * APNs rejects it, or worse accepts it and the lock screen never changes.
+ */
+export function buildLiveActivityPushRequest(
+  pushToken: string,
+  push: LiveActivityPush,
+  bundleId: string,
+  bearer: string,
+  nowSeconds: number = Math.floor(Date.now() / 1000),
+): { headers: Record<string, string>; body: string } {
+  const aps: Record<string, unknown> = {
+    timestamp: nowSeconds,
+    event: push.event,
+    "content-state": push.contentState,
+  };
+  if (push.alert) {
+    aps.alert = { title: push.alert.title, body: push.alert.body };
+    aps.sound = "default";
+  }
+  if (push.dismissalDate !== undefined) aps["dismissal-date"] = push.dismissalDate;
+  if (push.staleDate !== undefined) aps["stale-date"] = push.staleDate;
+  return {
+    headers: {
+      ":method": "POST",
+      ":path": `/3/device/${pushToken}`,
+      authorization: `bearer ${bearer}`,
+      "apns-topic": `${bundleId}.push-type.liveactivity`,
+      "apns-push-type": "liveactivity",
+      "apns-priority": "10",
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ aps }),
+  };
+}
+
+/** `ok`, a token APNs says is gone (delete it), or another failure. */
+export type LiveActivitySendResult = "ok" | "dead" | "failed";
+
+type LiveActivityTransport = (
+  pushToken: string,
+  push: LiveActivityPush,
+  environment: DeviceTokenEnvironment,
+) => Promise<LiveActivitySendResult>;
+
+let liveActivityTransportOverride: LiveActivityTransport | null = null;
+
+/** Test seam, like `setSilentPushTransportForTesting`. */
+export function setLiveActivityTransportForTesting(
+  transport: LiveActivityTransport | null,
+): void {
+  liveActivityTransportOverride = transport;
+}
+
+/**
+ * Push one update (or the end) to a Live Activity by its ActivityKit push
+ * token. No inbox row, no notification_log, no cap: it changes a lock-screen
+ * card the user already has, it isn't a new notification.
+ */
+export function sendLiveActivityPush(
+  pushToken: string,
+  push: LiveActivityPush,
+  environment?: string | null,
+): Promise<LiveActivitySendResult> {
+  const env = normalizeTokenEnvironment(environment);
+  if (liveActivityTransportOverride) {
+    return liveActivityTransportOverride(pushToken, push, env);
+  }
+  return new Promise((resolve) => {
+    const token = getApnsToken();
+    if (!token || !APNS_BUNDLE_ID) {
+      resolve("failed");
+      return;
+    }
+    const { headers, body } = buildLiveActivityPushRequest(
+      pushToken,
+      push,
+      APNS_BUNDLE_ID,
+      token,
+    );
+    const client = http2.connect(apnsHostForEnvironment(env));
+    client.on("error", (err) => {
+      console.error("[Push] Live Activity connection error:", err.message);
+      client.close();
+      resolve("failed");
+    });
+    const req = client.request(headers);
+    let responseData = "";
+    let statusCode = 0;
+    req.on("response", (h) => {
+      statusCode = h[":status"] as number;
+    });
+    req.on("data", (chunk) => {
+      responseData += chunk;
+    });
+    req.on("end", () => {
+      client.close();
+      if (statusCode === 200) return resolve("ok");
+      console.error(`[Push] Live Activity APNs error ${statusCode}: ${responseData}`);
+      resolve(isDeadToken(statusCode, responseData) ? "dead" : "failed");
+    });
+    req.on("error", (err) => {
+      console.error("[Push] Live Activity request error:", err.message);
+      client.close();
+      resolve("failed");
+    });
+    req.write(body);
+    req.end();
+  });
 }

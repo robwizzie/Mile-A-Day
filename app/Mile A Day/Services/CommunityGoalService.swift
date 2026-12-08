@@ -28,6 +28,21 @@ struct CommunityGoal: Codable {
     let checkpoints: [Checkpoint]
     let rewards: [Reward]
     let pace: Pace?
+    /// Day by day, oldest first. Optional: older servers don't send it.
+    let daily: [Day]?
+
+    /// One goal day: what was added, the running total at its end, and
+    /// where a steady pace would have had the total by then.
+    struct Day: Codable, Identifiable {
+        let day: String
+        let miles: Double
+        let total: Double
+        let on_pace: Double
+
+        var id: String { day }
+        /// Ahead (+) or behind (−) of a steady pace at the day's end.
+        var gap: Double { total - on_pace }
+    }
 
     struct Checkpoint: Codable, Identifiable {
         let percent: Int
@@ -101,16 +116,134 @@ struct CommunityGoal: Codable {
         case .upcoming: return "Starts \(startLabel)"
         case .active: return days_left == 1 ? "Last day" : "\(days_left) days left"
         case .counting: return "Final count in progress"
-        case .ended: return reachedTarget ? "We made it" : "We walked \(percent)% of the way"
+        case .ended: return reachedTarget ? "We made it" : "We got \(percent)% of the way"
         }
     }
 
     var needsMoreWalkers: Bool { pace?.needs_more_walkers == true }
 
-    var onPace: Bool { (pace?.projected_miles).map { Double($0) >= target_miles } ?? false }
+    /// The estimate when there is one (it judges against the end date),
+    /// else the server's projection.
+    var onPace: Bool { onPace(now: Date()) }
 
-    /// Will we get there? Nil when it's too early to say.
-    var paceLine: String? {
+    func onPace(now: Date) -> Bool {
+        if let finish = estimatedFinish(now: now), let end = localDay(ends_on) {
+            return finish < end.addingTimeInterval(86_400)
+        }
+        return (pace?.projected_miles).map { Double($0) >= target_miles } ?? false
+    }
+
+    /// A goal day ("2026-12-01") as the start of that day on THIS phone, which
+    /// is how the server counts it (each person's miles land on their local day).
+    private func localDay(_ day: String) -> Date? {
+        let parts = day.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3 else { return nil }
+        return Calendar.current.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2]))
+    }
+
+    /// When the group reaches the target at the rate it has kept since the
+    /// start: total ÷ time elapsed, counted to the minute, so it moves with
+    /// every refresh and through the day. Nil before a full day has passed
+    /// (one person's walk swings the rate) or outside a running goal.
+    func estimatedFinish(now: Date = Date()) -> Date? {
+        guard phase == .active, !reachedTarget, total_miles > 0,
+              let start = localDay(starts_on) else { return nil }
+        let elapsedDays = now.timeIntervalSince(start) / 86_400
+        guard elapsedDays >= 1 else { return nil }
+        let perDay = total_miles / elapsedDays
+        let daysToGo = (target_miles - total_miles) / perDay
+        guard daysToGo.isFinite, daysToGo < 3_650 else { return nil }
+        return now.addingTimeInterval(daysToGo * 86_400)
+    }
+
+    /// Where a steady pace puts the total right now: the target × the share of
+    /// the goal's time gone by, counted to the minute on this phone's clock
+    /// (the end is the close of `ends_on`), so the mark climbs through the
+    /// day. Nil outside a running goal or once the target is reached.
+    func onPaceMiles(now: Date = Date()) -> Double? {
+        guard phase == .active, !reachedTarget,
+              let start = localDay(starts_on),
+              let lastDay = localDay(ends_on),
+              let end = Calendar.current.date(byAdding: .day, value: 1, to: lastDay),
+              end > start else { return nil }
+        let share = min(1, max(0, now.timeIntervalSince(start) / end.timeIntervalSince(start)))
+        return target_miles * share
+    }
+
+    /// What it takes to be on pace by midnight tonight (this phone's
+    /// midnight, or the goal's end if sooner).
+    func todayTargetLine(now: Date = Date()) -> String? {
+        guard phase == .active, !reachedTarget,
+              let start = localDay(starts_on),
+              let lastDay = localDay(ends_on),
+              let end = Calendar.current.date(byAdding: .day, value: 1, to: lastDay),
+              let midnight = Calendar.current.date(byAdding: .day, value: 1,
+                                                    to: Calendar.current.startOfDay(for: now)),
+              end > start else { return nil }
+        let share = min(1, max(0, min(midnight, end).timeIntervalSince(start) / end.timeIntervalSince(start)))
+        let mark = target_miles * share
+        let markText = CommunityGoalCopy.whole(mark)
+        let needed = mark - total_miles
+        guard needed > 0 else { return String(localized: "On pace by midnight: \(markText) (already there)") }
+        return String(localized: "On pace by midnight: \(markText) (\(CommunityGoalCopy.wholeUp(needed)) more today)")
+    }
+
+    /// The days to list, newest first, up to this phone's today (someone
+    /// ahead of UTC can already be on tomorrow).
+    func pastDays(now: Date = Date()) -> [Day] {
+        let today = Self.localToday(now)
+        return (daily ?? []).filter { $0.day <= today }.reversed()
+    }
+
+    /// This phone's date as a goal day string ("2026-12-03").
+    static func localToday(_ now: Date = Date()) -> String {
+        dayParser.string(from: localMidnightAsUTC(now))
+    }
+
+    /// This phone's calendar date, expressed for the UTC `dayParser`.
+    private static func localMidnightAsUTC(_ date: Date) -> Date {
+        let c = Calendar.current.dateComponents([.year, .month, .day], from: date)
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(identifier: "UTC")!
+        return utc.date(from: c) ?? date
+    }
+
+    /// "Dec 3" for a goal day string.
+    func dayLabel(_ day: String) -> String {
+        Self.dayParser.date(from: day).map(Self.dayLabel.string(from:)) ?? day
+    }
+
+    /// RIGHT NOW: "On pace right now: 172 mi (we're 6 mi behind)". Paired
+    /// with `todayTargetLine` (BY MIDNIGHT), so each line names its moment;
+    /// unlabelled, "5 behind" beside "13 more today" read as a contradiction.
+    func onPaceLine(now: Date = Date()) -> String? {
+        guard let mark = onPaceMiles(now: now) else { return nil }
+        let markText = CommunityGoalCopy.whole(mark)
+        let gap = total_miles - mark
+        if abs(gap) < 1 { return String(localized: "On pace right now: \(markText) (we're right on it)") }
+        return gap < 0
+            ? String(localized: "On pace right now: \(markText) (we're \(CommunityGoalCopy.wholeUp(-gap)) behind)")
+            : String(localized: "On pace right now: \(markText) (we're \(CommunityGoalCopy.whole(gap)) ahead)")
+    }
+
+    /// "Dec 26" — local, unlike `dayLabel` (goal days are calendar strings).
+    private static let estimateLabel: DateFormatter = {
+        let f = DateFormatter()
+        f.setLocalizedDateFormatFromTemplate("MMMd")
+        return f
+    }()
+
+    /// The estimated finish, and whether that beats the end. Nil when it's
+    /// too early to say.
+    var paceLine: String? { paceLine(now: Date()) }
+
+    func paceLine(now: Date) -> String? {
+        if let finish = estimatedFinish(now: now) {
+            let day = Self.estimateLabel.string(from: finish)
+            if onPace(now: now) { return String(localized: "Estimated finish: \(day)") }
+            let end = localDay(ends_on).map(Self.estimateLabel.string(from:)) ?? ends_on
+            return String(localized: "Estimated finish: \(day) (goal ends \(end))")
+        }
         guard phase == .active, !reachedTarget, let projected = pace?.projected_miles else { return nil }
         if onPace {
             let day = pace?.projected_finish.flatMap(Self.dayParser.date(from:)).map(Self.dayLabel.string(from:))
@@ -123,21 +256,39 @@ struct CommunityGoal: Codable {
     /// Fewer than this reads as an empty room, so the line waits.
     static let walkingTodayMinimum = 3
 
-    /// "214 walked today". Nil until enough people have, so it never looks quiet.
+    /// "214 walked or ran today". Nil until enough people have, so it never looks quiet.
     var walkingTodayLine: String? {
         guard phase == .active, let n = walkers_today, n >= Self.walkingTodayMinimum else { return nil }
-        return "\(n.formatted()) walked today"
+        return "\(n.formatted()) walked or ran today"
+    }
+
+    /// How many more people, each adding what the average walker does,
+    /// would close the gap to the target: from the same live rate as
+    /// `estimatedFinish` (the server's count judged a part-day as whole,
+    /// which read "33 more people" when about 3 would do). Nil when on time
+    /// or too early to say.
+    func walkersNeeded(now: Date = Date()) -> Int? {
+        guard estimatedFinish(now: now) != nil, !onPace(now: now), walkers > 0,
+              let start = localDay(starts_on),
+              let lastDay = localDay(ends_on),
+              let end = Calendar.current.date(byAdding: .day, value: 1, to: lastDay) else { return nil }
+        let perDay = total_miles / (now.timeIntervalSince(start) / 86_400)
+        let daysLeft = end.timeIntervalSince(now) / 86_400
+        guard daysLeft > 0, perDay > 0 else { return nil }
+        let short = (target_miles - total_miles) / daysLeft - perDay
+        guard short > 0 else { return nil }
+        return max(1, Int((short / (perDay / Double(walkers))).rounded(.up)))
     }
 
     /// How to get there sooner. Nil once it's no longer in anyone's hands.
     var inviteLine: String? {
         switch phase {
-        case .upcoming: return "More walkers, more miles. Bring a friend."
+        case .upcoming: return "More people, more miles. Bring a friend."
         case .active where !reachedTarget:
-            if !onPace, let needed = pace?.walkers_needed {
-                return needed == 1 ? "1 more walker gets us there" : "\(needed) more walkers get us there"
+            if !onPace, let needed = walkersNeeded() ?? pace?.walkers_needed {
+                return needed == 1 ? "1 more person gets us there" : "\(needed) more people get us there"
             }
-            return "Every new walker gets us there sooner"
+            return "Every friend who joins gets us there sooner"
         default: return nil
         }
     }
