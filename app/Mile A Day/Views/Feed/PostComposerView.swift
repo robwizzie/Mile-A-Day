@@ -261,6 +261,20 @@ final class PostComposerViewModel: ObservableObject {
     }
     /// What the post is sent with.
     var trainingTag: PostTrainingTag? { tagsTraining ? offeredTrainingTag : nil }
+    /// The poster waved the footer's "Add your HIIT sticker" away.
+    @Published var trainingSuggestionDismissed = false
+    /// The training sticker the editor offers in one tap: only while none is
+    /// on the photo and nothing is selected. Offered, never placed for them
+    /// (a new photo starts with the stats sticker only).
+    var suggestedTrainingSticker: TrainingSticker? {
+        guard !trainingSuggestionDismissed, selectedStickerId == nil else { return nil }
+        let options = TrainingSticker.available(for: training).filter { !$0.showsHealthData }
+        let placed = activeStickers.contains { sticker in
+            if case .training = sticker.kind { return true } else { return false }
+        }
+        guard !options.isEmpty, !placed else { return nil }
+        return options.first { $0 == .hiitIntervals } ?? options.first { $0 == .planStamp } ?? options.first
+    }
     /// The linked workout was indoors (HealthKit's own flag).
     @Published var isIndoorWorkout = false
     /// One-shot guard: a run whose route enumerates to nothing must not
@@ -836,7 +850,8 @@ final class PostComposerViewModel: ObservableObject {
         case .training(let t):
             // The next look in the same family (HIIT or plan) this workout
             // can fill in and that isn't on the photo yet.
-            let options = TrainingSticker.available(for: training).filter { $0.isHIIT == t.isHIIT }
+            let options = TrainingSticker.available(for: training)
+                .filter { $0.isHIIT == t.isHIIT && ($0 == t || !$0.showsHealthData) }
             let taken = Set(layer.compactMap { s -> TrainingSticker? in
                 if case .training(let other) = s.kind { return other } else { return nil }
             })
@@ -2686,6 +2701,9 @@ struct PostComposerView: View {
             .background(Capsule().fill(.black.opacity(0.7)))
             .transition(.move(edge: .bottom).combined(with: .opacity))
             .id(removed.token)
+        } else if let suggestion = vm.suggestedTrainingSticker {
+            trainingSuggestion(suggestion)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
         } else {
             HStack(spacing: 6) {
                 if vm.separateViewStickers, vm.isDualPhoto {
@@ -2711,6 +2729,46 @@ struct PostComposerView: View {
             }
             .transition(.opacity)
         }
+    }
+
+    /// One tap puts this workout's HIIT or run plan sticker on the photo;
+    /// the cross waves the offer away for this post.
+    private func trainingSuggestion(_ sticker: TrainingSticker) -> some View {
+        HStack(spacing: 0) {
+            Button {
+                MADHaptics.tap()
+                withAnimation(.spring(response: 0.38, dampingFraction: 0.7)) {
+                    vm.addSticker(.training(sticker))
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: sticker.isHIIT ? "bolt.fill" : "calendar")
+                        .font(.system(size: 12, weight: .black))
+                        .accessibilityHidden(true)
+                    Text(sticker.isHIIT ? "Add your HIIT sticker" : "Add your run plan sticker")
+                        .font(.system(size: 13, weight: .heavy, design: .rounded))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+                .foregroundColor(.black)
+                .padding(.leading, 14).padding(.trailing, 8).padding(.vertical, 9)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            Button {
+                withAnimation(.easeOut(duration: 0.2)) { vm.trainingSuggestionDismissed = true }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .black))
+                    .foregroundColor(.black.opacity(0.55))
+                    .padding(.leading, 6).padding(.trailing, 12).padding(.vertical, 10)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss sticker suggestion")
+        }
+        .background(Capsule().fill(Color.white))
+        .shadow(color: .black.opacity(0.35), radius: 8, x: 0, y: 3)
     }
 
     private var canvasHint: Text? {

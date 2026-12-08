@@ -1845,6 +1845,14 @@ struct RunPlanV2RecentRun: Codable, Equatable, Hashable, Sendable {
     var effortTarget: Double? { derived?.target_rpe ?? target_rpe }
 }
 
+/// `GET /run-plans/show-off`: plan numbers worth posting. Everything is
+/// optional, so an older or newer server still decodes.
+struct RunPlanV2ShowOff: Codable, Equatable, Sendable {
+    /// Weeks in a row with every planned run done.
+    var perfect_week_streak: Int?
+    var perfect_weeks: Int?
+}
+
 /// `GET /run-plans/weekly-report?week=` (contract v3 §4).
 struct RunPlanV2WeeklyReport: Codable, Equatable, Sendable {
     var week: String?

@@ -1536,6 +1536,45 @@ const EXTRA_BADGES: Array<{
     requirement: null,
     sortOrder: 960,
   },
+  // Training medals (services/trainingMedals.ts). Granted by the HIIT sync
+  // and the run plan's after-run hook; a null requirement earns nothing in
+  // the evaluator, and "competition" keeps a workout deletion from revoking.
+  ...([
+    [1, "First Intervals", "Finished your first HIIT session.", "common"],
+    [5, "Five Sessions", "Finished 5 HIIT sessions.", "common"],
+    [10, "Interval Regular", "Finished 10 HIIT sessions.", "rare"],
+    [25, "Interval Engine", "Finished 25 HIIT sessions.", "rare"],
+    [50, "Fifty Sessions", "Finished 50 HIIT sessions.", "legendary"],
+  ] as const).map(([n, name, description, rarity], i) => ({
+    badgeId: `hiit_${n}`,
+    category: "competition" as const,
+    name,
+    description,
+    icon: "bolt.fill",
+    rarity,
+    requirement: null,
+    sortOrder: 976 + i,
+  })),
+  {
+    badgeId: "plan_perfect_week",
+    category: "competition",
+    name: "Every Run",
+    description: "Finished every run of a run plan week.",
+    icon: "calendar.badge.checkmark",
+    rarity: "rare",
+    requirement: null,
+    sortOrder: 981,
+  },
+  {
+    badgeId: "plan_goal_reached",
+    category: "competition",
+    name: "Goal Reached",
+    description: "Reached your run plan's goal.",
+    icon: "flag.checkered",
+    rarity: "legendary",
+    requirement: null,
+    sortOrder: 982,
+  },
   // Holiday medals — one per HOLIDAYS entry, evergreen (earned once, ever).
   // No numeric requirement: the rule is "goal met on that local day".
   ...HOLIDAYS.map((h, i) => ({

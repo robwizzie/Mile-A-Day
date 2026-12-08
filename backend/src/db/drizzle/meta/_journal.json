@@ -855,6 +855,13 @@
       "when": 1796689664864,
       "tag": "0121_mighty_agent_zero",
       "breakpoints": true
+    },
+    {
+      "idx": 122,
+      "version": "7",
+      "when": 1796694232347,
+      "tag": "0122_spotty_mantis",
+      "breakpoints": true
     }
   ]
 }

@@ -21,6 +21,8 @@ router.post("/preview", c.preview);
 router.post("/draft/build-day", c.draftBuildDay);
 router.post("/draft/validate", c.draftValidate);
 router.get("/weekly-report", c.weeklyReport);
+// This week's planned vs finished runs and the run of perfect weeks.
+router.get("/show-off", c.showOff);
 router.post("/", c.create);
 router.get("/current", c.current);
 router.patch("/current", c.update);

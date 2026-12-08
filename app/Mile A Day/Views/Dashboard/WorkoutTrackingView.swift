@@ -106,6 +106,8 @@ struct WorkoutTrackingView: View {
     /// Pushing every second exhausted ActivityKit's update budget and the
     /// system started deferring updates (frozen activity on the lock screen).
     @State private var lastActivityPushDate: Date = .distantPast
+    /// The HIIT block the lock-screen card last showed.
+    @State private var lastHIITCard: HIITLockCard?
     @State private var lastPushedDistance: Double = -1
     /// When the 1 Hz tick last wrote the recovery snapshot. Every write
     /// re-encodes the whole route (up to ~1 MB), so it is throttled — see
@@ -4034,7 +4036,13 @@ struct WorkoutTrackingView: View {
             // Throttle: push on goal-cross, when distance moved ≥ 0.01 mi, or
             // every 30s (keeps pace fresh and renews the staleDate). The
             // elapsed clock needs no pushes at all — it ticks natively.
+            // A HIIT block change is pushed at once: the card counts the
+            // block down from its end date, so a late push is a wrong clock.
+            let hiitCard = HIITCoach.shared.isActive
+                ? HIITLockCard(HIITCoach.shared.live, paused: paused) : nil
+            let hiitChanged = hiitCard.map { $0.differs(from: lastHIITCard) } ?? (lastHIITCard != nil)
             let shouldPush = goalJustCompleted
+                || hiitChanged
                 || abs(freshDistance - lastPushedDistance) >= 0.01
                 || Date().timeIntervalSince(lastActivityPushDate) >= 30
 
@@ -4048,6 +4056,7 @@ struct WorkoutTrackingView: View {
                 }
                 lastActivityPushDate = Date()
                 lastPushedDistance = freshDistance
+                lastHIITCard = hiitCard
 
                 let updatedState = WorkoutActivityAttributes.ContentState(
                     distance: freshDistance,
@@ -4068,7 +4077,11 @@ struct WorkoutTrackingView: View {
                     ghostDeltaSeconds: raceDeltaSeconds,
                     hypeCount: livePresence.sessionHypes.isEmpty ? nil : livePresence.sessionHypes.count,
                     latestHypeName: livePresence.sessionHypes.last?.senderName,
-                    isPaused: paused
+                    isPaused: paused,
+                    hiitLabel: hiitCard?.label,
+                    hiitPhaseEndsAt: hiitCard?.endsAt,
+                    hiitTint: hiitCard?.tint,
+                    hiitDetail: hiitCard?.detail
                 )
                 // staleDate lets the system dim the activity if the app dies and
                 // stops sending updates, instead of showing confident stale data.

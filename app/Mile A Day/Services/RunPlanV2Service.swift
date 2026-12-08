@@ -268,6 +268,11 @@ enum RunPlanV2Service {
         }
     }
 
+    /// Streaks worth posting. A server without the endpoint → nil.
+    static func showOff(today: String = RunPlanV2Date.todayKey()) async -> RunPlanV2ShowOff? {
+        try? await run("/run-plans/show-off?today=\(q(today))", as: RunPlanV2ShowOff.self)
+    }
+
     /// `distance`: mile | 5k | 10k | half | marathon
     static func estimate(distance: String, today: String = RunPlanV2Date.todayKey()) async throws -> RunPlanV2Estimate {
         try await run("/run-plans/coach/estimate?distance=\(q(distance))&today=\(q(today))", as: RunPlanV2Estimate.self)
@@ -480,6 +485,9 @@ final class RunPlanV2Store: ObservableObject {
     @Published private(set) var scheduledProposals: [RunPlanV2Proposal] = []
     /// A server answer (or this account's cache) is in hand.
     @Published private(set) var loaded = false
+    /// Weeks in a row with every planned run done (`/run-plans/show-off`),
+    /// for stickers and share cards. nil until read, or with no plan.
+    @Published private(set) var perfectWeekStreak: Int?
     @Published private(set) var isRefreshing = false
     /// The server said Plus is required.
     @Published private(set) var plusRequired = false
@@ -664,6 +672,12 @@ final class RunPlanV2Store: ObservableObject {
             lastRefresh = Date()
             lastRefreshDay = today
             RunFitnessAnalyzer.shared.refreshIfStale()
+            // Decoration only: never holds the plan up, never an error.
+            Task { @MainActor in
+                let show = await RunPlanV2Service.showOff(today: today)
+                guard self.isCurrent(started), self.current != nil, let show else { return }
+                self.perfectWeekStreak = show.perfect_week_streak
+            }
         } catch RunPlanV2Error.plusRequired {
             guard isCurrent(started) else { return }
             plusRequired = true
@@ -1105,6 +1119,7 @@ final class RunPlanV2Store: ObservableObject {
 
     private func clearPlanState(clearCache: Bool = true) {
         current = nil
+        perfectWeekStreak = nil
         pendingProposals = []
         suggestions = []
         scheduledProposals = []

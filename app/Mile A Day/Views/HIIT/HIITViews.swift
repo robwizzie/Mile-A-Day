@@ -53,6 +53,12 @@ struct HIITModeOption: View {
                 MADHaptics.tap()
                 showSheet = true
             }
+            // "Try a session" from a tagged post: open straight onto the sheet,
+            // once the wizard's slide has settled.
+            .onAppear {
+                guard HIITLaunchHint.consume() else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { showSheet = true }
+            }
             .sheet(isPresented: $showSheet) {
                 HIITPreStartSheet {
                     startedOnce = true
@@ -320,7 +326,7 @@ struct HIITPreStartSheet: View {
     }
 
     private func learningText(_ plan: HIITPlan) -> String {
-        let count = profile.sessions.count
+        let count = profile.sessionCount
         guard count > 0 else {
             return String(localized: "First session: these speeds are a starting guess. Set the run speed to something hard but doable for a minute. After each session the app adjusts the speed and the number of runs from your heart rate and how quickly you recovered.")
         }
@@ -360,6 +366,7 @@ struct HIITPreStartSheet: View {
             MADHaptics.tap()
             HIITPlanner.rate(feel: feel, profile: &profile)
             HIITStore.save(profile)
+            HIITSync.syncSoon()
             rebuild()
         } label: {
             Text(title)

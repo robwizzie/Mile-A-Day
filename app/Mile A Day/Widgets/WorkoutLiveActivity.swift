@@ -48,6 +48,15 @@ struct WorkoutActivityAttributes: ActivityAttributes {
         /// reason as the fields above: an activity already in flight from the
         /// shipped build must still decode.
         var isPaused: Bool? = nil
+        /// A HIIT session: the block being done, already worded and
+        /// localized by the app ("Run 3 of 6"), when it ends, how to tint it
+        /// ("work" / "rest") and one line under it. All nil on any other
+        /// workout, and Optional so an in-flight activity still decodes.
+        var hiitLabel: String? = nil
+        /// nil while a walk waits on heart rate, and while paused.
+        var hiitPhaseEndsAt: Date? = nil
+        var hiitTint: String? = nil
+        var hiitDetail: String? = nil
     }
 
     var startTime: Date
@@ -111,6 +120,79 @@ private extension WorkoutActivityAttributes.ContentState {
             return count > 1 ? "🔥 \(name) +\(count - 1)" : "🔥 \(name)"
         }
         return "🔥 ×\(count)"
+    }
+}
+
+/// A HIIT block's countdown, ticked by the system from its end date.
+private struct HIITCountdownText: View {
+    let end: Date
+    var size: CGFloat
+    var alignment: TextAlignment = .leading
+
+    var body: some View {
+        Text(timerInterval: min(Date(), end)...end, countsDown: true)
+            .font(.system(size: size, weight: .bold, design: .rounded))
+            .monospacedDigit()
+            .lineLimit(1)
+            .minimumScaleFactor(0.5)
+            .multilineTextAlignment(alignment)
+    }
+}
+
+private extension WorkoutActivityAttributes.ContentState {
+    /// The countdown to show, when this is a HIIT block on a clock.
+    var hiitCountdownEnd: Date? {
+        guard hiitLabel != nil, !showsManualPause else { return nil }
+        return hiitPhaseEndsAt
+    }
+
+    var hiitColor: Color {
+        hiitTint == "work" ? Color(red: 1.0, green: 0.86, blue: 0.3) : Color.white.opacity(0.92)
+    }
+}
+
+/// The lock-screen card's left column during a HIIT session: the block and
+/// its countdown, in place of the distance (which rides the last line).
+private struct HIITActivityColumn: View {
+    let state: WorkoutActivityAttributes.ContentState
+    let label: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 5) {
+                Image(systemName: state.hiitTint == "work" ? "bolt.fill" : "figure.walk")
+                    .font(.system(size: 13, weight: .bold))
+                    .accessibilityHidden(true)
+                Text(label)
+                    .font(.system(size: 17, weight: .heavy, design: .rounded))
+            }
+            .foregroundColor(state.hiitColor)
+            .lineLimit(1)
+            .minimumScaleFactor(0.6)
+
+            if let end = state.hiitCountdownEnd {
+                HIITCountdownText(end: end, size: 36)
+                    .foregroundColor(.white)
+            } else if state.showsManualPause {
+                Text("PAUSED")
+                    .font(.system(size: 22, weight: .heavy, design: .rounded))
+                    .foregroundColor(.orange)
+                    .lineLimit(1)
+            }
+
+            if let detail = state.hiitDetail {
+                Text(detail)
+                    .font(.system(size: state.hiitCountdownEnd == nil ? 14 : 12, weight: .semibold, design: .rounded))
+                    .foregroundColor(.white.opacity(0.85))
+                    .lineLimit(state.hiitCountdownEnd == nil ? 2 : 1)
+                    .minimumScaleFactor(0.7)
+            }
+            Text("\(flooredMilesText(state.distance)) mi")
+                .font(.caption2)
+                .monospacedDigit()
+                .foregroundColor(.white.opacity(0.6))
+                .lineLimit(1)
+        }
     }
 }
 
@@ -263,10 +345,12 @@ struct WorkoutLiveActivity: Widget {
                                 .font(.system(size: 16, weight: .semibold))
                                 .foregroundColor(.white)
 
-                            Text(context.state.activityType)
+                            Text(context.state.hiitLabel ?? context.state.activityType)
                                 .font(.caption)
                                 .fontWeight(.semibold)
-                                .foregroundColor(.white.opacity(0.9))
+                                .foregroundColor(context.state.hiitLabel == nil ? Color.white.opacity(0.9) : context.state.hiitColor)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
                         }
 
                         Text("\(flooredMilesText(context.state.distance)) mi")
@@ -291,12 +375,21 @@ struct WorkoutLiveActivity: Widget {
                                 .font(.system(size: 10, weight: .medium, design: .rounded))
                                 .foregroundColor(.white.opacity(0.8))
                         } else {
-                            Text("TIME")
-                                .font(.caption2)
-                                .foregroundColor(.white.opacity(0.6))
+                            // A HIIT block's countdown outranks the run clock.
+                            if let end = context.state.hiitCountdownEnd {
+                                Text("LEFT")
+                                    .font(.caption2)
+                                    .foregroundColor(.white.opacity(0.6))
+                                HIITCountdownText(end: end, size: 20, alignment: .trailing)
+                                    .foregroundColor(.white)
+                            } else {
+                                Text("TIME")
+                                    .font(.caption2)
+                                    .foregroundColor(.white.opacity(0.6))
 
-                            LiveTimerText(state: context.state, size: 20)
-                                .foregroundColor(.white)
+                                LiveTimerText(state: context.state, size: 20)
+                                    .foregroundColor(.white)
+                            }
 
                             if context.state.showsManualPause {
                                 Text("PAUSED")
@@ -471,35 +564,40 @@ struct WorkoutLiveActivityView: View {
 
     var body: some View {
         HStack(spacing: 16) {
-            // Left side - Activity icon & type
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    Image(systemName: context.state.activityType == "Running" ? "figure.run" : "figure.walk")
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundColor(.white)
+            // Left side - Activity icon & type; a HIIT session shows its
+            // block and countdown there instead.
+            if let label = context.state.hiitLabel, !context.isStale {
+                HIITActivityColumn(state: context.state, label: label)
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Image(systemName: context.state.activityType == "Running" ? "figure.run" : "figure.walk")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundColor(.white)
 
-                    Text(context.state.activityType)
-                        .font(.subheadline)
-                        .fontWeight(.semibold)
-                        .foregroundColor(.white)
-                }
+                        Text(context.state.activityType)
+                            .font(.subheadline)
+                            .fontWeight(.semibold)
+                            .foregroundColor(.white)
+                    }
 
-                // Distance
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(flooredMilesText(context.state.distance))
-                        .font(.system(size: 32, weight: .bold, design: .rounded))
-                        .foregroundColor(.white)
+                    // Distance
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(flooredMilesText(context.state.distance))
+                            .font(.system(size: 32, weight: .bold, design: .rounded))
+                            .foregroundColor(.white)
 
-                    Text("miles")
-                        .font(.caption)
-                        .foregroundColor(.white.opacity(0.7))
-                }
+                        Text("miles")
+                            .font(.caption)
+                            .foregroundColor(.white.opacity(0.7))
+                    }
 
-                // Daily total if different
-                if context.state.totalDailyDistance > context.state.distance {
-                    Text("Daily: \(flooredMilesText(context.state.totalDailyDistance)) mi")
-                        .font(.caption2)
-                        .foregroundColor(.white.opacity(0.6))
+                    // Daily total if different
+                    if context.state.totalDailyDistance > context.state.distance {
+                        Text("Daily: \(flooredMilesText(context.state.totalDailyDistance)) mi")
+                            .font(.caption2)
+                            .foregroundColor(.white.opacity(0.6))
+                    }
                 }
             }
 

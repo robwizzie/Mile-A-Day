@@ -178,7 +178,9 @@ struct TrainingShareCard: View {
                 .foregroundColor(.white)
                 .lineLimit(1)
                 .minimumScaleFactor(0.4)
-            line(String(localized: "Every run this week. Done."))
+            line((plan.perfectWeekStreak ?? 0) >= 2
+                 ? String(localized: "\(plan.perfectWeekStreak ?? 0) perfect weeks in a row.")
+                 : String(localized: "Every run this week. Done."))
                 .padding(.top, -6)
             Spacer(minLength: 0)
             HStack(spacing: 6) {
@@ -203,6 +205,9 @@ struct TrainingShareCard: View {
     private func weekRail(_ plan: TrainingStickerFacts.Plan) -> [MADStoryStat] {
         var out = [MADStoryStat(value: plan.totalWeeks.map { "\(plan.week)/\($0)" } ?? "\(plan.week)",
                                 label: String(localized: "WEEK"))]
+        if let streak = plan.perfectWeekStreak, streak >= 2 {
+            out.append(MADStoryStat(value: "\(streak)", label: String(localized: "WEEKS IN A ROW")))
+        }
         if let days = plan.daysToGoal {
             out.append(MADStoryStat(value: "\(days)", label: String(localized: "DAYS TO GO")))
         }

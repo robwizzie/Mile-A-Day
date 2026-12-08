@@ -1313,6 +1313,14 @@ struct WeekShareCard: View {
         if let streak = recap.currentStreak, streak > 0 {
             out.append(MADStoryStat(value: "\(streak)", label: "STREAK", tint: MADTheme.Colors.warning))
         }
+        // Training comes before the general numbers: someone on a plan or
+        // doing intervals is posting the week for that.
+        if let plan = recap.planRuns {
+            out.append(MADStoryStat(value: "\(plan.done)/\(plan.planned)", label: String(localized: "PLAN RUNS")))
+        }
+        if let hiit = recap.hiitSessions {
+            out.append(MADStoryStat(value: "\(hiit)", label: String(localized: "HIIT")))
+        }
         if let friends = recap.friends, let rank = friends.rank, let of = friends.of, of > 1 {
             out.append(MADStoryStat(value: "#\(rank)", label: "OF \(of) FRIENDS"))
         } else if let workouts = recap.workouts, workouts > 0 {
@@ -1391,6 +1399,12 @@ struct FlameyWeekShareCard: View {
     private func subline(_ recap: WeeklyRecap) -> String {
         var parts = ["\(recap.goalDays) of 7 goal days"]
         if let streak = recap.currentStreak, streak > 0 { parts.append("\(streak) day streak") }
+        // One training fact at most: the line has to stay one line.
+        if let plan = recap.planRuns {
+            parts.append(String(localized: "\(plan.done)/\(plan.planned) plan runs"))
+        } else if let hiit = recap.hiitSessions {
+            parts.append(hiit == 1 ? String(localized: "1 HIIT session") : String(localized: "\(hiit) HIIT sessions"))
+        }
         return parts.joined(separator: " · ")
     }
 }

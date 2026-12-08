@@ -70,6 +70,7 @@ import { startRunPlansCron } from "./cron/runPlansCron.js";
 import { startYearInMilesCron } from "./cron/yearInMilesCron.js";
 import runPlansRoutes from "./routes/runPlansRoutes.js";
 import clubsRoutes from "./routes/clubsRoutes.js";
+import hiitRoutes from "./routes/hiitRoutes.js";
 import { healUncomputedStreaks } from "./services/streakFeatureCore.js";
 import { seedExtraBadges } from "./services/badgeService.js";
 import { seedExtraChallenges } from "./services/dailyChallengeService.js";
@@ -405,6 +406,7 @@ app.use("/telemetry", telemetryRoutes);
 app.use("/diagnostics", diagnosticsRoutes);
 app.use("/run-plans", runPlansRoutes);
 app.use("/clubs", clubsRoutes);
+app.use("/hiit", hiitRoutes);
 
 app.use((err: Error, req: Request, res: Response, _next: NextFunction) => {
   console.error("Error:", err.message);

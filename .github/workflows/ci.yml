@@ -127,6 +127,12 @@ jobs:
       - name: Post training tag check
         run: node scripts/post-training-tag-check.mjs
 
+      # HIIT sessions are recorded only on the phone; the backup, the session
+      # count behind the medals, and the plan-run tally in the weekly recap
+      # all fail silently (a wrong number, a medal that never arrives).
+      - name: Training show-off check
+        run: node scripts/training-showoff-check.mjs
+
       - name: Buddy group post check
         run: node scripts/buddy-group-post-check.mjs
       # The buddy history archive. Everything that can go wrong with a

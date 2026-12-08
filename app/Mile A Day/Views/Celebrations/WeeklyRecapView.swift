@@ -257,6 +257,13 @@ struct WeeklyRecapView: View {
                         RunStatsStickerView.paceText(pace.pacePerDisplayUnit) + " " + DistanceUnits.current.paceSuffix,
                         "Fastest \(DistanceUnits.current.singular)")
             },
+            recap.planRuns.map {
+                ("calendar", String(localized: "\($0.done) of \($0.planned)"),
+                 $0.planned == 1 ? String(localized: "Plan run") : String(localized: "Plan runs"))
+            },
+            recap.hiitSessions.map {
+                ("bolt.fill", "\($0)", $0 == 1 ? String(localized: "HIIT session") : String(localized: "HIIT sessions"))
+            },
         ].compactMap { $0 }
         return LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)],
                          spacing: 12) {

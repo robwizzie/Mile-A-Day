@@ -1,4 +1,5 @@
 import { PostgresService } from "./DbService.js";
+import { planRunTally } from "./runPlans/planWeeks.js";
 import {
   countedWorkoutSql,
   MAX_PLAUSIBLE_MILE_SECONDS,
@@ -111,6 +112,10 @@ export interface WeeklyRecap {
     top: WeeklyRecapFriend[];
   } | null;
   highlights: string[];
+  /** Additive (Dec 2026): HIIT sessions saved for this week; null = none. */
+  hiit_sessions?: number | null;
+  /** Additive (Dec 2026): the run plan's runs dated in this week; null = no plan runs. */
+  plan_runs?: { planned: number; done: number } | null;
 }
 
 /** Plain date math on a "YYYY-MM-DD" string, in UTC so no timezone can shift it. */
@@ -242,6 +247,8 @@ export async function getWeeklyRecap(
     streakAtStart,
     challenge,
     friends,
+    hiitRows,
+    planRuns,
   ] = await Promise.all([
     db.query<{ goal_miles: string | number | null }>(
       `SELECT goal_miles FROM users WHERE user_id = $1::text`,
@@ -316,6 +323,14 @@ export async function getWeeklyRecap(
     streakEndingAt(userId, addDays(weekStart, -1)).catch(() => null),
     servedWeekResult(userId, weekStart, localToday),
     friendsBoard(userId, weekStart),
+    db
+      .query<{ n: number }>(
+        `SELECT COUNT(*)::int AS n FROM hiit_sessions
+          WHERE user_id = $1::text AND local_date BETWEEN $2::date AND ($2::date + 6)`,
+        [userId, weekStart],
+      )
+      .catch(() => []),
+    planRunTally(userId, weekStart, weekEnd).catch(() => null),
   ]);
 
   const rawGoal = Number(userRows[0]?.goal_miles ?? 1);
@@ -377,6 +392,8 @@ export async function getWeeklyRecap(
       : null,
     friends,
     highlights: [],
+    hiit_sessions: hiitRows[0]?.n ? hiitRows[0].n : null,
+    plan_runs: planRuns,
   };
   recap.highlights = highlightsFor(recap, history, firstDay);
   return recap;

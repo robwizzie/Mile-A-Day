@@ -31,6 +31,23 @@ struct WeeklyRecap: Codable, Equatable {
     var weeklyChallenge: Challenge?
     var friends: Friends?
     var highlights: [String]
+    /// Training in the week (additive; nil = none, or an older server).
+    var hiitSessions: Int? = nil
+    var planRuns: PlanRuns? = nil
+
+    /// Run-plan runs dated in the week: planned, and how many were done.
+    struct PlanRuns: Codable, Equatable {
+        var planned: Int
+        var done: Int
+
+        enum CodingKeys: String, CodingKey { case planned, done }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            planned = c.lossyInt(.planned) ?? 0
+            done = c.lossyInt(.done) ?? 0
+        }
+    }
 
     struct Day: Codable, Equatable, Identifiable {
         var date: String
@@ -174,7 +191,8 @@ struct WeeklyRecap: Codable, Equatable {
         case week_start, week_end, is_complete, total_miles, prior_week_miles, days,
              days_goal_met, goal_miles, workouts, total_duration_seconds,
              longest_workout_miles, fastest_mile_pace_seconds, current_streak,
-             streak_at_week_start, weekly_challenge, friends, highlights
+             streak_at_week_start, weekly_challenge, friends, highlights,
+             hiit_sessions, plan_runs
     }
 
     init(weekStart: String, weekEnd: String?, isComplete: Bool?, totalMiles: Double?,
@@ -221,6 +239,8 @@ struct WeeklyRecap: Codable, Equatable {
         friends = try? c.decode(Friends.self, forKey: .friends)
         highlights = ((try? c.decode([String].self, forKey: .highlights)) ?? [])
             .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        hiitSessions = c.lossyInt(.hiit_sessions).flatMap { $0 > 0 ? $0 : nil }
+        planRuns = (try? c.decode(PlanRuns.self, forKey: .plan_runs)).flatMap { $0.planned > 0 ? $0 : nil }
     }
 
     func encode(to encoder: Encoder) throws {
@@ -242,6 +262,8 @@ struct WeeklyRecap: Codable, Equatable {
         try c.encodeIfPresent(weeklyChallenge, forKey: .weekly_challenge)
         try c.encodeIfPresent(friends, forKey: .friends)
         try c.encode(highlights, forKey: .highlights)
+        try c.encodeIfPresent(hiitSessions, forKey: .hiit_sessions)
+        try c.encodeIfPresent(planRuns, forKey: .plan_runs)
     }
 
     // MARK: Derived

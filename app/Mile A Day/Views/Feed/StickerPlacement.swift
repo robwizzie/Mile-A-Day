@@ -137,9 +137,10 @@ enum StickerPlacement {
         case .pack: base = CGSize(width: 0.42, height: 0.42)
         case .training(let t):
             switch t {
-            case .hiitIntervals, .planProgress: base = CGSize(width: 0.66, height: 0.38)
+            case .hiitIntervals, .planProgress, .hiitHeart: base = CGSize(width: 0.66, height: 0.38)
+            case .hiitProgress: base = CGSize(width: 0.66, height: 0.3)
             case .hiitPill: base = CGSize(width: 0.6, height: 0.14)
-            case .hiitCount, .planCountdown: base = CGSize(width: 0.56, height: 0.42)
+            case .hiitCount, .planCountdown, .planStreak: base = CGSize(width: 0.56, height: 0.42)
             case .planStamp: base = CGSize(width: 0.62, height: 0.24)
             }
         }

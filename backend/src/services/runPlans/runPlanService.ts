@@ -4,6 +4,8 @@ import { PostgresService } from "../DbService.js";
 import { countedWorkoutSql } from "../mileTime.js";
 import { userOffsetMinutesSql } from "../dailyResetTime.js";
 import { listShoes } from "../shoeService.js";
+import { grantTrainingMedals, PLAN_GOAL_MEDAL, PLAN_PERFECT_WEEK_MEDAL } from "../trainingMedals.js";
+import { planShowOff } from "./planWeeks.js";
 import { displayMovingSecondsSql } from "../posts/postSql.js";
 import {
   ActualRun,
@@ -2539,6 +2541,25 @@ export async function onWorkoutsUploaded(userId: string, workoutIds: string[]): 
   const st = await loadState(userId, today, { plan });
   for (const d of dates) await serverGrade(st, d);
   await runFormulaPassInState(st, "after_run");
+  await grantPlanMedals(st, today);
+}
+
+/** Medals a run can earn on a plan: a week with every run done, the primary goal reached. Best-effort. */
+async function grantPlanMedals(st: PlanState, today: string): Promise<void> {
+  try {
+    const ids: string[] = [];
+    if ((await planShowOff(st.plan.user_id, today)).perfect_weeks > 0) ids.push(PLAN_PERFECT_WEEK_MEDAL);
+    if (serveGoals(st, today, st.runs).some((g) => g.role === "primary" && g.estimate.achieved)) ids.push(PLAN_GOAL_MEDAL);
+    await grantTrainingMedals(st.plan.user_id, ids);
+  } catch (err: any) {
+    console.error("[run plans] medal grant failed:", err?.message ?? err);
+  }
+}
+
+/** Tallies for stickers and share cards: this week's runs and the run of perfect weeks. */
+export async function showOff(userId: string, today: string) {
+  await requirePlan(userId);
+  return planShowOff(userId, today);
 }
 
 /** Nightly pass for one plan (cron decides who is due). */

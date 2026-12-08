@@ -71,6 +71,8 @@ struct Mile_A_DayApp: App {
                             // failed or interrupted save) go now: the server
                             // decides which pushes are sent.
                             await NotificationPreferences.retryPendingAlertSync()
+                            // HIIT history: back up, or restore on a new phone.
+                            HIITSync.syncSoon()
                             await DailyStepsSyncService.shared.syncNow(force: true)
                             // Streak-tokens enrollment stamp (idempotent; covers
                             // users who authed on an older build).

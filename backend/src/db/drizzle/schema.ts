@@ -5354,3 +5354,69 @@ export const clubPosts = pgTable(
     }).onDelete("set null"),
   ],
 );
+
+// HIIT (Dec 2026). The phone plans and coaches a HIIT session on its own
+// (`HIITCoach`); these two tables are its backup, so a new phone keeps the
+// session count and the speeds the runner had worked up to. `reps` is the
+// phone's own record per hard run (speed, peak heart rate, recovery length),
+// stored as sent after bounds checks: nothing here is computed server-side.
+export const hiitSessions = pgTable(
+  "hiit_sessions",
+  {
+    userId: text("user_id").notNull(),
+    // The phone's id for the session: re-sending one updates it in place.
+    sessionId: uuid("session_id").notNull(),
+    startedAt: timestamp("started_at", {
+      withTimezone: true,
+      mode: "string",
+    }).notNull(),
+    // The runner's own calendar day, as the phone saw it.
+    localDate: date("local_date", { mode: "string" }).notNull(),
+    plannedReps: integer("planned_reps").notNull(),
+    runMph: doublePrecision("run_mph").notNull(),
+    walkMph: doublePrecision("walk_mph").notNull(),
+    maxHr: integer("max_hr"),
+    stoppedEarly: boolean("stopped_early").default(false).notNull(),
+    // -1 too easy, 0 about right, 1 too hard; NULL = not asked or not answered.
+    feel: smallint(),
+    reps: jsonb().default(sql`'[]'::jsonb`).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.userId, table.sessionId],
+      name: "hiit_sessions_pkey",
+    }),
+    index("idx_hiit_sessions_user_started").on(table.userId, table.startedAt),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.userId],
+      name: "hiit_sessions_user_id_fkey",
+    }).onDelete("cascade"),
+  ],
+);
+
+// What the phone had learned (next run speed, walk speed, rep count), so a
+// restore doesn't start the runner from the first-session guess.
+export const hiitProfiles = pgTable(
+  "hiit_profiles",
+  {
+    userId: text("user_id").primaryKey().notNull(),
+    profile: jsonb().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.userId],
+      name: "hiit_profiles_user_id_fkey",
+    }).onDelete("cascade"),
+  ],
+);

@@ -467,7 +467,8 @@ struct StickerPickerSheet: View {
         // poster most likely came for.
         let lead: [PickerSection] = training.isEmpty ? [] : [
             PickerSection(id: "training", title: vm.training?.hiit != nil ? "YOUR HIIT SESSION" : "YOUR RUN PLAN",
-                          items: training),
+                          items: training,
+                          note: TrainingSticker.available(for: vm.training).compactMap(\.trayNote).first),
         ]
         return lead + [
             PickerSection(id: "pack", title: "FLAMEY PACK", items: pack),

@@ -139,6 +139,9 @@ struct PostCardView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: FeedLayout.rowGap) {
             header
+                // A tap on the training chip explains it (the chip sits inside the
+                // author button's label, so the tap target is laid over it).
+                .modifier(PostTrainingTagTapLayer(tag: PostTrainingTag(post.training_tag)))
                 .padding(.horizontal, textInset)
             // Instagram behavior: double-tap ANYWHERE on the post body —
             // photo, route map, stats, caption, or the space between — hypes.
@@ -215,6 +218,7 @@ struct PostCardView: View {
             // Never the thing that gets squeezed: the line beside it truncates.
             if let tag = PostTrainingTag(post.training_tag) {
                 PostTrainingTagChip(tag: tag)
+                    .anchorPreference(key: PostTrainingTagAnchorKey.self, value: .bounds) { $0 }
                     .padding(.leading, 2)
             }
         }

@@ -62,6 +62,16 @@ enum WorkoutLiveActivityKeepAlive {
         state.movingSeconds = manager.movingSeconds
         state.isAutoPaused = manager.isAutoPaused
         state.isPaused = manager.isPaused
+        // A HIIT block's countdown is the tracker's to push. This beat only
+        // makes sure it can't outlive the session or run through a pause.
+        if !HIITCoach.shared.isActive {
+            state.hiitLabel = nil
+            state.hiitPhaseEndsAt = nil
+            state.hiitTint = nil
+            state.hiitDetail = nil
+        } else if manager.isPaused {
+            state.hiitPhaseEndsAt = nil
+        }
 
         let content = ActivityContent(
             state: state, staleDate: now.addingTimeInterval(staleMargin))

@@ -147,6 +147,8 @@ export const applyAfterRun = wrap(async (req) => svc.applyAfterRun(req.userId!, 
 export const decline = wrap(async (req) => svc.declineProposal(req.userId!, String(req.params.id), todayOf(req)));
 export const undo = wrap(async (req) => svc.undoProposal(req.userId!, String(req.params.id), todayOf(req)));
 
+export const showOff = wrap(async (req) => svc.showOff(req.userId!, todayOf(req)));
+
 export const open = wrap(async (req) => svc.openPlan(req.userId!, todayOf(req)));
 
 // ─── Flexible plans (contract /p/mad-run-plans-flex-contract) ────────────

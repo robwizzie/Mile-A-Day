@@ -1087,6 +1087,9 @@ struct WornMedal: Hashable {
         if id.hasPrefix("comp_entered_") || id.hasPrefix("comp_") {
             return n >= 50 ? .legendary : (n >= 10 ? .rare : .common)
         }
+        if id.hasPrefix("hiit_") { return n >= 50 ? .legendary : (n >= 10 ? .rare : .common) }
+        if id == "plan_goal_reached" { return .legendary }
+        if id.hasPrefix("plan_") { return .rare }
         if id.hasPrefix("special_") { return .rare }
         if id.hasPrefix("holiday_") { return .rare }   // comes round once a year
         if id.hasPrefix("event_") { return .legendary } // a one-day event happens once, ever
@@ -1101,6 +1104,9 @@ struct WornMedal: Hashable {
         if id.hasPrefix("miles_") { return "figure.run" }
         if id.hasPrefix("pace_") { return "bolt.fill" }
         if id.hasPrefix("daily_") { return "figure.run.circle.fill" }
+        if id.hasPrefix("hiit_") { return "bolt.fill" }
+        if id == "plan_goal_reached" { return "flag.checkered" }
+        if id.hasPrefix("plan_") { return "calendar" }
         if id.hasPrefix("challenge_") { return "trophy.fill" }
         if id.hasPrefix("story_") { return "camera.fill" }
         if id.hasPrefix("hype_") { return "hands.clap.fill" }

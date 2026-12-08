@@ -65,6 +65,18 @@ struct HIITProfile: Codable, Equatable {
     var observedPeakHR: Int?
     var lastAdjustment: HIITAdjustment?
     var sessions: [HIITSessionRecord] = []
+    /// Every session the account has ever saved (`HIITSync`); `sessions`
+    /// holds only the latest. nil until the first sync.
+    var totalCount: Int?
+    /// The account this history belongs to (`HIITSync`); nil = recorded
+    /// before backup existed, claimed by the next sync.
+    var ownerId: String?
+
+    /// How many sessions this runner has done, on any phone.
+    var sessionCount: Int { max(totalCount ?? 0, sessions.count) }
+
+    /// "Session #N" for the one at `index` of `sessions`.
+    func number(at index: Int) -> Int { sessionCount - (sessions.count - 1 - index) }
 
     /// Sessions in the 7 days up to `now`.
     func sessions(inLast days: Int, now: Date = Date()) -> [HIITSessionRecord] {
@@ -235,6 +247,7 @@ enum HIITPlanner {
     /// and reps come out of this.
     static func learn(_ session: HIITSessionRecord, into profile: inout HIITProfile) {
         profile.sessions.append(session)
+        if let total = profile.totalCount { profile.totalCount = total + 1 }
         profile.walkMph = session.walkMph
         if let peak = session.peakHR, peak <= 215 {
             profile.observedPeakHR = max(profile.observedPeakHR ?? 0, peak)
@@ -347,6 +360,59 @@ struct HIITLive: Equatable {
     var sessionPeakHR: Int?
 }
 
+/// The session as the lock-screen card shows it (`WorkoutLiveActivity`'s
+/// `hiit…` fields): worded here because the widget can't see these types.
+struct HIITLockCard: Equatable {
+    var label: String
+    /// nil while a walk waits on heart rate, when paused, and once done.
+    var endsAt: Date?
+    /// "work" or "rest".
+    var tint: String
+    var detail: String?
+
+    /// Worth a push of its own: a new block, or a clock that moved by more
+    /// than the tick's own jitter (a walk the coach just cut short or held).
+    func differs(from old: HIITLockCard?) -> Bool {
+        guard let old else { return true }
+        if label != old.label || tint != old.tint || detail != old.detail { return true }
+        switch (endsAt, old.endsAt) {
+        case (nil, nil): return false
+        case let (a?, b?): return abs(a.timeIntervalSince(b)) > 2
+        default: return true
+        }
+    }
+
+    init?(_ live: HIITLive?, paused: Bool, now: Date = Date()) {
+        guard let live else { return nil }
+        let speed = PlanRunLines.speedText(live.targetMph)
+        switch live.phase {
+        case .warmWalk, .warmJog:
+            label = String(localized: "Warm up")
+            tint = "rest"
+            detail = speed
+        case .work:
+            label = String(localized: "Run \(live.rep) of \(live.reps)")
+            tint = "work"
+            detail = speed
+        case .recover:
+            label = String(localized: "Walk")
+            tint = "rest"
+            detail = live.remaining == nil
+                ? String(localized: "Until your heart rate settles")
+                : String(localized: "Next: run \(live.rep) of \(live.reps)")
+        case .cooldown:
+            label = String(localized: "Cool down")
+            tint = "rest"
+            detail = speed
+        case .done:
+            label = String(localized: "Intervals done")
+            tint = "rest"
+            detail = nil
+        }
+        endsAt = (paused || live.phase == .done) ? nil : live.remaining.map { now.addingTimeInterval(Double($0)) }
+    }
+}
+
 /// Runs a HIIT session on the tracker's 1 Hz tick, like `PlanRunCoachV2`:
 /// `arm` from the pre-start sheet, `begin` in `startWorkout`, `update` on
 /// the tick, `end` at Stop (keeps the session), `stop` at cleanup or discard
@@ -427,6 +493,7 @@ final class HIITCoach {
             var profile = HIITStore.load()
             HIITPlanner.learn(session, into: &profile)
             HIITStore.save(profile)
+            HIITSync.syncSoon()
         }
         clear()
     }
