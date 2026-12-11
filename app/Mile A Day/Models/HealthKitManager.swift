@@ -978,10 +978,15 @@ class HealthKitManager: ObservableObject {
             }
 
             // Successful query: trust the result, empty or not (a real zero).
+            // A workout deleted in Mile A Day stays in Apple Health (we can't
+            // delete another app's workouts), so drop it here exactly as
+            // `fetchTodaysDistance` does: listing it while today's total left
+            // it out showed a walk under "Recent" with the streak "at risk".
+            let live = workouts.filter { !DeletedWorkoutRegistry.contains($0.uuid.uuidString) }
             DispatchQueue.main.async {
-                print("[HealthKit] ✅ fetchRecentWorkouts → \(workouts.count) workouts")
+                print("[HealthKit] ✅ fetchRecentWorkouts → \(live.count) workouts")
                 self.recentWorkoutsRetriesLeft = 3
-                self.recentWorkouts = workouts
+                self.recentWorkouts = live
                 // Only NOW is an empty list meaningful — before the first success
                 // the UI must show "loading", not "no recent workouts".
                 self.hasLoadedRecentWorkoutsOnce = true

@@ -1951,6 +1951,11 @@ class WorkoutSyncService: ObservableObject {
         //    filled, joins it to the run before), so re-push everything Health
         //    has. It's the same idempotent upload, just more of it.
         let pushSince = streakDays >= Self.fullHistoryRecalibrateStreak ? Date.distantPast : since
+        //    When the Health snapshot was taken. A full-history push can run for
+        //    many minutes (and pauses in the background), and the normal sync
+        //    keeps uploading meanwhile: anything uploaded after this moment is
+        //    not in `workouts`, and must never read as "deleted from Health".
+        let snapshotAt = Date()
         let workouts = try await fetchWorkouts(since: pushSince)
 
         recalibration = RecalibrationProgress(stage: .uploading, checked: 0, total: workouts.count)
@@ -1974,7 +1979,7 @@ class WorkoutSyncService: ObservableObject {
         //    upload went back further: a full-history push must never widen
         //    what gets deleted (old phones' workouts may be absent from Health).
         let hkUUIDs = Set(workouts.map { $0.uuid.uuidString })
-        await removeOrphanedBackendWorkouts(since: since, hkUUIDs: hkUUIDs, userId: userId)
+        await removeOrphanedBackendWorkouts(since: since, snapshotAt: snapshotAt, hkUUIDs: hkUUIDs, userId: userId)
 
         // 4. Ask the backend to recompute the streak synchronously and return it.
         let response: RecalibrateStreakResponse = try await APIClient.fancyFetch(
@@ -1998,7 +2003,19 @@ class WorkoutSyncService: ObservableObject {
     ///
     /// Manual workouts (source = "manual") are never auto-deleted — the user
     /// entered them explicitly and they may not have a matching HK entry.
-    private func removeOrphanedBackendWorkouts(since: Date, hkUUIDs: Set<String>, userId: String) async {
+    ///
+    /// A backend row is deleted only when ALL of these hold, because a wrong
+    /// delete costs the user a day (and a streak save) and nothing re-uploading
+    /// can undo it (uploads never clear `deleted_at`):
+    /// - it's a running or walking workout (the only types `fetchWorkouts`
+    ///   reads; a cycling row is always "missing" from that set),
+    /// - the server got it before `snapshotAt` minus a margin (the normal sync
+    ///   uploads workouts during a long recalibrate; Dec 2026, a 1,138-day user
+    ///   lost two mornings' workouts this way),
+    /// - a fresh HealthKit lookup by UUID, made right before deleting, still
+    ///   doesn't find it (an error there deletes nothing),
+    /// - the run would delete no more than `maxOrphanDeletesPerRun` rows.
+    private func removeOrphanedBackendWorkouts(since: Date, snapshotAt: Date, hkUUIDs: Set<String>, userId: String) async {
         // An EMPTY HealthKit set is never evidence that the user deleted
         // everything. Apple never reports read authorization, so a denied
         // Workouts switch returns an empty array with NO error — indistinguishable
@@ -2015,10 +2032,14 @@ class WorkoutSyncService: ObservableObject {
             let workoutId: String
             let deviceEndDate: String
             let source: String?
+            let createdAt: String?
+            let workoutType: String?
             enum CodingKeys: String, CodingKey {
                 case workoutId = "workout_id"
                 case deviceEndDate = "device_end_date"
                 case source
+                case createdAt = "created_at"
+                case workoutType = "workout_type"
             }
         }
 
@@ -2041,14 +2062,45 @@ class WorkoutSyncService: ObservableObject {
         let isoPlain = ISO8601DateFormatter()
         func parseDate(_ s: String) -> Date? { isoWithMs.date(from: s) ?? isoPlain.date(from: s) }
 
-        let orphans = backend.filter { w in
+        // Every row here is live on the server, and a delete in the app always
+        // tombstones the server row BEFORE it marks the local registry, so a
+        // live row in the registry is a stale mark (a wrong orphan delete the
+        // server has since restored). Drop it, or the workout stays hidden from
+        // this phone's totals and streak forever.
+        for w in backend where DeletedWorkoutRegistry.contains(w.workoutId) {
+            DeletedWorkoutRegistry.unmark(w.workoutId)
+            print("[WorkoutSyncService] ♻️ Cleared stale deleted mark for live workout \(w.workoutId)")
+        }
+
+        let uploadedBefore = snapshotAt.addingTimeInterval(-Self.orphanSnapshotMargin)
+        let candidates = backend.filter { w in
             guard w.source != "manual" else { return false }
+            guard w.workoutType == "running" || w.workoutType == "walking" else { return false }
             guard let endDate = parseDate(w.deviceEndDate) else { return false }
             guard endDate >= since else { return false }
+            // No upload time = no proof it predates the snapshot: keep it.
+            guard let createdAt = w.createdAt.flatMap(parseDate), createdAt < uploadedBefore else { return false }
             return !hkUUIDs.contains(w.workoutId)
         }
 
+        guard !candidates.isEmpty else { return }
+
+        // Ask HealthKit again, by UUID, right before deleting: the snapshot can
+        // be many minutes old. "Couldn't ask" (a locked phone) is never "gone".
+        let stillInHealth: Set<String>
+        do {
+            stillInHealth = try await existingHealthKitWorkoutIDs(candidates.map(\.workoutId))
+        } catch {
+            print("[WorkoutSyncService] ⚠️ Orphan check skipped: HealthKit re-check failed: \(error)")
+            return
+        }
+        let orphans = candidates.filter { !stillInHealth.contains($0.workoutId) }
+
         guard !orphans.isEmpty else { return }
+        guard orphans.count <= Self.maxOrphanDeletesPerRun else {
+            print("[WorkoutSyncService] ⚠️ Orphan check skipped: \(orphans.count) candidates is more than one run may delete (\(Self.maxOrphanDeletesPerRun))")
+            return
+        }
         print("[WorkoutSyncService] 🗑️ \(orphans.count) workout(s) deleted from Apple Health — removing from backend")
 
         struct DeleteAck: Decodable { let message: String? }
@@ -2064,6 +2116,39 @@ class WorkoutSyncService: ObservableObject {
             } catch {
                 print("[WorkoutSyncService] ⚠️ Could not remove orphan \(orphan.workoutId): \(error)")
             }
+        }
+    }
+
+    /// How long before the Health snapshot a backend row must have been
+    /// uploaded to count as an orphan candidate. Covers clock skew between the
+    /// phone and the server, and an upload already in flight at snapshot time.
+    static let orphanSnapshotMargin: TimeInterval = 10 * 60
+
+    /// One recalibrate never deletes more than this many workouts. Real
+    /// deletions in Health are a handful at a time; a bigger set means the
+    /// comparison itself is wrong (a partial Health read, another phone's
+    /// workouts), so the run deletes nothing.
+    static let maxOrphanDeletesPerRun = 25
+
+    /// The subset of `ids` that HealthKit still holds as workouts. Throws when
+    /// HealthKit can't answer, so the caller can tell "gone" from "unknown".
+    private func existingHealthKitWorkoutIDs(_ ids: [String]) async throws -> Set<String> {
+        let uuids = Set(ids.compactMap(UUID.init(uuidString:)))
+        guard !uuids.isEmpty else { return [] }
+        return try await withCheckedThrowingContinuation { continuation in
+            let query = HKSampleQuery(
+                sampleType: HKObjectType.workoutType(),
+                predicate: HKQuery.predicateForObjects(with: uuids),
+                limit: HKObjectQueryNoLimit,
+                sortDescriptors: nil
+            ) { _, samples, error in
+                if let error {
+                    continuation.resume(throwing: error)
+                    return
+                }
+                continuation.resume(returning: Set((samples ?? []).map { $0.uuid.uuidString }))
+            }
+            self.healthStore.execute(query)
         }
     }
 
