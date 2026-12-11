@@ -982,7 +982,11 @@ class HealthKitManager: ObservableObject {
             // delete another app's workouts), so drop it here exactly as
             // `fetchTodaysDistance` does: listing it while today's total left
             // it out showed a walk under "Recent" with the streak "at risk".
+            #if os(watchOS)
+            let live = workouts
+            #else
             let live = workouts.filter { !DeletedWorkoutRegistry.contains($0.uuid.uuidString) }
+            #endif
             DispatchQueue.main.async {
                 print("[HealthKit] ✅ fetchRecentWorkouts → \(live.count) workouts")
                 self.recentWorkoutsRetriesLeft = 3
