@@ -1968,13 +1968,14 @@ class WorkoutSyncService: ObservableObject {
         }
         recalibration?.stage = .recomputing
 
-        // 3. Remove backend workouts that were deleted from Apple Health.
-        //    Build the HK UUID set from what we just fetched, then compare
-        //    against the backend's list for the STREAK window, even when the
-        //    upload went back further: a full-history push must never widen
-        //    what gets deleted (old phones' workouts may be absent from Health).
-        let hkUUIDs = Set(workouts.map { $0.uuid.uuidString })
-        await removeOrphanedBackendWorkouts(since: since, hkUUIDs: hkUUIDs, userId: userId)
+        // 3. Recalibrate never deletes a workout. It used to soft-delete every
+        //    backend row missing from the Health snapshot taken at step 2, but a
+        //    full-history push runs for many minutes (and pauses in the
+        //    background) while the normal sync keeps uploading, so workouts that
+        //    synced mid-run read as "deleted from Health" (Oct and Dec 2026, a
+        //    1,138-day user lost a morning's Watch run and walk each time and
+        //    spent a streak save). The only delete is the user's own, in the app.
+        await clearStaleDeletedMarks(userId: userId)
 
         // 4. Ask the backend to recompute the streak synchronously and return it.
         let response: RecalibrateStreakResponse = try await APIClient.fancyFetch(
@@ -1991,35 +1992,19 @@ class WorkoutSyncService: ObservableObject {
         )
     }
 
-    /// Compare the backend's workout list against `hkUUIDs` (the set of HealthKit
-    /// UUIDs for the recalibrate window) and soft-delete any backend workouts that
-    /// no longer exist in Apple Health. Best-effort: per-workout failures are logged
-    /// and skipped rather than surfaced to the caller.
-    ///
-    /// Manual workouts (source = "manual") are never auto-deleted — the user
-    /// entered them explicitly and they may not have a matching HK entry.
-    private func removeOrphanedBackendWorkouts(since: Date, hkUUIDs: Set<String>, userId: String) async {
-        // An EMPTY HealthKit set is never evidence that the user deleted
-        // everything. Apple never reports read authorization, so a denied
-        // Workouts switch returns an empty array with NO error — indistinguishable
-        // from a genuinely empty window — and taking it at face value would delete
-        // the whole backend history of anyone who taps Recalibrate with reads off.
-        // A real "I deleted them all" self-heals on the next recalibrate after one
-        // new workout lands.
-        guard !hkUUIDs.isEmpty else {
-            print("[WorkoutSyncService] ⚠️ Orphan check skipped: HealthKit returned no workouts (denied read, or a genuinely empty window)")
-            return
-        }
+    /// Drop local "deleted" marks for workouts the server holds live. A delete
+    /// in the app tombstones the server row BEFORE it marks
+    /// `DeletedWorkoutRegistry`, so a live row in the registry is a stale mark:
+    /// a workout the old Recalibrate cleanup wrongly deleted and the server has
+    /// since restored. Left alone, it stays hidden from this phone's totals and
+    /// streak forever. Best-effort.
+    private func clearStaleDeletedMarks(userId: String) async {
+        let marked = DeletedWorkoutRegistry.all
+        guard !marked.isEmpty else { return }
 
         struct BackendWorkout: Decodable {
             let workoutId: String
-            let deviceEndDate: String
-            let source: String?
-            enum CodingKeys: String, CodingKey {
-                case workoutId = "workout_id"
-                case deviceEndDate = "device_end_date"
-                case source
-            }
+            enum CodingKeys: String, CodingKey { case workoutId = "workout_id" }
         }
 
         let backend: [BackendWorkout]
@@ -2030,40 +2015,13 @@ class WorkoutSyncService: ObservableObject {
                 responseType: [BackendWorkout].self
             )
         } catch {
-            print("[WorkoutSyncService] ⚠️ Orphan check: couldn't fetch backend workouts: \(error)")
+            print("[WorkoutSyncService] ⚠️ Stale deleted-mark check: couldn't fetch backend workouts: \(error)")
             return
         }
 
-        // node-pg serializes timestamptz as "…Z" with milliseconds; try that first,
-        // fall back to the no-fractional-seconds variant for any stored string values.
-        let isoWithMs = ISO8601DateFormatter()
-        isoWithMs.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let isoPlain = ISO8601DateFormatter()
-        func parseDate(_ s: String) -> Date? { isoWithMs.date(from: s) ?? isoPlain.date(from: s) }
-
-        let orphans = backend.filter { w in
-            guard w.source != "manual" else { return false }
-            guard let endDate = parseDate(w.deviceEndDate) else { return false }
-            guard endDate >= since else { return false }
-            return !hkUUIDs.contains(w.workoutId)
-        }
-
-        guard !orphans.isEmpty else { return }
-        print("[WorkoutSyncService] 🗑️ \(orphans.count) workout(s) deleted from Apple Health — removing from backend")
-
-        struct DeleteAck: Decodable { let message: String? }
-        for orphan in orphans {
-            do {
-                let _: DeleteAck = try await APIClient.fancyFetch(
-                    endpoint: "/workouts/\(userId)/workout/\(orphan.workoutId)",
-                    method: .DELETE,
-                    responseType: DeleteAck.self
-                )
-                DeletedWorkoutRegistry.markDeleted(orphan.workoutId)
-                print("[WorkoutSyncService] ✅ Removed orphaned workout \(orphan.workoutId)")
-            } catch {
-                print("[WorkoutSyncService] ⚠️ Could not remove orphan \(orphan.workoutId): \(error)")
-            }
+        for w in backend where marked.contains(w.workoutId) {
+            DeletedWorkoutRegistry.unmark(w.workoutId)
+            print("[WorkoutSyncService] ♻️ Cleared stale deleted mark for live workout \(w.workoutId)")
         }
     }
 

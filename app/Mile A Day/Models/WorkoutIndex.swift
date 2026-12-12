@@ -102,6 +102,18 @@ struct DeletedWorkoutRegistry {
         UserDefaults.standard.set(Array(ids), forKey: key)
     }
 
+    /// Removes a stale mark: only for a workout the server holds live again
+    /// (Recalibrate's stale-mark check). A delete made in the app never gets here,
+    /// because its server row stays tombstoned.
+    static func unmark(_ workoutId: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        var ids = allLocked()
+        guard ids.remove(workoutId) != nil else { return }
+        cache = ids
+        UserDefaults.standard.set(Array(ids), forKey: key)
+    }
+
     static func contains(_ workoutId: String) -> Bool {
         all.contains(workoutId)
     }
